@@ -66,13 +66,18 @@ supportflow-ai-infra/
 ## 3. Khởi động nhanh (Quickstart)
 
 ### Phát triển Local (Chỉ chạy DB & Storage phụ trợ)
+
+> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): lưu trữ tệp chuyển hoàn toàn sang Cloudflare R2 ở mọi môi trường, kể cả kiểm thử và CI. Phần MinIO trong README này chỉ đúng với cấu hình hiện tại; không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](docs/infra/r2-storage-plan.md).
+
 ```bash
-# 1. Khởi động PostgreSQL 17 và MinIO
+# 1. Khởi động PostgreSQL 17 và MinIO. Bắt buộc -f: không có -f, Compose chọn compose.yaml (stack smoke của CI)
 cp example.env .env
-docker compose up -d
+docker compose -f docker-compose.yml up -d
+# Chỉ cần database (không làm việc với tệp đính kèm):
+# docker compose -f docker-compose.yml up -d postgres
 
 # 2. Xem trạng thái dịch vụ
-docker compose ps
+docker compose -f docker-compose.yml ps
 ```
 Lúc này bạn có thể khởi động `ai-it-service-desk` (port 5000), `ai-service` (port 8000), và `ai-it-service-desk-web` (port 5173) trực tiếp trên máy tính.
 

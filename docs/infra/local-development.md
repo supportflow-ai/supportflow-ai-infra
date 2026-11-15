@@ -22,11 +22,16 @@ Workspace/
 ### Bước 1: Khởi động dịch vụ phụ trợ (Infra)
 Dịch vụ hạ tầng (PostgreSQL 17, MinIO, Mailpit) chạy qua Docker Compose:
 
+> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): lưu trữ tệp chuyển hoàn toàn sang Cloudflare R2. Phần MinIO ở trang này chỉ đúng với cấu hình hiện tại; không thêm cấu hình hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](r2-storage-plan.md).
+
 ```bash
 cd supportflow-ai-infra
 cp example.env .env
-docker compose up -d
+docker compose -f docker-compose.yml up -d
+# Chỉ cần database: docker compose -f docker-compose.yml up -d postgres
 ```
+
+Phải chỉ rõ `-f docker-compose.yml`: kho có cả `compose.yaml` (stack smoke của CI, đòi image và chuỗi kết nối của bản phát hành), và Compose ưu tiên `compose.yaml` khi gọi không có `-f`.
 
 Nếu máy bạn đã có volume dữ liệu PostgreSQL 16 từ trước (`supportflow-postgres-data`), PostgreSQL 17 **không** khởi động được trên dữ liệu đó vì khác phiên bản chính. Dữ liệu chỉ để thử thì tạo lại volume bằng `docker compose down -v` (xóa toàn bộ dữ liệu local, chỉ làm trên máy của bạn sau khi chắc chắn không cần); cần giữ dữ liệu thì `pg_dump` bằng PostgreSQL 16 rồi khôi phục vào bản 17.
 

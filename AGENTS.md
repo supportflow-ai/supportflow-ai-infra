@@ -4,7 +4,7 @@ Dành cho mọi người làm việc trong kho này, gồm lập trình viên, n
 
 ## 0. Đọc trước
 
-**Kho này làm gì.** Ghép bốn kho thành một hệ thống chạy được và kiểm chứng nó chạy cùng nhau: dịch vụ phụ trợ cho lập trình viên (PostgreSQL, MinIO, Mailpit), cổng NGINX duy nhất, Compose cho toàn hệ thống và cho bản phát hành, kiểm thử khói, và **ghim phiên bản phát hành** (`sources.lock.json`).
+**Kho này làm gì.** Ghép bốn kho thành một hệ thống chạy được và kiểm chứng nó chạy cùng nhau: dịch vụ phụ trợ cho lập trình viên (PostgreSQL, Mailpit; MinIO còn tới khi gỡ theo ADR-017), cổng NGINX duy nhất, Compose cho toàn hệ thống và cho bản phát hành, kiểm thử khói, và **ghim phiên bản phát hành** (`sources.lock.json`).
 
 **Không làm.** Không chứa mã ứng dụng, không chứa migration hay DDL (schema thuộc backend), không sửa nghiệp vụ. Thấy lỗi ở kho khác thì báo kho đó, đừng vá trong Compose.
 
@@ -53,7 +53,7 @@ python -m unittest discover -s tests/unit -v          # script init MinIO, manif
 python -m unittest discover -s tests/integration -v   # MinIO thật, cần Docker engine đang chạy
 
 # Local và toàn hệ thống
-cp example.env .env && docker compose up -d                                  # chỉ dịch vụ phụ trợ
+cp example.env .env && docker compose -f docker-compose.yml up -d            # chỉ dịch vụ phụ trợ; bắt buộc -f vì Compose ưu tiên compose.yaml (stack smoke)
 cd deploy && cp example.env .env && docker compose -f compose.system.yml up -d --build
 python scripts/run_smoke_tests.py --target-url http://localhost              # smoke gateway
 python scripts/assemble_release.py --help                                    # ghép manifest phát hành
@@ -65,6 +65,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) chạy trên push và PR vào `main` ho�
 
 ## 3. Quy tắc kỹ thuật
 
+- **Lưu trữ tệp theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (Cloudflare R2, chấp nhận 2026-11-16).** MinIO (`minio`, `minio-init`, `init_minio_buckets.sh`, cổng lưu trữ 9000 của gateway, kiểm thử MinIO thật, biến `MINIO_*`/`STORAGE_*`) đang bị loại bỏ ở mọi môi trường. Các mục MinIO trong tài liệu này chỉ đúng với cấu hình hiện tại; không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](docs/infra/r2-storage-plan.md) mục 6.1.
 - **Compose dùng chung script khởi tạo MinIO** (`scripts/init_minio_buckets.sh`) mount chỉ đọc; script đòi credential rõ ràng, giới hạn thử lại, không in đầu ra `mc` chứa thông tin xác thực. Image `mc` được ghim theo release chính thức.
 - **Đường dẫn Dockerfile của backend** do biến `BACKEND_API_DOCKERFILE`, `BACKEND_WORKER_DOCKERFILE`, `BACKEND_MIGRATOR_DOCKERFILE` quyết định, để build được theo SHA backend có bố cục thư mục cũ. CI tự chọn theo SHA đã ghim. Đổi cấu trúc thư mục backend phải cập nhật Compose, workflow và kiểm thử cùng nhau.
 - **Migration chạy trước API và Worker**: `migration` rồi `seed-roles` phải hoàn thành thành công trước khi API và Worker khởi động; kiểm thử CI chứng minh migration lỗi thì chặn cả hai.
