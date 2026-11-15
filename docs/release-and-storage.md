@@ -32,6 +32,8 @@ docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env 
 
 ## Storage
 
+> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): lưu trữ tệp chuyển sang Cloudflare R2, biến `MINIO_*` thay bằng `R2_*`. Mục này chỉ đúng với cấu hình hiện tại. Xem [kế hoạch R2](infra/r2-storage-plan.md).
+
 - `MINIO_ROOT_*` chỉ cấp cho server/init. API/Worker dùng `MINIO_APP_ACCESS_KEY` và `MINIO_APP_SECRET_KEY`; init gắn policy giới hạn bucket và các prefix pending/ticket.
 - `MINIO_PUBLIC_ENDPOINT` là origin trình duyệt truy cập được. Gateway storage chuyển nguyên `Host`, bao gồm cổng, để giữ chữ ký.
 - `PUBLIC_WEB_ORIGIN` giới hạn CORS. Khi đưa lên Internet, cần HTTPS cho cả web và storage, qua TLS proxy được cấu hình riêng. Listener HTTP hiện có chưa phải cấu hình HTTPS hoàn chỉnh.

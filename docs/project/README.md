@@ -18,7 +18,7 @@ flowchart TD
     User["Người dùng"] --> Gateway["NGINX"]
     Gateway --> Web["Web React"]
     Gateway --> Api["API nghiệp vụ"]
-    Gateway --> Storage["MinIO"]
+    Gateway --> Storage["MinIO (đang bị thay bằng Cloudflare R2, ADR-017)"]
     Web -->|"/api qua NGINX"| Gateway
     Api --> Database["PostgreSQL"]
     Api --> Storage

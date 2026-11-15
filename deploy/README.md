@@ -2,6 +2,8 @@
 
 Tài liệu này hướng dẫn triển khai toàn bộ hệ thống SupportFlow AI (Web, 2 Node API Backend, Worker, AI Service, PostgreSQL 17, MinIO, NGINX Gateway) sử dụng Docker Compose trên môi trường Staging/Production VPS.
 
+> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): staging và production sẽ dùng Cloudflare R2, mỗi môi trường một bucket và một token riêng. Các bước MinIO dưới đây chỉ đúng với cấu hình hiện tại; không dựng mới hệ thống dựa trên MinIO. Xem [kế hoạch R2](../docs/infra/r2-storage-plan.md).
+
 ---
 
 ## 1. Yêu cầu hệ thống

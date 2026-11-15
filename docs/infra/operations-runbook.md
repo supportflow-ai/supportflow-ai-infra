@@ -27,6 +27,8 @@ docker exec -t supportflow-postgres pg_restore -U servicedesk -d servicedesk --c
 
 ## 2. Quản lý Lưu trữ Tệp đính kèm (MinIO)
 
+> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16). Thao tác dưới đây chỉ áp dụng cho cấu hình MinIO hiện tại. Vận hành R2 (bucket, token, CORS, vòng đời, thu hồi khóa) theo [kế hoạch R2](r2-storage-plan.md).
+
 ### Kiểm tra dung lượng và bucket
 Truy cập qua MinIO Client CLI:
 ```bash

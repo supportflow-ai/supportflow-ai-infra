@@ -1,6 +1,6 @@
 # Kế hoạch chuyển lưu trữ tệp sang Cloudflare R2 (hạ tầng)
 
-Trạng thái: kế hoạch đề xuất chờ chủ dự án duyệt, chưa triển khai. Cập nhật 2026-11-13, đối chiếu `main` tại `cf1cb16` (cộng nhánh `fix/infra-backend-hosts-layout`). Quyết định và thiết kế nằm ở ADR-017 của kho backend (`docs/adr/ADR-017-cloudflare-r2-object-storage.md`). Kế hoạch các kho khác: backend (`docs/architecture/r2-storage-plan.md`), web (`docs/architecture/r2-upload-plan.md`), ai-service (`docs/r2-impact.md`). Mọi giá và giới hạn lấy từ tài liệu chính thức của Cloudflare, tra cứu 2026-11-13, nguồn ở cuối.
+Trạng thái: kế hoạch đề xuất, đã duyệt cùng ADR-017 (chấp nhận 2026-11-16, toàn phạm vi: không dùng MinIO ở mọi môi trường, kể cả kiểm thử và CI); chưa triển khai, bắt đầu bằng giai đoạn 0. Cập nhật 2026-11-13, đối chiếu `main` tại `cf1cb16` (cộng nhánh `fix/infra-backend-hosts-layout`). Quyết định và thiết kế nằm ở ADR-017 của kho backend (`docs/adr/ADR-017-cloudflare-r2-object-storage.md`). Kế hoạch các kho khác: backend (`docs/architecture/r2-storage-plan.md`), web (`docs/architecture/r2-upload-plan.md`), ai-service (`docs/r2-impact.md`). Mọi giá và giới hạn lấy từ tài liệu chính thức của Cloudflare, tra cứu 2026-11-13, nguồn ở cuối.
 
 Chỉ dẫn của chủ dự án (2026-11-13): dùng hoàn toàn cơ chế tải lên, lưu trữ và xác nhận tệp của R2; trong lúc phát triển cả nhóm dùng chung khóa qua `.env`; dữ liệu MinIO cũ không chuyển; **thông tin tài khoản và endpoint R2 không đưa lên Git**.
 
