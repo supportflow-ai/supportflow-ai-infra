@@ -6,8 +6,10 @@ RUN git clone --depth 1 --branch "${MINIO_RELEASE}" https://github.com/minio/min
 WORKDIR /src/minio
 RUN CGO_ENABLED=0 go build -trimpath -o /out/minio .
 
-# Build upstream MinIO client (mc)
-RUN git clone --depth 1 https://github.com/minio/mc.git /src/mc \
+# Build upstream MinIO client (mc), ghim theo release để thời gian build và hành vi ổn định.
+# https://github.com/minio/mc/releases/tag/RELEASE.2025-08-13T08-35-41Z
+ARG MC_RELEASE=RELEASE.2025-08-13T08-35-41Z
+RUN git clone --depth 1 --branch "${MC_RELEASE}" https://github.com/minio/mc.git /src/mc \
     && cd /src/mc \
     && CGO_ENABLED=0 go build -trimpath -o /out/mc .
 
