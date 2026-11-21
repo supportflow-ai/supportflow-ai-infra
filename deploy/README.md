@@ -1,79 +1,83 @@
-# Hướng dẫn triển khai hệ thống toàn diện (System Deployment Runbook)
+# Chạy thử toàn hệ thống và triển khai bản phát hành
 
-Tài liệu này hướng dẫn triển khai toàn bộ hệ thống SupportFlow AI (Web, 2 Node API Backend, Worker, AI Service, PostgreSQL 17, MinIO, NGINX Gateway) sử dụng Docker Compose trên môi trường Staging/Production VPS.
+Đối chiếu ngày 21/11/2026 tại Infra `df08561`. Chạy lệnh trong trang này từ gốc kho `supportflow-ai-infra`. Mỗi lượt dùng cùng Docker context, file Compose, tệp môi trường và project. Xem bảng chọn bốn hồ sơ ở [README Infra](../README.md#3-chọn-cách-chạy).
 
-> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): staging và production sẽ dùng Cloudflare R2, mỗi môi trường một bucket và một token riêng. Các bước MinIO dưới đây chỉ đúng với cấu hình hiện tại; không dựng mới hệ thống dựa trên MinIO. Xem [kế hoạch R2](../docs/infra/r2-storage-plan.md).
+## Thử toàn hệ thống từ checkout
 
----
+Dùng `deploy/compose.system.yml` khi đang phát triển hoặc cần thử đồng thời các checkout. Đặt `ai-it-service-desk`, `ai-it-service-desk-web` và `ai-service` cạnh repo Infra. Ghi SHA của cả bốn kho và thay đổi chưa commit có thể ảnh hưởng bản build. System dùng các tệp đó làm build context và cấu hình Web gọi `/api`.
 
-## 1. Yêu cầu hệ thống
-- Hệ điều hành: Linux (Ubuntu 22.04 LTS hoặc tương đương)
-- Docker Engine >= 24.0.0
-- Docker Compose v2 >= 2.20.0
-- RAM tối thiểu: 4GB (Khuyến nghị 8GB khi chạy cả AI Service và build image .NET)
-- Port 80 (và 443 nếu cấu hình SSL ngoài) không bị chiếm dụng.
-
----
-
-## 2. Quy trình triển khai
-
-### Bước 1: Chuẩn bị biến môi trường
-Sao chép file mẫu và cấu hình các giá trị bí mật:
-```bash
-cd deploy
-cp example.env .env
-chmod 600 .env
-```
-*Lưu ý quan trọng:*
-- `JWT_SECRET_KEY`: Bắt buộc chuỗi UTF-8 ngẫu nhiên từ 32 ký tự trở lên.
-- `POSTGRES_PASSWORD` và `MINIO_ROOT_PASSWORD`: Mật khẩu bảo mật mạnh.
-- `AI_S2S_BEARER_TOKEN`: Khóa bí mật dùng cho giao tiếp S2S giữa API/Worker và AI Service.
-
-### Bước 2: Kiểm tra cú pháp Compose
-
-Compose mặc định build từ `src/backend/Hosts/{Api,Worker,Migrator}/Dockerfile` của backend. Khi chạy với checkout backend có bố cục cũ hơn, đặt trong tệp môi trường dùng cho Compose: `BACKEND_API_DOCKERFILE`, `BACKEND_WORKER_DOCKERFILE` và `BACKEND_MIGRATOR_DOCKERFILE`. Bố cục trước đợt gom `Hosts` dùng `src/backend/ServiceDesk.<Api|Worker|Migrator>/Dockerfile`; bố cục cũ nhất của công cụ migration là `src/backend/ServiceDesk.Database/Dockerfile`.
+Tạo `deploy/.env` từ `deploy/example.env` nếu chưa có. Điền cấu hình và bí mật cho đích thử. Mặc định Dockerfile Backend ở `src/backend/Hosts/{Api,Worker,Migrator}/Dockerfile`. Nếu thử checkout cũ, đối chiếu vị trí thực rồi dùng `BACKEND_API_DOCKERFILE`, `BACKEND_WORKER_DOCKERFILE` hoặc `BACKEND_MIGRATOR_DOCKERFILE`. Cấu trúc cũ có `src/backend/ServiceDesk.<Api|Worker|Migrator>/Dockerfile` và công cụ Database ở mốc trước đó có `src/backend/ServiceDesk.Database/Dockerfile`.
 
 ```bash
-docker compose --env-file .env -f compose.system.yml config --quiet
+docker context show
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system config --quiet
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system up -d --build
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system ps -a
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system logs migration seed-roles minio-init
 ```
 
-### Bước 3: Build và khởi động toàn bộ cụm dịch vụ
+`up` có các tác vụ ghi schema, seed vai trò và khởi tạo storage. Xác minh đúng dữ liệu đích trước khi chạy. Kiểm mã thoát của ba tác vụ, trạng thái hai API và gateway. Nếu cần dừng stack thử, dùng cùng tham số với `down` để giữ volume. Tên container và volume của system có chỗ được đặt cố định trong Compose. Khi thử song song, kiểm cổng và tên tài nguyên. [Compose system](compose.system.yml) · [Sổ tay vận hành](../docs/infra/operations-runbook.md)
+
+Gateway dùng `GATEWAY_PORT` và mặc định là 80. Với mặc định trên máy phát triển, chạy kiểm thử khói gateway như sau:
+
 ```bash
-docker compose -f compose.system.yml up -d --build
+python scripts/run_smoke_tests.py --target-url http://localhost
 ```
 
-Thứ tự khởi động tự động:
-1. `postgres` và `minio` khởi động và đạt trạng thái `healthy`.
-2. `migration` áp dụng EF Core migration. Sau khi tác vụ này thoát với mã 0, `seed-roles` khởi tạo vai trò với cùng Dockerfile và cấu hình kết nối cơ sở dữ liệu.
-3. `minio-init` nhận credentials/bucket qua environment và chạy script dùng chung. Lỗi xác thực hoặc tạo bucket trả exit code khác 0; không được bỏ qua lỗi này.
-4. `api-1`, `api-2`, `worker` chỉ khởi động sau khi `seed-roles` và `minio-init` hoàn tất thành công. `ai-service` khởi động độc lập.
-5. `web` build Vite app và phục vụ qua Nginx container.
-6. `gateway` (NGINX reverse proxy & load balancer) khởi động, cân bằng tải 2 node API và phục vụ Web tại cổng 80.
+Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ bị từ chối theo thiết kế. AI Service trong stack dùng `rule` cho phân loại và cấu hình `local-e5` cho embedding. Kiểm `/health/ready` và `/health/embedding` từ mạng nội bộ khi cần xác nhận hai năng lực riêng. Dùng dữ liệu giả lập cho kiểm thử. [Phạm vi kiểm chứng](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
 
----
+## Staging và production theo digest
 
-## 3. Kiểm tra trạng thái và nhật ký (Logs)
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Bộ release cần năm image bất biến. API, Worker và Database/Migrator cùng SHA Backend. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
-Kiểm tra trạng thái các container:
+Chuẩn bị `deploy/.env` riêng trên đích đã xác định. Đặt `DEPLOY_ENV=staging` hoặc `production` vì `deploy/example.env` chưa có khóa này. Điền origin Web, origin storage, cấu hình database và bí mật ứng với môi trường. Giữ tệp env ngoài Git và giữ cùng project cho các lệnh triển khai, xem log và khôi phục. Project mặc định là `supportflow-${DEPLOY_ENV}`. Đối chiếu cả tên volume và cổng gateway khi dùng chung Docker host.
+
+Trước khi lấy image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích của migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới. Tạm dừng hoặc thoát lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
+
+Compose release tại `df08561` dùng chung thông tin xác thực DB cho migration, API và Worker. Trước khi mở lưu lượng, kiểm cấu hình ứng viên tách role sở hữu schema khỏi role chạy ứng dụng. [Kiểm quyền DB của ứng viên](../docs/infra/operations-runbook.md#vai-trò-cơ-sở-dữ-liệu-khi-phát-hành)
+
+Sau khi thay `RELEASE_ID` bằng mã đã kiểm chứng, đọc cấu hình và đối chiếu năm image ứng dụng với manifest. `config --images` còn liệt kê image hạ tầng. Kiểm lại các giá trị `*_IMAGE` và `DEPLOY_ENV` vì biến shell có ưu tiên cao hơn tệp env. Dùng lệnh kiểm bên dưới để tránh in cấu hình có bí mật. [Thứ tự nội suy của Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+
 ```bash
-docker compose -f compose.system.yml ps
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --images
 ```
 
-Xem log thời gian thực:
+Trong cửa sổ đã chọn, pull image đã ghim và chạy riêng chuỗi job cơ sở dữ liệu. Kiểm session đang thao tác đúng đích trước mỗi lệnh:
+
 ```bash
-docker compose -f compose.system.yml logs -f gateway api-1 api-2 ai-service
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml pull
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d seed-roles
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a migration seed-roles
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
 ```
 
----
+`seed-roles` có dependency `migration`, chạy với cùng image Database sau khi migration thành công. Đợi cả hai job kết thúc, đối chiếu mã thoát 0 và mốc schema trên đúng đích. Nếu Compose hiển thị job đã hoàn tất từ trước, xác minh bằng chứng thuộc đúng image và database trước khi tiếp tục.
 
-## 4. Kiểm thử sau triển khai (Post-Deploy Smoke Test)
+**Khi nâng qua B1-PR3**, dừng mọi API của bản cũ đang ghi trước lượt backfill cuối. Kiểm **0 phiếu chưa kết thúc thiếu `support_team_id`** trước khi bật API có phạm vi đọc mới. Nếu số đếm còn khác 0, dừng quy trình và dùng mục “Nhóm hỗ trợ (ADR-016, B1)” trong `ai-it-service-desk/docs/runbooks/backend-hardening-verification.md` của checkout ứng viên. Chạy lại job migration đã ghi lịch sử sẽ bỏ qua bước backfill.
 
-Chạy script kiểm thử gateway và cân bằng tải:
+Trên production, chạy kiểm tra tài khoản sau hai job và trước khi đưa bản API/Worker mới lên. Dùng cấu hình Migrator của ứng viên và giữ đích đã xác minh.
+
 ```bash
-python ../scripts/run_smoke_tests.py --target-url http://localhost
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm --no-deps migration check-production
 ```
 
-Tiêu chí đạt:
-- `GET /` trả về mã `200 OK` (SPA Web HTML).
-- `GET /health/ready` trả về `200 OK` qua nhóm máy chủ backend.
-- `GET /internal/**` trả về `403 Forbidden` (Đảm bảo endpoint nội bộ và AI không bị lộ ra ngoài Internet).
+Dừng nếu `check-production` lỗi. Thực hiện cấp quản trị viên đầu tiên khi cần bằng lệnh riêng theo runbook Backend. CI smoke cấp dữ liệu demo trên stack dùng một lần. Trình tự release chỉ seed vai trò. [Các lệnh Migrator](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md#các-lệnh-tài-khoản-và-check-production)
+
+Sau khi đạt các bước trên, khởi động stack release và kiểm các dependency còn lại.
+
+```bash
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles minio-init
+```
+
+API và Worker chờ `seed-roles` và `minio-init` ở mốc hiện tại. Gateway chờ hai API healthy và Web khởi động. AI Service khởi động riêng. Kiểm image thực chạy, trạng thái hai API, Worker, Web, AI và URL gateway. Nếu migration, seed, init, health hoặc smoke lỗi, dừng bước tiếp theo, giữ log đã che bí mật rồi xác nhận trạng thái schema trước khi thử lại hay đổi image. [Compose release](compose.release.yml)
+
+Dùng smoke gateway Python với origin đã xác minh để kiểm định tuyến và readiness. Các script trong `deploy/smoke/` tạo phiếu và dùng tài khoản demo, dành cho đích thử dùng một lần. Ca nghiệm thu nghiệp vụ dùng tài khoản được cấp và dữ liệu staging đã xác định. [Phạm vi smoke](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
+
+## Lưu trữ và bằng chứng trước khi mở lưu lượng
+
+**R2 đã chốt và còn chờ triển khai theo ADR-017.** Compose hiện vẫn dùng MinIO. Gateway có listener HTTP ở cổng ứng dụng và listener HTTP storage riêng. Cổng host storage bind loopback mặc định, có thể đổi bằng cấu hình. Xác minh origin HTTPS thực tế của Web/API và storage trước khi mở cho người dùng, gồm tải tệp qua trình duyệt với origin/cổng đúng. Sau cutover, xác nhận riêng đường tải lên/xuống tới R2 và cấu hình CORS. [Storage hiện hành và cutover](../docs/release-and-storage.md#storage-hiện-hành-và-chuyển-r2) · [Kế hoạch R2](../docs/infra/r2-storage-plan.md)
+
+Ghi cấu hình ứng viên, kết quả health/smoke và kiểm thử riêng cho HTTPS, upload/confirm/download, database restore, nâng cấp schema, quyền người dùng và phân loại ML có người duyệt theo `AI-02`. Dùng kết quả đúng đích và đúng digest. Nếu cần quay lui, dùng bản đã giữ khi tương thích schema và dữ liệu storage vẫn phù hợp. [Điều kiện dừng và quay lui](../docs/release-and-storage.md#quay-lui-bản-phát-hành)

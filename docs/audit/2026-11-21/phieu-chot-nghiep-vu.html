@@ -1,0 +1,945 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phiếu chốt nghiệp vụ · SupportFlow AI</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, "Segoe UI", sans-serif;
+      color: #142b30;
+      background: #f4f8f7;
+      --ink: #142b30;
+      --muted: #4a6063;
+      --accent: #116255;
+      --border: #d0e0dc;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 3px solid #117b70; outline-offset: 3px; }
+    h1, h2, h3, p { margin: 0; }
+    .wrap { width: min(1120px, calc(100% - 48px)); margin-inline: auto; }
+    header { background: #0b302d; color: #f9fffd; padding: 40px 0 36px; border-bottom: 5px solid #76c1af; }
+    header p { max-width: 60ch; color: #d4eee6; line-height: 1.6; }
+    .product { font-size: .875rem; font-weight: 700; letter-spacing: .07em; }
+    h1 { margin-block: 6px 10px; font-size: clamp(2rem, 5vw, 3.3rem); letter-spacing: -.055em; line-height: 1.1; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, 280px); gap: 24px; align-items: start; padding-block: 28px 44px; }
+    .sidebar { position: sticky; top: 16px; }
+    .panel, article, .locked { background: var(--paper); border: 1px solid var(--border); border-radius: 12px; }
+    .panel { padding: 18px; }
+    .panel h2 { font-size: 1.1rem; }
+    .panel > * + * { margin-top: 12px; }
+    #progress-summary { color: var(--accent); font-weight: 720; font-variant-numeric: tabular-nums; }
+    progress { display: block; width: 100%; height: 10px; accent-color: var(--accent); }
+    .status, .helper { color: var(--muted); font-size: .9rem; line-height: 1.5; }
+    .panel button { width: 100%; margin-top: 12px; }
+    nav { display: grid; gap: 8px; }
+    nav a { display: block; padding: 4px 0; }
+    .locked { padding: 17px 20px; margin-bottom: 26px; background: #e9f6f1; }
+    .locked summary { font-weight: 720; cursor: pointer; }
+    .locked ul { padding-left: 20px; margin-bottom: 4px; color: #314e50; line-height: 1.6; }
+    .locked li + li { margin-top: 6px; }
+    section + section { margin-top: 32px; }
+    section h2 { font-size: 1.4rem; letter-spacing: -.02em; }
+    .section-deck { margin-block: 6px 16px; }
+    article { padding: 20px; margin-bottom: 13px; scroll-margin-top: 16px; }
+    article[data-complete="true"] { border-left: 4px solid var(--accent); padding-left: 17px; }
+    .title-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+    .code { color: var(--accent); font: 700 .81rem ui-monospace, Consolas, monospace; white-space: nowrap; }
+    h3 { font-size: 1.125rem; letter-spacing: -.012em; line-height: 1.35; }
+    .context { color: #365155; line-height: 1.6; margin-block: 8px 3px; }
+    .source { display: inline-block; font-size: .875rem; margin-bottom: 12px; }
+    .team-reference { padding: 16px; margin-bottom: 16px; }
+    .team-reference table { width: 100%; border-collapse: collapse; margin-block: 8px 12px; }
+    .team-reference caption { text-align: left; font-weight: 720; margin-bottom: 6px; }
+    .team-reference th, .team-reference td { padding: 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+    .team-reference th[scope="row"] { width: 35%; font-size: .9rem; }
+    .team-reference td { font-size: .9rem; }
+    .team-reference p + p { margin-top: 8px; }
+    label { display: block; font-size: .875rem; font-weight: 700; margin-bottom: 6px; }
+    select, input, textarea, button { font: inherit; }
+    select, input, textarea {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      padding: 9px 11px;
+      min-height: 44px;
+      color: var(--ink);
+      background: #fff;
+      border: 1px solid #819c97;
+      border-radius: 7px;
+    }
+    textarea { resize: vertical; min-height: 66px; }
+    .choice-detail {
+      margin: 9px 0 13px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      color: #244d44;
+      background: #ebf6f1;
+      font-size: .9rem;
+      line-height: 1.5;
+    }
+    button {
+      min-height: 44px;
+      padding: 9px 14px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      font-weight: 720;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    button:hover { background: #08483e; }
+    .export-footer { margin-top: 26px; }
+    .export-footer p { margin-top: 8px; }
+    [role="status"] { min-height: 1.4em; }
+    @media (max-width: 760px) {
+      .wrap { width: calc(100% - 28px); }
+      header { padding-block: 27px 25px; }
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 18px; padding-top: 18px; }
+      .sidebar { position: static; }
+      article { padding: 16px; }
+      article[data-complete="true"] { padding-left: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <p class="product">SupportFlow AI</p>
+      <h1>Phiếu chốt nghiệp vụ</h1>
+      <p>Chốt phạm vi nghiệm thu và các quyết định cho AI Service. Có thể điền từng phần rồi xuất tệp Markdown để gửi lại.</p>
+    </div>
+  </header>
+  <div class="wrap layout">
+    <aside class="sidebar" aria-label="Tiến độ và xuất câu trả lời">
+      <div class="panel">
+        <h2>Câu trả lời</h2>
+        <p id="progress-summary" aria-live="polite"></p>
+        <progress id="progress" aria-label="Số mục ưu tiên đã trả lời"></progress>
+        <p class="helper" id="ai-progress-summary" aria-live="polite"></p>
+        <p class="helper" id="team-progress-summary" aria-live="polite"></p>
+        <div>
+          <label for="decision-maker">Người quyết định (nếu muốn ghi)</label>
+          <input id="decision-maker" type="text" maxlength="120">
+        </div>
+        <button id="export" type="button">Xuất câu trả lời (.md)</button>
+        <p class="status" id="export-status" role="status"></p>
+        <p class="helper" id="save-status">Câu trả lời được lưu trong trình duyệt này.</p>
+        <nav aria-label="Nhóm câu hỏi">
+          <a href="#priority">Cần chốt trước</a>
+          <a href="#ai">Cần chốt trước pilot AI</a>
+          <a href="#ai-later">Quyết định sau pilot AI</a>
+          <a href="#support-team">Tổ chức và định tuyến SupportTeam</a>
+          <a href="#later">Nghiệp vụ theo giai đoạn</a>
+        </nav>
+      </div>
+    </aside>
+    <main>
+      <details class="locked">
+        <summary>Các quyết định đã chốt</summary>
+        <ul>
+          <li>Agent đọc phiếu của nhóm đang hoạt động mà mình là thành viên hoặc phiếu được giao trực tiếp. Requester đọc phiếu của mình và chỉ thấy nội dung công khai. Admin đọc toàn hệ thống.</li>
+          <li>Chủ phiếu hoặc Admin đóng phiếu Resolved. Closed là trạng thái kết thúc. Cấm phân công lại khi Resolved, và MVP chưa có tự đóng.</li>
+          <li>Requester, Agent và Admin đều được tạo phiếu. Quyền này đã được xác nhận, Web cần khớp API.</li>
+          <li>Giới hạn 10 MiB/tệp, 10 tệp và 50 MiB cho mỗi phiếu. ADR-017 đã chọn Cloudflare R2 riêng tư. Cấu hình đã kiểm toán vẫn chạy MinIO.</li>
+          <li>Mô hình AI chạy cục bộ. AI cung cấp gợi ý, Backend kiểm quyền và ghi kết quả sau khi người có quyền duyệt. Backend tính Priority. Phiếu SEC được phân loại thủ công.</li>
+        </ul>
+      </details>
+      <section id="priority" aria-labelledby="priority-title">
+        <h2 id="priority-title">Cần chốt trước</h2>
+        <p class="helper section-deck">Chọn phạm vi, quy trình vận hành và tiêu chí cho bản nghiệm thu đầu tiên.</p>
+        <div id="priority-items"></div>
+      </section>
+      <section id="ai" aria-labelledby="ai-title">
+        <h2 id="ai-title">Cần chốt trước pilot AI</h2>
+        <p class="helper section-deck">Dùng cho mốc AI của TL01–TL06. <a href="chuan-hoa-tai-lieu-ai-service.md">Xem bản hiệu đính và nội dung thay thế</a>.</p>
+        <div id="ai-items"></div>
+      </section>
+      <section id="ai-later" aria-labelledby="ai-later-title">
+        <h2 id="ai-later-title">Quyết định sau pilot AI</h2>
+        <p class="helper section-deck">Chọn mốc mở rộng Tier, SupportTeam và Knowledge. Cấu trúc đội và luật định tuyến nằm ở <a href="#support-team">phần SupportTeam</a>.</p>
+        <div id="ai-later-items"></div>
+      </section>
+      <section id="support-team" aria-labelledby="support-team-title">
+        <h2 id="support-team-title">Tổ chức và định tuyến SupportTeam</h2>
+        <p class="helper section-deck">Department là phòng ban của người gửi. SupportTeam là đội kỹ thuật. Agent là nhân viên trực tiếp xử lý phiếu được phân công.</p>
+        <div class="team-reference panel">
+          <p><strong>Đã chốt phương án ngày 21/11/2026.</strong> Giữ sáu đội trong danh mục mục tiêu và kích hoạt theo nhân sự trực thực tế.</p>
+          <p class="helper"><strong>Hiện hành.</strong> Phiếu mới vào <code>MANUAL_TRIAGE</code>. Phạm vi xử lý của Agent theo nhóm đang hoạt động hoặc phiếu được gán trực tiếp. Chuyển đội và luật định tuyến còn chờ triển khai. <a href="https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/rbac-permission-matrix.md#phạm-vi-đọc-phiếu">Ma trận quyền hiện hành</a>.</p>
+          <p class="helper"><strong>Luồng mục tiêu.</strong> Backend dùng Category để đề xuất đội. Người có quyền xác nhận trước khi gán Agent. Chưa chọn được đội thì giữ ở <code>MANUAL_TRIAGE</code>. Đội đã nhận nhưng chưa có Agent thì ghi đội vào <code>SupportTeamId</code> và để <code>AssignedToId</code> trống. Phiếu <code>SEC</code> phân loại thủ công.</p>
+          <p class="helper">Khi chuyển đội, kiểm lại người phụ trách cũ và quyền từ nhóm hoặc phân công trực tiếp. Chỉ đưa Tier vào luật khi cấp kỹ thuật làm thay đổi đội nhận hoặc điều kiện chọn Agent. <a href="#TEAM-05">Thẩm quyền chuyển đội và quy tắc giữ người</a> và <a href="#TEAM-06">thứ tự tích hợp</a> còn mở. <a href="https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-016-support-team-routing-and-agent-scope.md#ca-kiểm-chứng-quyền-và-bàn-giao">Ca kiểm chứng quyền và bàn giao</a>.</p>
+        </div>
+        <div class="team-reference panel">
+          <table>
+            <caption>Sáu đội trong danh mục mục tiêu</caption>
+            <thead>
+              <tr><th scope="col">SupportTeam</th><th scope="col">Phạm vi và mã tham chiếu</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">IT Helpdesk</th><td>Hỗ trợ cơ bản, tài khoản, đăng nhập và hướng dẫn. <code>ACC</code> là điểm xuất phát cho ca tài khoản.</td></tr>
+              <tr><th scope="row">Network Support</th><td>LAN, Wi-Fi, VPN và kết nối nội bộ. <code>NET</code>, <code>VPN</code>.</td></tr>
+              <tr><th scope="row">Software Support</th><td>Phần mềm, ứng dụng và email. <code>SW</code>, <code>MAIL</code>.</td></tr>
+              <tr><th scope="row">Hardware Support</th><td>Máy tính, máy in và thiết bị ngoại vi. <code>HW</code>, <code>PRINT</code>, <code>EQUIP</code>.</td></tr>
+              <tr><th scope="row">Access Support</th><td>Cấp, đổi và thu hồi quyền truy cập. Phạm vi của <code>ACCESS</code> cần chốt ở <a href="#TEAM-03">TEAM-03</a>.</td></tr>
+              <tr><th scope="row">Security &amp; Infrastructure Support</th><td>Bảo mật, máy chủ và hạ tầng. Phiếu <code>SEC</code> phân loại thủ công. Nhãn cho ca máy chủ theo <a href="#AI-04">AI-04</a>.</td></tr>
+            </tbody>
+          </table>
+          <p class="helper"><strong>L1</strong> xử lý ca có quy trình sẵn. <strong>L2</strong> cần chuyên môn theo lĩnh vực. <strong>L3</strong> xử lý ca phức tạp, bảo mật hoặc hạ tầng diện rộng. Đội chỉ cần bố trí các cấp phù hợp với phạm vi và nhân sự.</p>
+          <p class="helper"><strong>Ví dụ theo luồng mục tiêu.</strong> Nhân viên Kế toán báo lỗi VPN. Backend dùng Category để đề xuất Network Support. Người có quyền xác nhận đội nhận rồi gán Agent. Phiếu chưa rõ đích tiếp tục ở <code>MANUAL_TRIAGE</code>.</p>
+        </div>
+        <div id="support-team-items"></div>
+      </section>
+      <section id="later" aria-labelledby="later-title">
+        <h2 id="later-title">Nghiệp vụ theo giai đoạn</h2>
+        <p class="helper section-deck">Có thể trả lời ngay hoặc để trống cho tới khi mở phạm vi liên quan.</p>
+        <div id="later-items"></div>
+      </section>
+      <div class="export-footer">
+        <button id="export-bottom" type="button">Xuất câu trả lời (.md)</button>
+        <p class="helper" id="footer-status" role="status"></p>
+      </div>
+      <noscript>Bật JavaScript trong trình duyệt để điền và xuất câu trả lời.</noscript>
+    </main>
+  </div>
+
+  <template id="decision-template">
+    <article data-decision>
+      <div class="title-row"><span class="code"></span><h3></h3></div>
+      <p class="context"></p>
+      <a class="source"></a>
+      <label class="choice-label">Phương án</label>
+      <select></select>
+      <p class="choice-detail"></p>
+      <label class="note-label">Ý kiến hoặc điều kiện</label>
+      <textarea rows="2" maxlength="3000"></textarea>
+    </article>
+  </template>
+
+  <script type="application/json" id="decision-data">
+[
+  [
+    "MVP-01",
+    "Có đưa Knowledge vào đợt nghiệm thu chung không?",
+    "AI-02 đã chốt nghiệm thu Identity, Ticketing và phân loại AI có người duyệt trên cùng cấu hình ứng viên. Mục này dành cho quyết định về Knowledge.",
+    "MVP · phạm vi dự án",
+    "../../project/mvp.md",
+    [
+      [
+        "Giữ phạm vi đã chốt, xét Knowledge riêng",
+        "Nghiệm thu Identity, Ticketing và phân loại AI theo AI-02. Đánh giá phạm vi và điều kiện phát hành Knowledge riêng."
+      ],
+      [
+        "Thêm Knowledge vào đợt này",
+        "Ghi rõ phần đọc, tìm hoặc biên soạn sẽ nghiệm thu và bổ sung ca kiểm quyền tác giả và bản nháp.",
+        true
+      ]
+    ],
+    "Nếu mở rộng, ghi phạm vi và người phụ trách."
+  ],
+  [
+    "PILOT-01",
+    "Đối tượng của đợt phát hành đầu",
+    "Mục tiêu hiện là hỗ trợ IT nội bộ. Mở Internet làm tăng yêu cầu về xác thực, tệp, ingress và khôi phục.",
+    "Kiểm toán · cổng P0",
+    "00-executive-summary.md",
+    [
+      [
+        "Staging hoặc pilot nội bộ có danh sách người dùng",
+        "Ghi nhóm tham gia và mốc dự kiến. P0 vẫn được xử lý song song."
+      ],
+      [
+        "Cho người dùng ngoài mạng nội bộ sau khi đạt cổng phát hành",
+        "Ghi đối tượng, người duyệt và thời điểm. Rà P0, TLS, rate limit, khóa và restore theo lộ trình.",
+        true
+      ]
+    ],
+    "Ghi nhóm dùng, quy mô dự kiến và mốc phát hành."
+  ],
+  [
+    "OPS-01",
+    "Ai cấp và thu hồi quyền vào MANUAL_TRIAGE?",
+    "Agent mới cần được cấp thành viên nhóm để thấy phiếu chưa phân công. DEC-02 đã chốt phạm vi đọc theo nhóm hoạt động hoặc phân công trực tiếp.",
+    "BIZ-03 · cấp quyền Agent",
+    "02-business-gap.md",
+    [
+      [
+        "Admin cấp và thu hồi bằng một thao tác có audit",
+        "Ghi đầu mối chịu trách nhiệm cho pilot. Audit ghi người thao tác, Agent, thời điểm và hành động. Từ yêu cầu kế tiếp, quyền theo membership bị thu hồi. Kiểm quyền chủ phiếu và phân công trực tiếp riêng.",
+        true
+      ],
+      [
+        "Vận hành cấp và thu hồi qua quy trình có audit cho pilot",
+        "Ghi người chịu trách nhiệm và bằng chứng thực hiện. Nghiệm thu trên dữ liệu dựng sạch trước khi giao hàng đợi cho Agent.",
+        true
+      ]
+    ],
+    "Ghi ai thực hiện, ai phê duyệt hoặc người dự phòng."
+  ],
+  [
+    "DEC-05",
+    "Mở lại phiếu Resolved",
+    "DEC-05 đã chốt chặn phân công lại khi Resolved, còn chờ sửa mã. Khi mở lại, mã hiện đưa phiếu về InProgress và giữ người phụ trách. Thời hạn, cách xử lý người phụ trách cũ, lý do và lịch sử vẫn còn mở.",
+    "DEC-05 · phần còn mở",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Cho mở lại khi còn Resolved, giữ người phụ trách và ghi lý do",
+        "Chủ phiếu hoặc Admin mở lại. Ghi mỗi lần mở lại. Nếu người cũ mất quyền hoặc nghỉ, Admin điều phối theo phạm vi nhóm."
+      ],
+      [
+        "Đặt thời hạn mở lại kể từ lúc giải quyết",
+        "Ghi số giờ hoặc ngày, giữ hay đổi người phụ trách, lý do bắt buộc và cách xử lý hết hạn.",
+        true
+      ],
+      [
+        "Giữ hành vi hiện tại trong pilot",
+        "Cho mở lại khi còn Resolved, giữ người phụ trách và audit hiện có. Chốt thời hạn và lý do sau khi thu thập nhu cầu."
+      ]
+    ],
+    "Ghi thời hạn, người phụ trách và lý do cần thu thập."
+  ],
+  [
+    "ID-01",
+    "Cách cấp tài khoản Requester",
+    "Luồng hiện tại đánh dấu email đã xác nhận khi đăng ký. Trước khi mở rộng, cần chọn ai được cấp tài khoản và cách chứng minh quyền sở hữu email.",
+    "SEC-09 · xác minh email",
+    "03-security-audit.md",
+    [
+      [
+        "Mời hoặc cấp tài khoản nội bộ",
+        "Người quản trị duyệt danh sách. Xác minh qua lời mời hoặc quy trình nội bộ có audit."
+      ],
+      [
+        "Cho tự đăng ký với email đã xác minh",
+        "Chỉ kích hoạt sau bước xác minh hộp thư. Ghi miền email được phép nếu có."
+      ]
+    ],
+    "Ghi miền email cho phép và người duyệt nếu cần."
+  ],
+  [
+    "DEC-06",
+    "Thời hạn và khả năng thu hồi liên kết tải tệp",
+    "ADR-017 đã chốt đích là R2 riêng tư và URL GET ký ngắn hạn sau khi kiểm quyền. Bản chuyển đổi còn chờ triển khai. Thời hạn 300 giây là đề xuất, yêu cầu thu hồi tức thời còn mở.",
+    "ADR-017 · hợp đồng tải tệp",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-017-cloudflare-r2-object-storage.md",
+    [
+      [
+        "Giữ URL ký theo ADR-017, đề xuất 5 phút",
+        "API kiểm quyền khi cấp URL. Nếu nghiệp vụ cần thời hạn khác, ghi rõ và nêu lý do."
+      ],
+      [
+        "Yêu cầu thu hồi ngay hoặc kiểm quyền ở mỗi lượt tải",
+        "Ghi đối tượng và thời hạn thu hồi cần đạt. Mở lại quyết định kiến trúc tải tệp trước khi thay đổi cơ chế.",
+        true
+      ]
+    ],
+    "Ghi thêm yêu cầu tải tệp nhạy cảm hoặc thời hạn khác."
+  ],
+  [
+    "DEC-08",
+    "Ai ký nghiệm thu và cần bằng chứng gì?",
+    "AI-02 đã chốt phạm vi nghiệm thu chung cho Identity, Ticketing và phân loại AI có người duyệt. Chọn phương án và ghi người ký dự kiến. Kết quả thực chạy, ngày và chữ ký thuộc biên bản ứng viên.",
+    "MVP · yêu cầu nghiệm thu",
+    "../../project/mvp.md",
+    [
+      [
+        "QA ghi kết quả, chủ dự án ký trên cùng bản staging",
+        "Ghi người ký hoặc vai trò ký, nhóm QA và mốc dự kiến. Biên bản staging cần ID ứng viên, SHA hoặc digest, bằng chứng Identity, Ticketing và AI có audit.",
+        true
+      ],
+      [
+        "Nghiệm thu nội bộ và phát hành là hai cổng riêng",
+        "Giữ phạm vi AI-02 ở cổng nghiệm thu. Ghi người ký mỗi cổng và bổ sung bằng chứng vận hành ở cổng phát hành.",
+        true
+      ]
+    ],
+    "Ghi tên hoặc vai trò người ký, nhóm QA và mốc dự kiến."
+  ],
+  [
+    "AI-02",
+    "Mốc nghiệm thu chung của nền tảng và AI",
+    "Một cổng ký cho Identity, Ticketing và AI phân loại có người duyệt. Đợt thử tích hợp có thể dùng rule. Bản nghiệm thu chung cần mô hình học máy cục bộ đã được đo.",
+    "Bản hiệu đính · TL01",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Tách mốc nghiệm thu nền tảng và mốc nghiệm thu AI",
+        "Identity/Ticketing nghiệm thu theo phạm vi hiện hành. AI có mốc riêng cho luồng duyệt và mô hình cục bộ đã đo."
+      ],
+      [
+        "Ký chung khi cả nền tảng và AI đạt",
+        "Ghi kết quả của cả hai nhóm luồng trên cùng cấu hình ứng viên."
+      ]
+    ],
+    "Ghi bổ sung ngày nghiệm thu dự kiến, người ký hoặc tài liệu bằng chứng.",
+    {
+      "choice": "1",
+      "date": "21/11/2026"
+    }
+  ],
+  [
+    "AI-03",
+    "Khi nào Backend gọi AI?",
+    "Sơ đồ TL01 đề xuất Agent bấm phân tích. Kế hoạch Backend đề xuất tạo tác vụ nền sau khi tạo hoặc sửa phiếu ở Submitted. Cả hai đều chạy sau khi lưu, với thao tác tay luôn sẵn sàng.",
+    "Kế hoạch tích hợp Backend · mục 3.1",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/ai-integration-plan.md",
+    [
+      [
+        "Pilot bắt đầu khi nhân viên có quyền bấm phân tích",
+        "Dễ giới hạn người và tải trong pilot. Test lại quyền khi xin phân tích, xem hoặc duyệt."
+      ],
+      [
+        "Tạo tác vụ nền khi phiếu mới hoặc nội dung Submitted đổi",
+        "Lưu phiếu độc lập với thời gian gọi AI. Ghi các trường hợp phát sinh job, giới hạn tải và điều kiện tái phân tích.",
+        true
+      ]
+    ],
+    "Ghi trigger, ai được gọi và khi nào cần chạy lại."
+  ],
+  [
+    "DEC-09",
+    "Triaged là dữ liệu hay trạng thái phiếu?",
+    "Enum Triaged đã tồn tại, nhưng chưa có luồng chuyển tới đó. Cần chốt trước khi xây triage thủ công hoặc duyệt gợi ý AI.",
+    "DEC-09 · vòng đời phiếu",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Ghi kết quả phân loại như dữ liệu của phiếu",
+        "Giữ vòng đời hiện hành và lưu người phân loại, thời điểm cùng kết quả khi triển khai."
+      ],
+      [
+        "Thêm Triaged như trạng thái vòng đời",
+        "Cần định nghĩa cửa nhận/gán/hủy gán, quyền chuyển và kiểm thử tương thích."
+      ],
+      [
+        "Chốt ở đợt thí điểm AI hoặc triage thủ công",
+        "Ghi điều kiện hoặc thời điểm mở quyết định."
+      ]
+    ],
+    "Ghi nhu cầu báo cáo hoặc điều phối đòi hỏi một trạng thái riêng."
+  ],
+  [
+    "AI-01",
+    "Ai được thấy và áp dụng gợi ý AI?",
+    "Cần chốt ai thấy kết quả, có hiển thị trạng thái cho Requester hay không, và ai truy cập bản ghi duyệt. Chỉ người có quyền trên phiếu được duyệt. SEC được phân loại thủ công.",
+    "Kế hoạch tích hợp AI",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/ai-integration-plan.md",
+    [
+      [
+        "Thí điểm với staff có quyền trên phiếu",
+        "Người có quyền duyệt gợi ý, lưu quyết định và lý do. Ghi thời gian lưu kết quả thí điểm."
+      ],
+      [
+        "Đo chất lượng ngoại tuyến trước",
+        "Ghi ai được truy cập tập đánh giá, dữ liệu được dùng và ngày rà lại.",
+        true
+      ],
+      [
+        "Staff xử lý gợi ý, Requester chỉ thấy trạng thái tổng quát",
+        "Ghi trạng thái nào hiển thị và giới hạn dữ liệu. API cho Requester chỉ trả trường được duyệt.",
+        true
+      ]
+    ],
+    "Ghi phạm vi Agent/Admin, thông tin Requester thấy và yêu cầu lưu audit."
+  ],
+  [
+    "AI-04",
+    "Xếp sự cố server/hạ tầng vào Category nào?",
+    "Hợp đồng v1 có 11 mã và chưa có INFRA. Quyết định cần chốt là cách gán nhãn cho ca biên, đặc biệt khi sự cố hạ tầng dễ bị gán thành NET.",
+    "Bản hiệu đính · TL04",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Giữ 11 mã. Dùng OTHER cho sự cố hạ tầng ngoài các mã hiện hành",
+        "Giữ tín hiệu hạ tầng trong dataset. Xét NET khi vấn đề chính là kết nối. Khi thiếu căn cứ, đánh dấu needs-context hoặc bỏ gợi ý."
+      ],
+      [
+        "Mở quyết định thêm mã INFRA ở phiên bản mới",
+        "Ghi phạm vi INFRA, ví dụ đối chiếu với NET/SW và cách xử lý dữ liệu cũ. Cần thống nhất với chủ hợp đồng v1 trước khi đổi.",
+        true
+      ]
+    ],
+    "Ghi ví dụ ca biên hoặc tên người duyệt taxonomy."
+  ],
+  [
+    "AI-05",
+    "Gợi ý Impact và Urgency vào thời điểm nào?",
+    "Ba giá trị v1 là Low, Medium, High. Rule hiện chỉ trả Category. Khi thiếu căn cứ, mỗi trường có thể bỏ riêng. Priority do Backend tính.",
+    "Bản hiệu đính · TL04 và TL05",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Thêm luật Impact và Urgency sau khi duyệt rubric",
+        "Agent duyệt gợi ý theo từng trường. Chỉ gợi ý khi có bằng chứng về phạm vi, mức gián đoạn hoặc hạn."
+      ],
+      [
+        "Chứng minh luồng đầu cuối bằng Category trước",
+        "Giữ quy tắc Priority hiện hành trong mốc thử. Chốt rubric Impact/Urgency ở mốc kế tiếp."
+      ]
+    ],
+    "Ghi quy tắc ca biên hoặc người duyệt rubric."
+  ],
+  [
+    "AI-06",
+    "Có dùng ticket thật và lưu dữ liệu bao lâu?",
+    "Cần chốt quyền sử dụng, người được xem, cách rà PII và thời hạn giữ. Policy tách dữ liệu thô, dataset đã rà, gợi ý và bản ghi duyệt.",
+    "Bản hiệu đính · TL04",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Bắt đầu bằng tình huống do người viết",
+        "Ghi chủ dữ liệu và thời hạn lưu gợi ý trước khi mở pilot có người dùng. Bản dịch và mẫu sinh chỉ bổ trợ train sau khi rà nguồn."
+      ],
+      [
+        "Cho dùng thêm ticket thật đã được phê duyệt",
+        "Ghi chủ dữ liệu, mục đích, người truy cập, nơi xử lý, thời hạn và cách xóa cho từng loại dữ liệu. Rà PII bằng công cụ và kiểm tra thủ công.",
+        true
+      ]
+    ],
+    "Ghi nguồn, chủ dữ liệu, quyền truy cập và thời hạn giữ."
+  ],
+  [
+    "AI-07",
+    "Tiêu chí nào cho phép bật mô hình học máy?",
+    "E1 là ứng viên đầu tiên, E0 là baseline và E2 chỉ thử khi có căn cứ. Kết quả hiện CHƯA ĐO. Tiêu chí sử dụng cần do Product, AI và Backend chốt.",
+    "Bản hiệu đính · TL02 và TL05",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Duyệt bộ chỉ số trước, chốt ngưỡng sau khi có baseline",
+        "Khóa ngưỡng trước khi mở test cuối. Theo dõi Macro-F1, recall SEC, coverage–risk theo trường, p95 và RAM trên máy đích."
+      ],
+      [
+        "Đặt trước mục tiêu từ yêu cầu vận hành",
+        "Ghi ngưỡng rủi ro, chất lượng và ngân sách máy. Xác nhận dữ liệu và người duyệt trước khi bật model.",
+        true
+      ]
+    ],
+    "Ghi ngưỡng, cấu hình máy đích hoặc người chịu trách nhiệm nghiệm thu."
+  ],
+  [
+    "AI-08",
+    "Khi nào mở Tier và gợi ý SupportTeam?",
+    "Tier L1/L2/L3 là đề xuất. Nhóm hỗ trợ khác phòng ban người gửi. Quyền ghi định tuyến và gán người thuộc Backend và nhân viên có thẩm quyền. Mục này chọn mốc. Các lựa chọn chi tiết về cơ cấu đội và định tuyến nằm ở phần SupportTeam.",
+    "ADR-016 · nhóm hỗ trợ và định tuyến",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-016-support-team-routing-and-agent-scope.md",
+    [
+      [
+        "Giữ MANUAL_TRIAGE ở mốc phân loại đầu",
+        "Mở thiết kế Tier khi có các cấp kỹ thuật thực tế và nhu cầu điều phối rõ."
+      ],
+      [
+        "Thiết kế Tier và bảng gợi ý nhóm ở mốc tiếp theo",
+        "Ghi định nghĩa L1/L2/L3, owner quy tắc, danh mục đa nhóm và fallback khi không ánh xạ được. Backend kiểm quyền trước khi thực thi.",
+        true
+      ]
+    ],
+    "Ghi cấu trúc nhóm, ca điều phối và người duyệt quy tắc."
+  ],
+  [
+    "AI-09",
+    "Backend tích hợp Knowledge ở mốc nào?",
+    "AI Service có endpoint prepare. Backend chưa có consumer, job hoặc lưu chỉ mục ở mốc rà. AI-09 chọn mốc tích hợp riêng. Phạm vi phát hành bài Knowledge, truy hồi ngữ nghĩa và RAG được xét riêng.",
+    "Đối chiếu Backend–AI · phạm vi Knowledge",
+    "https://github.com/supportflow-ai/ai-service/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/backend-alignment.md",
+    [
+      [
+        "Để tích hợp chỉ mục ở mốc riêng sau phân loại",
+        "Giữ endpoint prepare sẵn có. Chốt tiêu chí mở lại và phạm vi corpus Published khi bắt đầu."
+      ],
+      [
+        "Kéo việc tích hợp chỉ mục lên mốc sớm hơn",
+        "Ghi mốc, chủ sở hữu và việc cần nghiệm thu như phiên bản, job và lưu chỉ mục. Tìm kiếm ngữ nghĩa và RAG cần quyết định riêng.",
+        true
+      ]
+    ],
+    "Ghi owner, mốc và phạm vi chỉ mục/truy hồi."
+  ],
+  [
+    "TEAM-01",
+    "Chốt danh sách đội hỗ trợ",
+    "Danh mục mục tiêu gồm sáu đội. MANUAL_TRIAGE là hàng đợi tiếp nhận và phân loại thủ công hiện có. Ghi thêm đội nào được kích hoạt và ai trực.",
+    "ADR-016 · danh mục và thành viên",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-016-support-team-routing-and-agent-scope.md",
+    [
+      [
+        "Giữ sáu đội làm danh mục mục tiêu, mở theo nhân sự thực tế",
+        "Ghi đội nào được kích hoạt trong đợt đầu, người phụ trách và số Agent có thể xử lý."
+      ],
+      [
+        "Gộp đội trong pilot theo người trực và nhu cầu",
+        "Ghi đội nào gộp, đội nào giữ riêng, phạm vi sau khi gộp và điều kiện tách lại.",
+        true
+      ]
+    ],
+    "Ghi đội hoạt động, người phụ trách và thành viên hoặc số người trực.",
+    {"choice": "0", "date": "21/11/2026"}
+  ],
+  [
+    "TEAM-02",
+    "Chốt tiêu chí L1/L2/L3 và cấp từng đội có thể nhận",
+    "Tier mô tả mức chuyên môn cần cho phiếu. Chỉ đưa Tier vào luật khi nó làm thay đổi đội nhận hoặc điều kiện chọn người. Cấp mỗi đội có thể nhận và tiêu chí nâng cấp vẫn cần xác định.",
+    "Bản hiệu đính · Tier thuộc phạm vi mở rộng",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Dùng L1/L2/L3 theo tiêu chí và năng lực thực tế",
+        "Cho phép chưa xác định khi thiếu căn cứ. Ghi cấp từng đội nhận được, ví dụ ca biên và khi nào chuyển cấp.",
+        true
+      ],
+      [
+        "Pilot dùng Category, người điều phối xét độ phức tạp",
+        "Đội tiếp nhận phân loại kỹ thuật thủ công. Chốt Tier có cấu hình sau khi có ca chuyển cấp đủ rõ."
+      ]
+    ],
+    "Ghi ví dụ L1/L2/L3, cấp của từng đội và quy tắc nâng cấp."
+  ],
+  [
+    "TEAM-03",
+    "Chốt phạm vi từng đội và cách dùng Category",
+    "Đối chiếu mười một mã với phạm vi trong bảng. Backend mô tả ACCESS là truy cập vật lý, còn Web hiển thị “Cấp quyền truy cập”. Cần chốt ranh giới tài khoản, quyền số và quyền vật lý trước khi bật quy tắc.",
+    "Backend · danh sách mã Category",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/src/backend/Modules/Ticketing/Domain/TicketCategories.cs",
+    [
+      [
+        "Giữ bảng phạm vi đề xuất và chốt nghĩa các mã dễ chồng lấn",
+        "Ghi Access Support nhận quyền hệ thống, truy cập vật lý hay cả hai và mã dùng cho từng loại. Mô tả cách xử lý ca ACC/ACCESS, lỗi hạ tầng và ca đa ý định.",
+        true
+      ],
+      [
+        "Sửa phạm vi đội và ánh xạ theo cơ cấu thực tế",
+        "Ghi đội đích, mã Category, phạm vi bị loại trừ và ca chuyển giao. Đồng bộ Backend, Web và bộ nhãn nếu thay cách hiểu mã.",
+        true
+      ]
+    ],
+    "Ghi phạm vi ACCESS, quy tắc ACC/ACCESS, đội tiếp nhận và ví dụ."
+  ],
+  [
+    "TEAM-04",
+    "Chốt cách RoutingRule chọn đội và xử lý ngoại lệ",
+    "Backend đề xuất đội, người có quyền xác nhận rồi mới gán Agent. Phiếu SEC đi qua phân loại thủ công.",
+    "ADR-016 · định tuyến do Backend quyết định",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-016-support-team-routing-and-agent-scope.md",
+    [
+      [
+        "Dùng Category trước, giữ riêng hai trạng thái chờ",
+        "Dùng Category để đề xuất đội, rồi người có quyền xác nhận và gán Agent. Chưa chọn được đội thì giữ MANUAL_TRIAGE. Đội đã nhận nhưng chưa có Agent thì giữ đội và để trống người được giao. Chỉ xét Tier khi nó thay đổi đội nhận hoặc điều kiện chọn người."
+      ],
+      [
+        "Chỉ gợi ý khi Category và Tier đã được xác nhận",
+        "Ghi ưu tiên khi nhiều quy tắc khớp. Thiếu một trường hoặc đội đích không khả dụng thì xử lý thủ công.",
+        true
+      ]
+    ],
+    "Ghi bảng Category → đội và cách phân xử khi nhiều luật khớp.",
+    {"choice": "0", "date": "21/11/2026"}
+  ],
+  [
+    "TEAM-05",
+    "Ai xác nhận chuyển đội và gán Agent?",
+    "Đã chốt phải kiểm tra lại người phụ trách cũ khi chuyển đội. ADR-016 quy định Lead điều phối trong phạm vi nhóm. Cần cụ thể hóa ai xác nhận chuyển liên đội và khi nào giữ, gỡ hoặc thay người cũ.",
+    "Ma trận RBAC · quyền điều phối đã duyệt",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/rbac-permission-matrix.md",
+    [
+      [
+        "Lead xác nhận trong phạm vi được cấp, Admin xử lý ngoài phạm vi",
+        "Tách xác nhận đội nhận và kiểm điều kiện gán. Giữ người cũ khi đủ điều kiện ở đội đích, hoặc chọn người đủ điều kiện hay để trống. Ghi người xác nhận, đội và người phụ trách trước/sau, lý do và audit trong cùng lần cập nhật."
+      ],
+      [
+        "Admin xác nhận chuyển đội trong pilot",
+        "Dùng phạm vi hẹp cho thao tác chuyển nhóm cho tới khi quyền Lead được triển khai và kiểm thử. Ghi cách bàn giao sang người trực đội nhận.",
+        true
+      ]
+    ],
+    "Ghi ai xử lý khi chuyển qua hai đội, ai gán người và sự kiện audit cần lưu."
+  ],
+  [
+    "TEAM-06",
+    "Chốt phần việc của Backend G1 và AI Service P1",
+    "G1 bổ sung dữ liệu danh mục, quản trị thành viên, phạm vi đội và RoutingRule trên nền SupportTeam hiện có. P1 có thể gợi ý Tier. Backend kiểm quyền, đối chiếu luật và lưu phân công sau khi nhân viên xác nhận.",
+    "Bản hiệu đính · ranh giới Backend và AI Service",
+    "chuan-hoa-tai-lieu-ai-service.md",
+    [
+      [
+        "Làm G1 Backend trước, nối gợi ý Tier sau khi duyệt P1",
+        "Kiểm luồng chọn đội, bàn giao và gán người thủ công trước. Chốt phép trao đổi Tier với Backend trước khi đưa Tier vào API."
+      ],
+      [
+        "Chuẩn bị G1 và P1 song song ở staging",
+        "Ghi người phụ trách hai phía, hợp đồng thử và thứ tự mở từng tính năng. Chỉ bật định tuyến khi quyền và fallback đã được nghiệm thu.",
+        true
+      ]
+    ],
+    "Ghi chủ sở hữu G1, P1, thứ tự tích hợp và cổng bật."
+  ],
+  [
+    "DEC-01",
+    "Có cần lưu bản nháp phiếu?",
+    "Luồng tạo phiếu hiện gửi thẳng vào Submitted. Bản nháp cần chính sách vòng đời, thời điểm cấp mã và tương thích hợp đồng hiện tại.",
+    "DEC-01 · Draft/Submit",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Giữ tạo phiếu thẳng vào Submitted",
+        "Chốt rõ trong hợp đồng nghiệm thu hiện hành. Đánh giá lại khi có nhu cầu lưu dở."
+      ],
+      [
+        "Thêm bản nháp riêng sau MVP",
+        "Giữ tương thích luồng gửi hiện tại. Ghi trường cần lưu, thời điểm cấp mã và quy tắc xóa nháp."
+      ]
+    ],
+    "Ghi trường hợp thực tế cần lưu bản nháp."
+  ],
+  [
+    "DEC-03",
+    "Requester phản hồi khi phiếu chờ người dùng",
+    "PendingUser chưa có luồng chuyển đang hoạt động. Cần chốt ai tiếp tục xử lý khi người gửi phản hồi, đồng thời ghi nhận tác động lên SLA.",
+    "DEC-03 · PendingUser",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Hoãn PendingUser sau MVP",
+        "Dùng trạng thái hiện hành trong đợt nghiệm thu."
+      ],
+      [
+        "Phản hồi đưa phiếu tự động về InProgress",
+        "Cần quy tắc cho phản hồi hợp lệ, audit và đồng hồ SLA."
+      ],
+      [
+        "Agent chủ động đưa phiếu về InProgress",
+        "Requester phản hồi trong khi vẫn chờ. Agent quyết định lúc tiếp tục để phản ánh việc đang xử lý."
+      ]
+    ],
+    "Ghi điều kiện hồi đáp, cách tính giờ hoặc ngoại lệ."
+  ],
+  [
+    "DEC-04",
+    "Có giải quyết trực tiếp khi chờ bên ngoài?",
+    "PendingExternal chưa có luồng chuyển đang hoạt động. Quy tắc resume ảnh hưởng đến audit và thời gian xử lý.",
+    "DEC-04 · PendingExternal",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Hoãn PendingExternal sau MVP",
+        "Giữ bảng trạng thái hiện hành."
+      ],
+      [
+        "Tiếp tục xử lý trước khi chuyển sang Resolved",
+        "Hai bước rõ ràng, kèm lịch sử và quy tắc tính thời gian."
+      ],
+      [
+        "Cho phép chuyển trực tiếp sang Resolved",
+        "Ghi vai trò được phép và điều kiện xác nhận đã có kết quả từ bên ngoài."
+      ]
+    ],
+    "Ghi điều kiện hoặc bằng chứng kết thúc chờ."
+  ],
+  [
+    "DEC-07",
+    "Quét, lưu giữ và xóa tệp đã xác nhận",
+    "Mã xác nhận áp dụng tối đa 10 MiB mỗi tệp, 10 tệp và 50 MiB mỗi phiếu cho tệp đã xác nhận. Chính sách grant đang chờ, quét tệp, thời gian lưu và quyền xóa còn mở.",
+    "DEC-07 · phần còn mở",
+    "https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/pending-business-decisions.md",
+    [
+      [
+        "Chốt theo chính sách dữ liệu của đơn vị trước khi mở rộng",
+        "Ghi giới hạn grant, thời gian lưu, vai trò được xóa và loại tệp cần quét trước khi đọc.",
+        true
+      ],
+      [
+        "Giữ chính sách pilot nội bộ có hạn và hẹn chốt trước phát hành",
+        "Ghi thời điểm rà lại và người chịu trách nhiệm. Giữ kiểm nội dung và giới hạn kỹ thuật trong lộ trình.",
+        true
+      ]
+    ],
+    "Ghi số ngày lưu, người được xóa, quy tắc quét và hạn mức grant."
+  ],
+  [
+    "SLA-01",
+    "Khi nào cần đo hoặc cam kết SLA?",
+    "MVP chưa có đồng hồ SLA. Cam kết thời gian cần quy định cách tính phản hồi đầu tiên, xử lý, giờ làm và trạng thái chờ.",
+    "BIZ-04 · SLA",
+    "02-business-gap.md",
+    [
+      [
+        "Đo nội bộ khi đạt ngưỡng nhu cầu",
+        "Mốc đề xuất là 100 phiếu/tháng trong hai tháng. Ghi ngưỡng khác nếu phù hợp."
+      ],
+      [
+        "Chuẩn bị cho cam kết dịch vụ có thời hạn",
+        "Ghi nhóm được áp dụng, mục tiêu phản hồi/xử lý, giờ làm và cách tính thời gian chờ.",
+        true
+      ]
+    ],
+    "Ghi ngưỡng, mục tiêu hoặc thời điểm cần cam kết."
+  ]
+]
+  </script>
+  <script>
+    const priorityCount = 7;
+    const sectionTitles = {
+      priority: "Cần chốt trước",
+      ai: "Cần chốt trước pilot AI",
+      "ai-later": "Quyết định sau pilot AI",
+      "support-team": "Tổ chức và định tuyến SupportTeam",
+      later: "Nghiệp vụ theo giai đoạn"
+    };
+    const draftKey = "supportflow-business-decisions-2026-11-21";
+    const data = JSON.parse(document.getElementById("decision-data").textContent);
+    const template = document.getElementById("decision-template");
+    const decisionMaker = document.getElementById("decision-maker");
+    const saveStatus = document.getElementById("save-status");
+    const progress = document.getElementById("progress");
+    const progressSummary = document.getElementById("progress-summary");
+    const aiProgressSummary = document.getElementById("ai-progress-summary");
+    const teamProgressSummary = document.getElementById("team-progress-summary");
+
+    let draft = {};
+    try {
+      draft = JSON.parse(localStorage.getItem(draftKey) || "{}") || {};
+    } catch {
+      saveStatus.textContent = "Trình duyệt chưa đọc được bản nháp. Có thể xuất tệp để lưu câu trả lời.";
+    }
+    decisionMaker.value = draft.decisionMaker ?? "";
+    progress.max = priorityCount;
+
+    const fields = data.map(([id, title, context, sourceLabel, sourceUrl, options, prompt, approval], index) => {
+      const card = template.content.firstElementChild.cloneNode(true);
+      card.id = id;
+      const heading = card.querySelector("h3");
+      const source = card.querySelector(".source");
+      const choice = card.querySelector("select");
+      const note = card.querySelector("textarea");
+      const detail = card.querySelector(".choice-detail");
+      card.querySelector(".code").textContent = id;
+      heading.id = "title-" + id;
+      heading.textContent = title;
+      card.setAttribute("aria-labelledby", heading.id);
+      card.querySelector(".context").textContent = context;
+      source.textContent = sourceLabel;
+      source.href = sourceUrl;
+      choice.id = "choice-" + id;
+      const choiceLabel = card.querySelector(".choice-label");
+      choiceLabel.htmlFor = choice.id;
+      detail.id = "detail-" + id;
+      detail.setAttribute("aria-live", "polite");
+      choice.setAttribute("aria-describedby", detail.id);
+      note.id = "note-" + id;
+      card.querySelector(".note-label").htmlFor = note.id;
+      note.placeholder = prompt;
+      choice.add(new Option("Chưa trả lời", ""));
+      options.forEach(([label], index) => choice.add(new Option(index === 0 && !approval ? label + " (đề xuất)" : label, String(index))));
+      choice.add(new Option("Phương án khác", "other"));
+      choice.value = approval?.choice ?? draft.answers?.[id]?.choice ?? "";
+      if (approval) {
+        choice.disabled = true;
+        choiceLabel.textContent = "Phương án đã chốt";
+      }
+      if (choice.selectedIndex < 0) choice.selectedIndex = 0;
+      note.value = draft.answers?.[id]?.note ?? "";
+      let section = "later";
+      if (index < priorityCount) section = "priority";
+      else if (id === "AI-08" || id === "AI-09") section = "ai-later";
+      else if (id === "DEC-09" || id.startsWith("AI-")) section = "ai";
+      else if (id.startsWith("TEAM-")) section = "support-team";
+      document.getElementById(section + "-items").append(card);
+      return { id, title, options, choice, note, detail, card, section, approval };
+    });
+
+    const aiFields = fields.filter(field => field.section === "ai");
+    const teamFields = fields.filter(field => field.section === "support-team");
+
+    function completed(field) {
+      return field.choice.value !== "" && (!needsDetails(field) || field.note.value.trim() !== "");
+    }
+
+    function needsDetails(field) {
+      return field.choice.value === "other" || field.options[field.choice.value]?.[2] === true;
+    }
+
+    function render() {
+      fields.forEach(field => {
+        const { choice, options, note, detail, card, approval } = field;
+        card.dataset.complete = String(completed(field));
+        const option = options[choice.value];
+        let guidance = "Đề xuất: " + options[0][0] + ". " + options[0][1];
+        if (option) guidance = option[1];
+        if (choice.value === "other") guidance = "Ghi phương án anh muốn áp dụng ở ô bên dưới.";
+        if (approval) guidance = "Đã chốt ngày " + approval.date + ". " + guidance;
+        if (needsDetails(field) && !note.value.trim()) guidance += " Vui lòng bổ sung điều kiện để hoàn tất mục này.";
+        if (detail.textContent !== guidance) detail.textContent = guidance;
+      });
+      const complete = fields.slice(0, priorityCount).filter(completed).length;
+      progress.value = complete;
+      const summary = complete + "/" + priorityCount + " mục ưu tiên";
+      if (progressSummary.textContent !== summary) progressSummary.textContent = summary;
+      const aiSummary = aiFields.filter(completed).length + "/" + aiFields.length + " mục trước pilot AI";
+      if (aiProgressSummary.textContent !== aiSummary) aiProgressSummary.textContent = aiSummary;
+      const teamSummary = teamFields.filter(completed).length + "/" + teamFields.length + " mục SupportTeam";
+      if (teamProgressSummary.textContent !== teamSummary) teamProgressSummary.textContent = teamSummary;
+    }
+
+    function save() {
+      const answers = Object.fromEntries(fields.map(({ id, choice, note }) => [id, { choice: choice.value, note: note.value }]));
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({ decisionMaker: decisionMaker.value, answers }));
+        saveStatus.textContent = "Đã lưu bản nháp trong trình duyệt này.";
+      } catch {
+        saveStatus.textContent = "Trình duyệt không lưu được bản nháp. Hãy xuất tệp trước khi đóng trang.";
+      }
+      render();
+    }
+
+    function exportAnswers(statusId) {
+      const lines = [
+        "# Phiếu chốt nghiệp vụ · SupportFlow AI", "",
+        "Người quyết định: " + (decisionMaker.value.trim() || "Chưa ghi"),
+        "Ngày xuất: " + new Date().toLocaleDateString("vi-VN", { timeZone: "Asia/Bangkok" }), ""
+      ];
+      let lastSection;
+      fields.forEach(field => {
+        if (field.section !== lastSection) {
+          lines.push("## " + sectionTitles[field.section], "");
+          lastSection = field.section;
+        }
+        const { id, title, choice, note, options, approval } = field;
+        const selection = options[choice.value]?.[0] ?? (choice.value === "other" ? "Phương án khác" : "Chưa trả lời");
+        lines.push("### " + id + " · " + title, "", "- Phương án: " + selection);
+        if (approval) {
+          lines.push("- Đã chốt ngày " + approval.date + ".", "- Áp dụng. " + options[choice.value][1]);
+        }
+        if (choice.value && !completed(field)) lines.push("- Trạng thái: Cần bổ sung chi tiết");
+        if (note.value.trim()) {
+          lines.push("", ...note.value.trim().split(/\r?\n/).map(line => "> " + line));
+        }
+        lines.push("");
+      });
+
+      const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = "quyet-dinh-supportflow.md";
+      document.body.append(download);
+      download.click();
+      download.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      document.getElementById(statusId).textContent = "Đã tạo tệp quyet-dinh-supportflow.md.";
+    }
+
+    decisionMaker.addEventListener("input", save);
+    fields.forEach(({ choice, note }) => {
+      choice.addEventListener("change", save);
+      note.addEventListener("input", save);
+    });
+    document.getElementById("export").addEventListener("click", () => exportAnswers("export-status"));
+    document.getElementById("export-bottom").addEventListener("click", () => exportAnswers("footer-status"));
+    render();
+  </script>
+</body>
+</html>

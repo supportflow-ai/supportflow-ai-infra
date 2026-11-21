@@ -31,7 +31,7 @@ Tám điều cần nhớ trước khi sửa:
 | `nginx/`, `deploy/nginx/` | Cấu hình gateway |
 | `scripts/` | `init_minio_buckets.sh`, `wait_for_services.sh`, `run_smoke_tests.py`, `assemble_release.py` |
 | `tests/unit`, `integration`, `smoke` | Kiểm thử script và Compose; MinIO thật; định tuyến gateway |
-| `deploy/smoke/` | Smoke sau triển khai (`smoke-test.sh`, `smoke-test.ps1`) |
+| `deploy/smoke/` | Smoke nghiệp vụ trên stack thử dùng một lần. Các script tạo phiếu và dùng tài khoản demo |
 | `docs/infra/` | Ranh giới kho, chạy local, vận hành, tiến độ củng cố |
 | `docs/project/` | Phạm vi MVP và đối chiếu API, quyền truy cập giữa các kho |
 | `docs/release-and-storage.md` | Chuẩn bị phát hành và lưu trữ |
@@ -65,7 +65,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) chạy trên push và PR vào `main` ho�
 
 ## 3. Quy tắc kỹ thuật
 
-- **Lưu trữ tệp theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (Cloudflare R2, chấp nhận 2026-11-16).** MinIO (`minio`, `minio-init`, `init_minio_buckets.sh`, cổng lưu trữ 9000 của gateway, kiểm thử MinIO thật, biến `MINIO_*`/`STORAGE_*`) đang bị loại bỏ ở mọi môi trường. Các mục MinIO trong tài liệu này chỉ đúng với cấu hình hiện tại; không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](docs/infra/r2-storage-plan.md) mục 6.1.
+- **Lưu trữ tệp chuyển sang Cloudflare R2 theo ADR-017, chấp nhận ngày 16/11/2026.** MinIO (`minio`, `minio-init`, `init_minio_buckets.sh`, cổng lưu trữ 9000 của gateway, kiểm thử MinIO thật, biến `MINIO_*`/`STORAGE_*`) đang bị loại bỏ ở mọi môi trường. Các mục MinIO trong tài liệu này mô tả cấu hình hiện tại. Không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc thay thế theo mục 6.1 của [kế hoạch R2](docs/infra/r2-storage-plan.md). ADR-017 nằm tại `ai-it-service-desk/docs/adr/ADR-017-cloudflare-r2-object-storage.md` trong bộ checkout liên kho.
 - **Compose dùng chung script khởi tạo MinIO** (`scripts/init_minio_buckets.sh`) mount chỉ đọc; script đòi credential rõ ràng, giới hạn thử lại, không in đầu ra `mc` chứa thông tin xác thực. Image `mc` được ghim theo release chính thức.
 - **Đường dẫn Dockerfile của backend** do biến `BACKEND_API_DOCKERFILE`, `BACKEND_WORKER_DOCKERFILE`, `BACKEND_MIGRATOR_DOCKERFILE` quyết định, để build được theo SHA backend có bố cục thư mục cũ. CI tự chọn theo SHA đã ghim. Đổi cấu trúc thư mục backend phải cập nhật Compose, workflow và kiểm thử cùng nhau.
 - **Migration chạy trước API và Worker**: `migration` rồi `seed-roles` phải hoàn thành thành công trước khi API và Worker khởi động; kiểm thử CI chứng minh migration lỗi thì chặn cả hai.
