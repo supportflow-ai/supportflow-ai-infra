@@ -1,78 +1,124 @@
-# Sổ tay Vận hành Hạ tầng (Operations Runbook)
+# Sổ tay vận hành hạ tầng
 
-Tài liệu này cung cấp các quy trình bảo trì, sao lưu, phục hồi và khắc phục sự cố hệ thống SupportFlow AI.
+Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33` và AI Service `b35f08b`. Quy trình dưới đây dùng để kiểm tra đích, sao lưu, diễn tập phục hồi và chẩn đoán. Kết quả vận hành gắn với môi trường và ứng viên cụ thể. [Tạo ứng viên phát hành](../release-and-storage.md) · [Chạy hệ thống](../../deploy/README.md)
 
----
+## Chọn đúng stack
 
-## 1. Sao lưu và Phục hồi Cơ sở dữ liệu (PostgreSQL)
+Chạy từ gốc `supportflow-ai-infra`. Đặt `stack_context` bằng tên Docker context đã xác minh cho đích. Chọn **một** trong ba khối Bash theo stack đang vận hành.
 
-### Sao lưu (Backup)
-Thực hiện sao lưu snapshot logic dạng custom-format nén:
+**Phụ trợ local**
+
 ```bash
-docker exec -t supportflow-postgres pg_dump -U servicedesk -d servicedesk -F c -b -v -f /tmp/servicedesk_backup.dump
-docker cp supportflow-postgres:/tmp/servicedesk_backup.dump ./servicedesk_$(date +%Y%m%d_%H%M%S).dump
+stack=(docker --context "${stack_context:?Cần context đã xác minh}" compose --env-file .env -f docker-compose.yml -p supportflow-infra)
 ```
 
-### Phục hồi (Restore)
-Trước khi phục hồi, đảm bảo dừng các tiến trình ghi (API, Worker):
-```bash
-# Đưa file dump vào container
-docker cp ./servicedesk_backup.dump supportflow-postgres:/tmp/restore.dump
+**Toàn hệ thống build từ checkout**
 
-# Phục hồi sạch dữ liệu
-docker exec -t supportflow-postgres pg_restore -U servicedesk -d servicedesk --clean --if-exists -v /tmp/restore.dump
+```bash
+stack=(docker --context "${stack_context:?Cần context đã xác minh}" compose --env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system)
 ```
 
----
+**Release theo digest**
 
-## 2. Quản lý Lưu trữ Tệp đính kèm (MinIO)
+Thay `RELEASE_ID` bằng ID đang dùng ở đích trước khi chọn khối này.
 
-> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16). Thao tác dưới đây chỉ áp dụng cho cấu hình MinIO hiện tại. Vận hành R2 (bucket, token, CORS, vòng đời, thu hồi khóa) theo [kế hoạch R2](r2-storage-plan.md).
-
-### Kiểm tra dung lượng và bucket
-Truy cập qua MinIO Client CLI:
 ```bash
-docker exec -it supportflow-minio mc alias set local http://localhost:9000 minioadmin minioadmin_secret_change_me
-docker exec -it supportflow-minio mc ls local/servicedesk-attachments
+release_id='RELEASE_ID'
+stack=(docker --context "${stack_context:?Cần context đã xác minh}" compose --env-file deploy/.env --env-file "releases/$release_id/images.env" -f deploy/compose.release.yml)
 ```
 
-### Chính sách dọn dẹp / TTL
-Nếu cần cấu hình xóa tệp tạm cũ hơn 30 ngày:
+Release mặc định theo tên project `supportflow-staging` hoặc `supportflow-production` từ `DEPLOY_ENV`. Nếu đã dùng `-p` khi tạo stack, thêm đúng tên đó vào mảng `stack`. Xác nhận đích từ hồ sơ vận hành và `ps`. Volume và network đã đặt tên tường minh vẫn dùng tên đó khi đổi project. Stack CI dùng cặp tệp và vòng đời riêng. [Phân loại cấu hình](../release-and-storage.md)
+
 ```bash
-docker exec -it supportflow-minio mc ilm add --expiry-days 30 local/servicedesk-attachments/temp/
+docker --context "$stack_context" context show
+"${stack[@]}" config --quiet
+"${stack[@]}" ps --all
 ```
 
----
+Output cấu hình được render có thể chứa bí mật. Dùng `config --quiet` để kiểm cú pháp. Khi cần ghi log, ghi mốc, dịch vụ, mã lỗi và định danh tương quan đã rà.
 
-## 3. Cấu hình SSL / HTTPS cho NGINX Gateway
+## Vai trò cơ sở dữ liệu khi phát hành
 
-Trong môi trường Production thực tế có domain công khai:
-1. Trỏ bản ghi DNS `A` của tên miền về IP của VPS.
-2. Dùng Certbot cấu hình Let's Encrypt:
-   ```bash
-   apt-get install -y certbot python3-certbot-nginx
-   certbot certonly --standalone -d supportflow.example.com
-   ```
-3. Mount chứng chỉ vào container NGINX Gateway (`/etc/letsencrypt/live/...`) và mở port 443 trong `compose.system.yml`.
+Ở Infra `df08561`, `compose.release.yml` dùng chung `POSTGRES_USER` và `POSTGRES_PASSWORD` trong chuỗi kết nối của `migration`, API và Worker. `DEPLOY_ENV` tách tên hạ tầng và dữ liệu. Ứng viên cần cấu hình riêng để tách quyền DB.
 
----
+1. Infra cùng Backend xác nhận đích DB và role hiệu lực của `migration`/`seed-roles`, hai API và Worker trong cấu hình ứng viên. Ghi tên role và đích đã kiểm. Giữ chuỗi kết nối trong kênh bí mật đã cấp.
+2. Role migration sở hữu schema hoặc có quyền thay đổi schema theo phương án Backend. Role ứng dụng chỉ có quyền kết nối và quyền trên bảng, sequence, hàm cần cho các luồng đang chạy. Kiểm membership gián tiếp và quyền nhận từ `PUBLIC` khi xác minh rằng role ứng dụng không sở hữu đối tượng và không có quyền đổi schema.
+3. Diễn tập migration và smoke nghiệp vụ với đúng hai nhóm role trên staging. Ghi phiên bản migration, quyền hiệu lực và kết quả. Nếu còn dùng lại role sở hữu schema cho API/Worker hoặc quyền runtime chưa khớp, dừng trước khi mở lưu lượng. [Compose release](../../deploy/compose.release.yml) · [Quyền trong PostgreSQL 17](https://www.postgresql.org/docs/17/ddl-priv.html)
 
-## 4. Xử lý Sự cố Thường gặp (Troubleshooting)
+## 1. Sao lưu và phục hồi cơ sở dữ liệu (PostgreSQL)
 
-### Sự cố 1: NGINX trả về `502 Bad Gateway`
-- **Nguyên nhân**: Cụm backend (`api-1` hoặc `api-2`) chưa hoàn thành khởi động hoặc crash do sai cấu hình kết nối DB/JWT.
-- **Kiểm tra**:
-  ```bash
-  docker compose -f deploy/compose.system.yml logs api-1 api-2
-  ```
-- **Xử lý**: Xác minh migration DB đã hoàn tất (`supportflow-system-migration`), chuỗi kết nối PostgreSQL và biến `JWT_SECRET_KEY` đủ 32 ký tự.
+### Sao lưu
 
-### Sự cố 2: Lỗi cổng trùng lặp `address already in use: 0.0.0.0:5432`
-- **Nguyên nhân**: Máy chủ host đã có PostgreSQL cục bộ đang chạy.
-- **Xử lý**: Đổi `POSTGRES_PORT=15432` trong file `.env` của `supportflow-ai-infra`. Cập nhật cổng kết nối trong cấu hình của backend tương ứng.
+Kiểm tra Docker context, project, dịch vụ `postgres`, host và tên database trước khi lấy bản sao. Chọn đường dẫn mới ngoài kho mã trong thư mục bảo vệ của môi trường. Các lệnh dùng Bash/WSL để giữ luồng byte của archive. Biến `POSTGRES_USER` và `POSTGRES_DB` được đọc trong container từ cấu hình đã nạp.
 
-### Sự cố 3: AI Service phản hồi `401 Unauthorized` hoặc `400 Bad Request`
-- **Nguyên nhân**:
-  - `401`: Token S2S Bearer giữa API backend và `ai-service` không khớp.
-  - `400`: Thuật toán băm `ai-input-v2` phía caller không khớp với hash SHA-256 phía AI Service.
-- **Kiểm tra**: So sánh biến `AI_S2S_BEARER_TOKEN` ở cả 2 service và kiểm tra log chi tiết của `ai-service`.
+```bash
+backup='/duong-dan-duoc-bao-ve/servicedesk-YYYYMMDDTHHMMSSZ.dump'
+(
+  umask 077
+  set -o noclobber
+  "${stack[@]}" exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup"
+) &&
+test -s "$backup" &&
+"${stack[@]}" exec -T postgres pg_restore --list < "$backup" > /dev/null &&
+sha256sum "$backup"
+```
+
+Chỉ ghi archive vào hồ sơ sau khi toàn bộ chuỗi thành công. Ghi thời điểm, SHA-256, phiên bản PostgreSQL, mốc migration và ứng viên. `pg_dump` bao phủ một database. Bản phục hồi còn cần quy trình role/quyền cấp ở cấp cụm, cùng bản sao object storage tương ứng với metadata đính kèm. Nếu hệ thống vẫn ghi phiếu hoặc tệp trong lúc sao lưu, ghi cách đảm bảo cùng mốc phục hồi, hoặc lập cửa sổ ngừng ghi theo kế hoạch đã duyệt. [Tài liệu PostgreSQL 17 về pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html)
+
+### Diễn tập phục hồi
+
+Dùng một cụm PostgreSQL cách ly mới, volume riêng, bản tương thích có extension cần dùng và database rỗng. Cấu hình đích không có API, Worker hay tác vụ nền đang ghi. Dùng biến `restore_context`, `restore_env`, `restore_file` và `restore_project` của đích diễn tập đã chuẩn bị. Hai đường dẫn env và Compose là đường dẫn tuyệt đối. Kiểm project và volume theo cấu hình của cụm đó, rồi đối chiếu tên DB, role và phiên bản từ kết quả truy vấn trước khi phục hồi.
+
+```bash
+restore_stack=(docker --context "${restore_context:?Cần context diễn tập}" compose --env-file "${restore_env:?Cần env diễn tập}" -f "${restore_file:?Cần Compose diễn tập}" -p "${restore_project:?Cần project diễn tập}")
+"${restore_stack[@]}" ps postgres
+"${restore_stack[@]}" exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT current_database(), current_user, version()"'
+```
+
+Sau khi checksum khớp bản đã ghi và xác nhận đích trống, phục hồi theo giao dịch. Thiết lập quyền và owner của đích thử theo chính sách của môi trường đó.
+
+```bash
+"${restore_stack[@]}" exec -T postgres sh -c \
+  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-privileges' \
+  < "$backup"
+```
+
+Đối chiếu lịch sử migration, số liệu nghiệp vụ đại diện và quyền. Thiết lập lại owner, grant và thông tin kết nối của đích trước khi chạy với role ứng dụng. Đo RPO/RTO sau khi đã đối chiếu cả DB và tệp theo phần dưới. Nếu cần phục hồi phục vụ sự cố thật, làm theo runbook Backend và ngừng tiến trình ghi ở đích trong cửa sổ đã duyệt. [pg_restore của PostgreSQL 17](https://www.postgresql.org/docs/17/app-pgrestore.html) · [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md)
+
+### Sao lưu và phục hồi object cùng PostgreSQL
+
+Infra sở hữu bản sao và đích storage. Backend cung cấp danh sách metadata tệp đã xác nhận cùng khóa object mà bản ứng viên đọc. Dùng cùng một **ID điểm phục hồi** cho dump PostgreSQL và bộ object tương ứng.
+
+1. **Chốt điểm lấy bản sao.** Ghi ID ứng viên, thời điểm UTC, đích DB và storage nguồn đã kiểm. Với diễn tập dùng cửa sổ ngừng ghi, dừng cả xác nhận tệp và tác vụ sửa/xóa object trước khi chốt inventory và lấy dump. Nếu dùng snapshot trong lúc có ghi, ghi cách đảm bảo inventory và dump cùng điểm dữ liệu. Tách object pending và grant còn hạn theo chính sách lưu giữ của ứng viên.
+2. **Lưu danh sách và bản sao.** Từ mốc dump, lấy inventory của các object được metadata tệp đã xác nhận tham chiếu. Ghi khóa, phiên bản object nếu có, kích thước, checksum nội dung có thể kiểm và checksum của dump/inventory. Dùng quyền đọc nguồn để sao sang nơi giữ backup được cấp phép và kiểm bản sao trước khi đóng lượt. Giữ manifest chi tiết trong kênh bảo vệ của môi trường.
+3. **Diễn tập vào đích cách ly.** Chuẩn bị DB rỗng và bucket riêng của môi trường diễn tập. Xác nhận bản ứng viên sẽ dùng đúng bucket đích và giữ đúng object key mà metadata tham chiếu. Phục hồi DB cùng các object đã chốt. Dùng quyền ghi chỉ ở đích diễn tập, dừng nếu đích hoặc phạm vi bản sao chưa đúng.
+4. **Đối soát trước khi mở ứng dụng.** Kiểm inventory có đủ object được metadata tham chiếu, trùng kích thước và checksum trong phạm vi đã ghi. Ghi rõ số thiếu, dư hoặc sai nội dung. Khi đã khớp, mở stack cách ly và kiểm tải xuống qua API bởi người có quyền, quyền bị từ chối và ca upload → confirm → tải xuống trên storage của ứng viên. Đo RPO từ điểm gián đoạn giả lập đến mốc dữ liệu khôi phục được và RTO đến lúc luồng nghiệp vụ đạt. Lưu kết quả, thời điểm và người xác nhận vào biên bản ứng viên.
+
+Khi cắt chuyển sang R2, kiểm cách xử lý metadata cũ theo ADR-017 và kế hoạch cutover. Khôi phục cặp dữ liệu MinIO dùng bản sao và cấu hình tương thích của giai đoạn cũ. Sau khi ứng viên đã ghi R2, cần phương án cho cả metadata và object mới trước khi quay lui. [Kế hoạch R2](r2-storage-plan.md) · [Quay lui bản phát hành](../release-and-storage.md#quay-lui-bản-phát-hành)
+
+## 2. Quản lý lưu trữ tệp hiện hành
+
+**Hiện hành là MinIO, đích đã chốt là R2.** Theo dõi cắt chuyển trong [kế hoạch R2](r2-storage-plan.md). Với bản còn MinIO, kiểm dịch vụ `minio`, mã thoát `minio-init` và bucket riêng cho tệp đính kèm. System và release còn khởi tạo tài khoản ứng dụng và policy. Dùng công cụ quản trị đã được cấp quyền qua kênh riêng nếu cần kiểm bucket. Đưa lỗi đã che bí mật vào hồ sơ, giữ khóa và URL đã ký trong kênh được cấp quyền.
+
+System và release truyền tệp lifecycle để đặt hạn một ngày cho object dưới `uploads/pending/`. Compose phụ trợ local chỉ tạo bucket, chưa truyền tệp này. Tệp lifecycle mô tả toàn bộ quy tắc của bucket chuyên dụng. Initializer thay thế cấu hình lifecycle khi import. Đối soát metadata và object cuối mồ côi trước khi dọn. Nếu cần xoay khóa cho storage đang có dữ liệu, lập quy trình chuyển và xác nhận quyền trên bản đang dùng trước khi thu hồi khóa cũ. [Lifecycle](../../storage/pending-upload-lifecycle.json) · [Initializer](../../scripts/init_minio_buckets.sh) · [Lưu trữ theo ứng viên](../release-and-storage.md)
+
+## 3. HTTPS tại điểm vào thực tế
+
+Cấu hình NGINX trong kho có listener HTTP `80` cho web/API và `9000` cho storage. Cổng storage mặc định bind loopback ở Compose system/release. Hướng dẫn phát hành công khai cần xác định lớp kết thúc TLS cho cả web/API và origin storage có thể truy cập từ trình duyệt. NGINX chuyển tiếp `Host` nguyên vẹn, gồm cổng nếu có, ở listener storage để giữ chữ ký. [Cấu hình gateway](../../nginx/conf.d/default.conf) · [Compose release](../../deploy/compose.release.yml)
+
+Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hướng HTTP, origin thật và quyền truy cập từ mạng đã định. Kiểm chuỗi proxy để Backend nhận đúng scheme/host trong phạm vi proxy tin cậy. Kiểm trình duyệt tải tệp thật bằng URL ký trên HTTPS, gồm CORS, xác nhận và tải xuống. Kiểm khả năng truy cập cổng trong phạm vi cấu hình được duyệt. Smoke HTTP nội bộ và kiểm cú pháp Compose chỉ là bằng chứng riêng.
+
+## 4. Chẩn đoán theo lớp
+
+| Triệu chứng | Kiểm tra tại đúng cấu hình |
+| --- | --- |
+| Gateway trả `502` | Xem `ps --all` và nhật ký `migration`, `seed-roles`, `minio-init` khi có, rồi `api-1`, `api-2` và `gateway`. Xử lý lỗi job hoặc cấu hình ứng dụng trước khi tiếp tục. Readiness ở gateway có thể chỉ phản ánh API được chọn, cần kiểm từng instance |
+| Trùng cổng ở máy host | Kiểm nhà cung cấp dịch vụ đang chiếm cổng. Với local, đổi cổng công bố qua env của đúng stack và cập nhật cấu hình client trên host. Với system/release, kiểm `GATEWAY_PORT`, `STORAGE_GATEWAY_PORT` và bind address. Port mặc định trong mạng Compose giữ nguyên |
+| Backend ready nhưng luồng tệp lỗi | Kiểm trạng thái storage/init, origin mà trình duyệt thật truy cập, quyền cấp URL và policy/CORS. Readiness Backend chỉ kiểm PostgreSQL |
+| AI Service trả `401` | Xác nhận Bearer dịch vụ qua tham chiếu bí mật. System/release lấy `Ai__BearerToken` và `SUPPORTFLOW_AI_SERVICE_TOKEN` từ `AI_S2S_BEARER_TOKEN`. Kiểm dịch vụ đã nạp đúng cấu hình. Log chỉ giữ mã lỗi hoặc định danh cần đối chiếu |
+| AI Service trả `400` hoặc `413` | Kiểm schema v1, kiểu số nguyên của `ticketRevision` và `inputHash` với 64 ký tự hex thường. Kiểm kích thước request khi `413`. Backend tính `inputHash` từ nội dung và AI trả lại giá trị đã nhận |
+| Backend loại phản hồi phân loại | Kiểm phiên bản hợp đồng và tương quan `requestId`, `ticketId`, `ticketRevision`, `inputHash`. AI Service kiểm định dạng hash. Adapter Backend kiểm giá trị trả về và schema phản hồi trước khi sử dụng |
+| AI trả `503` hoặc quá hạn | Kiểm `/health/live` để xác nhận tiến trình, `/health/ready` cho classifier và `/health/embedding` nếu thử prepare Knowledge. `noop` trả `503` ở readiness phân loại. Kiểm provider, timeout và kết quả tương quan theo môi trường. Phân loại đang dùng `rule` ở Compose system/release |
+
+Dùng `"${stack[@]}" logs --tail 80 <tên-dịch-vụ>` với tên trong Compose đã chọn. Kiểm AI qua mạng nội bộ của stack. Mã lỗi và readiness tách khỏi việc nối luồng phiếu, lưu kết quả và duyệt. [Kiến trúc AI Service](https://github.com/supportflow-ai/ai-service/blob/main/docs/architecture.md) · [Đối chiếu transport Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-012-ai-contract-and-future-transport.md)

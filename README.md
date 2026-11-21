@@ -1,8 +1,10 @@
 # SupportFlow AI — Infrastructure & Gateway Repository (`supportflow-ai-infra`)
 
-Cập nhật 05/11/2026: [runtime Knowledge indexing](docs/infra/knowledge-index-runtime.md) dùng PostgreSQL 17 + pgvector 0.8.1 (chuẩn của dự án từ 2026-11-13, trước đó là 16) và embedding CPU offline; xem lưu ý nâng cấp volume (Alpine sang Debian, PostgreSQL 16 sang 17) trước rollout.
+Mốc cấu hình đối chiếu ngày 21/11/2026 là Infra `df08561`. PostgreSQL dùng image 17 + pgvector. Phần chuẩn bị embedding offline thuộc [runtime Knowledge](docs/infra/knowledge-index-runtime.md).
 
 Kho lưu trữ hạ tầng và cổng truy cập trung tâm của hệ thống **SupportFlow AI** (Hệ thống IT Service Desk hỗ trợ xử lý và phân loại phiếu bằng AI).
+
+Kho này cung cấp cấu hình và môi trường để kiểm chứng ứng viên nghiệm thu chung của Identity, Ticketing và phân loại AI có người duyệt theo `AI-02`. [Phạm vi và tiêu chí nghiệm thu](docs/project/mvp.md)
 
 ---
 
@@ -13,10 +15,10 @@ Theo [ADR-008](https://github.com/supportflow-ai/ai-it-service-desk/blob/main/do
 2. **Cổng NGINX Gateway & Cân bằng tải (`nginx/`)**:
    - Định tuyến `/` tới giao diện người dùng SPA (`ai-it-service-desk-web`).
    - Định tuyến `/api/` tới cụm máy chủ backend (`backend_cluster`: `api-1:8080` và `api-2:8080`).
-   - Chặn tuyệt đối mọi truy cập công khai vào `/internal/` và port của `ai-service` (bảo đảm an toàn S2S).
-3. **Triển khai toàn hệ thống (`deploy/compose.system.yml`)**: Điều phối khởi động toàn bộ stack gồm Web, 2 API nodes, Worker, AI Service, PostgreSQL, MinIO và NGINX Gateway.
-4. **Kiểm thử khói tự động (`scripts/run_smoke_tests.py`, `tests/smoke/`)**: Xác minh tính thông suốt của cổng gateway sau khi triển khai.
-5. **Bản phát hành (`deploy/compose.release.yml`, `sources.lock.json`)**: Staging và production chạy năm image theo digest; `sources.lock.json` ghim SHA nguồn của ba kho. Nâng phiên bản là quyết định phát hành.
+   - Cấu hình gateway từ chối `/internal/`. System và release giữ AI Service trong mạng Docker mà không publish cổng.
+3. **Thử toàn hệ thống (`deploy/compose.system.yml`)**: Build Web, Backend và AI Service từ các checkout đặt cạnh Infra.
+4. **Kiểm thử khói**: `scripts/run_smoke_tests.py` kiểm đường đi qua gateway. Workflow CI dùng một stack riêng cho kiểm thử Backend/Web và một bộ kiểm thử MinIO.
+5. **Bản phát hành (`deploy/compose.release.yml`)**: Staging và production lấy năm image ứng dụng từ `images.env` của ứng viên. `sources.lock.json` lưu mốc ghim trong repo. Workflow smoke đọc mốc Backend/Web để build thử. [Cách đọc các mốc nguồn](docs/release-and-storage.md#ba-loại-mốc-phiên-bản)
 
 > **Ranh giới quan trọng**: Kho này **không** sở hữu mã nguồn ứng dụng và **không** chứa file migration SQL. Toàn quyền sở hữu schema cơ sở dữ liệu thuộc về `ai-it-service-desk` (EF Core).
 
@@ -33,7 +35,7 @@ supportflow-ai-infra/
 │   ├── example.env                  # Bản mẫu cấu hình cho VPS
 │   ├── minio/Dockerfile             # Build MinIO từ bản phát hành bảo mật của upstream
 │   ├── nginx/nginx.conf             # Cấu hình gateway cho stack CI (compose.yaml)
-│   ├── smoke/                       # Smoke sau triển khai (smoke-test.sh, smoke-test.ps1)
+│   ├── smoke/                       # Smoke nghiệp vụ trên đích thử dùng một lần
 │   └── README.md                    # Runbook triển khai chi tiết
 ├── docs/
 │   ├── project/                     # Tài liệu chung: phạm vi MVP, đối chiếu API và quyền, mốc nguồn
@@ -63,38 +65,36 @@ supportflow-ai-infra/
 
 ---
 
-## 3. Khởi động nhanh (Quickstart)
+## 3. Chọn cách chạy
 
-### Phát triển Local (Chỉ chạy DB & Storage phụ trợ)
+Chạy lệnh Compose từ gốc kho Infra. Chọn cùng tệp, env và project cho mọi lệnh trong một lượt.
 
-> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): lưu trữ tệp chuyển hoàn toàn sang Cloudflare R2 ở mọi môi trường, kể cả kiểm thử và CI. Phần MinIO trong README này chỉ đúng với cấu hình hiện tại; không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](docs/infra/r2-storage-plan.md).
+| Mục đích | Compose và env | Nguồn ứng dụng | Hướng dẫn |
+| --- | --- | --- | --- |
+| Local phụ trợ | `docker-compose.yml` + `.env` từ `example.env` | PostgreSQL, MinIO và Mailpit. Chạy ứng dụng trên máy theo README của từng kho | [Local](docs/infra/local-development.md) |
+| System build | `deploy/compose.system.yml` + `deploy/.env` từ `deploy/example.env` | Build từ checkout Backend, Web, AI Service đặt cạnh Infra. Classifier là `rule` | [System build](deploy/README.md#thử-toàn-hệ-thống-từ-checkout) |
+| CI smoke | `compose.yaml` + `compose.local.yaml` + `.env.local.example` | Build Backend/Web theo matrix trong workflow. Stack này không có AI Service | [Workflow smoke](.github/workflows/ci.yml) |
+| Staging/production | `deploy/compose.release.yml` + `deploy/.env` + `releases/RELEASE_ID/images.env` | Năm image ứng dụng theo digest. Classifier trong Compose là `rule` | [Release theo digest](deploy/README.md#staging-và-production-theo-digest) |
+
+### Local phụ trợ
+
+Tạo `.env` từ `example.env` khi chưa có tệp. Điền cấu hình local theo hướng dẫn. Chỉ rõ `-f` vì Compose mặc định đọc `compose.yaml`.
 
 ```bash
-# 1. Khởi động PostgreSQL 17 và MinIO. Bắt buộc -f: không có -f, Compose chọn compose.yaml (stack smoke của CI)
-cp example.env .env
-docker compose -f docker-compose.yml up -d
-# Chỉ cần database (không làm việc với tệp đính kèm):
-# docker compose -f docker-compose.yml up -d postgres
-
-# 2. Xem trạng thái dịch vụ
-docker compose -f docker-compose.yml ps
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra config --quiet
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra up -d
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra ps -a
 ```
-Lúc này bạn có thể khởi động `ai-it-service-desk` (port 5000), `ai-service` (port 8000), và `ai-it-service-desk-web` (port 5173) trực tiếp trên máy tính.
 
----
+Nếu chỉ cần PostgreSQL, dùng `up -d postgres` với cùng tham số. Khi muốn dừng local, chạy lệnh riêng sau. Volume được giữ lại.
 
-### Chạy thử nghiệm Full System (Tất cả container sau NGINX Gateway)
 ```bash
-cd deploy
-cp example.env .env
-# Điền mật khẩu an toàn và JWT_SECRET_KEY trong .env
-docker compose -f compose.system.yml up -d --build
-
-# Chạy kiểm thử khói gateway
-python ../scripts/run_smoke_tests.py --target-url http://localhost
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra down
 ```
 
----
+[Thiết lập và dừng local](docs/infra/local-development.md)
+
+**Lưu trữ đã chốt chuyển sang R2 và còn chờ triển khai.** Các Compose tại mốc Infra `main@df08561`, rà ngày 21/11/2026, vẫn dùng MinIO. Tra ADR-017 trong `ai-it-service-desk/docs/adr/ADR-017-cloudflare-r2-object-storage.md` của bộ checkout liên kho. [Kế hoạch cutover](docs/infra/r2-storage-plan.md)
 
 ## 4. Tài liệu chi tiết
 
@@ -123,14 +123,12 @@ Kiểm thử tạo project UUID riêng, không publish port, dùng tmpfs cho d�
 Nó xác minh bucket tùy chỉnh tồn tại, init lặp lại thành công và service phụ thuộc bị chặn khi sai credentials.
 CI có job riêng chạy nhóm này; đây chưa phải smoke toàn hệ thống/API.
 
-Hai Compose dùng chung `scripts/init_minio_buckets.sh`, mount read-only và truyền credentials rõ ràng.
-Script yêu cầu credentials; default cho local được khai báo ở Compose. Không sửa env để xoay credentials của storage đã có dữ liệu mà chưa thực hiện quy trình tương ứng.
-Image `mc` được ghim theo [release chính thức 2024-10-08](https://github.com/minio/mc/releases/tag/RELEASE.2024-10-08T09-37-26Z).
-Giá trị cũ `RELEASE.2024-10-14T17-57-55Z` không có tag/release tương ứng trong repo `minio/mc` tại lúc kiểm tra.
-CI integration sẽ kiểm tra việc pull/chạy image; xác minh release GitHub không thay thế kiểm thử container.
+Local, system và release có `minio-init` gọi script dùng chung. CI smoke dùng cấu hình storage riêng. Đối chiếu image và initializer theo hồ sơ đang chạy. Việc đổi credentials của kho có dữ liệu cần cập nhật cả phía lưu trữ và Backend theo quy trình vận hành. [Storage hiện hành](docs/release-and-storage.md#storage-hiện-hành-và-chuyển-r2)
 
 - [Ranh giới các Repository](docs/infra/repository-boundaries.md)
 - [Hướng dẫn Phát triển Cục bộ](docs/infra/local-development.md)
 - [Sổ tay Vận hành & Khắc phục Sự cố](docs/infra/operations-runbook.md)
 - [Hướng dẫn Triển khai Staging/Production](deploy/README.md)
+- [Ghim ứng viên, lưu trữ và khôi phục](docs/release-and-storage.md)
+- [Chỉ mục liên kho và mốc nguồn](docs/project/README.md) · [Yêu cầu bằng chứng DEC-08](docs/project/mvp.md#ghi-nhận-nghiệm-thu)
 - [Cẩm nang làm việc chung](docs/team-handbook.md) (nhánh, commit, PR, giới hạn an toàn) và [AGENTS.md](AGENTS.md) (quy tắc riêng của kho)

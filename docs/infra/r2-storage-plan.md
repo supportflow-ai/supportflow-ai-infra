@@ -1,12 +1,12 @@
 # Kế hoạch chuyển lưu trữ tệp sang Cloudflare R2 (hạ tầng)
 
-Trạng thái: kế hoạch đề xuất, đã duyệt cùng ADR-017 (chấp nhận 2026-11-16, toàn phạm vi: không dùng MinIO ở mọi môi trường, kể cả kiểm thử và CI); chưa triển khai, bắt đầu bằng giai đoạn 0. Cập nhật 2026-11-13, đối chiếu `main` tại `cf1cb16` (cộng nhánh `fix/infra-backend-hosts-layout`). Quyết định và thiết kế nằm ở ADR-017 của kho backend (`docs/adr/ADR-017-cloudflare-r2-object-storage.md`). Kế hoạch các kho khác: backend (`docs/architecture/r2-storage-plan.md`), web (`docs/architecture/r2-upload-plan.md`), ai-service (`docs/r2-impact.md`). Mọi giá và giới hạn lấy từ tài liệu chính thức của Cloudflare, tra cứu 2026-11-13, nguồn ở cuối.
+Trạng thái: **Đã chốt · chờ triển khai**. ADR-017 của Backend được chấp nhận ngày 16/11/2026, áp dụng R2 cho local, kiểm thử, CI, staging và production. Đợt D5 đối chiếu Infra `main@df08561` ngày 21/11/2026. Các stack hiện tại, gồm cả CI, vẫn dùng MinIO. Giai đoạn 0 cần xác nhận các giả định R2 trên bucket thử. Kế hoạch phối hợp nằm ở Backend (`docs/architecture/r2-storage-plan.md`), Web (`docs/architecture/r2-upload-plan.md`) và AI Service (`docs/r2-impact.md`).
 
 Chỉ dẫn của chủ dự án (2026-11-13): dùng hoàn toàn cơ chế tải lên, lưu trữ và xác nhận tệp của R2; trong lúc phát triển cả nhóm dùng chung khóa qua `.env`; dữ liệu MinIO cũ không chuyển; **thông tin tài khoản và endpoint R2 không đưa lên Git**.
 
 ## 1. Việc của kho này
 
-Kho infra không chứa mã tải tệp. Việc của kho gồm: bỏ MinIO khỏi Compose, NGINX, CI và tài liệu; cung cấp biến môi trường `R2_*` cho API và Worker; ghi quy trình tạo bucket, token, CORS, vòng đời; bảo vệ khóa; và kiểm chứng toàn hệ thống với R2 trong CI.
+Infra sở hữu cấu hình bucket, quyền token, CORS, vòng đời, wiring Compose, CI và nghiệm thu vận hành. Backend sở hữu grant, ký URL, xác nhận, giới hạn, metadata và quyền đọc. Khi ứng viên R2 đã ghim và qua kiểm chứng thì gỡ MinIO ở Compose, NGINX, CI của cấu hình tương ứng và chuyển hướng dẫn cũ sang lịch sử. [Các cấu hình hiện hành theo môi trường](../release-and-storage.md)
 
 ## 2. Chi phí
 
@@ -20,7 +20,7 @@ Kho infra không chứa mã tải tệp. Việc của kho gồm: bỏ MinIO kh�
 | Thao tác miễn phí | `DeleteObject`, `DeleteBucket`, `AbortMultipartUpload` | không giới hạn |
 | Băng thông ra (egress) | **Không tính phí**, kể cả qua S3 API và `r2.dev` | không giới hạn |
 
-Lưu ý tính phí: mức dùng được làm tròn lên đơn vị tính phí kế tiếp; `PutObject` bị từ chối 412 vì điều kiện vẫn tính là loại A; yêu cầu bị từ chối vì thiếu quyền (401) không tính phí (câu này có trong bản tài liệu cũ, cần xác nhận lại trên trang giá hiện hành). Hạng Infrequent Access đắt hơn về thao tác và không dùng ở đây. Việc **ký presigned URL không gọi R2** nên không phát sinh phí.
+Đơn giá ở trên theo bảng giá Standard của Cloudflare ngày 21/11/2026. Cloudflare làm tròn theo đơn vị tính phí, miễn phí các yêu cầu thất bại ở bước xác thực hoặc phân quyền. Một số lỗi sau hai bước này vẫn được tính theo loại thao tác, chẳng hạn `PutObject` trả `412` khi không đạt điều kiện. Việc ký URL diễn ra ở Backend, phí thao tác tính lúc gọi R2. Ước tính bên dưới chỉ tính lưu trữ Standard và các lượt gọi được nêu. Kiểm tổng lượng dùng chung của tài khoản, lỗi, thử lại và dọn dẹp khi đối chiếu hóa đơn. [Giá R2](https://developers.cloudflare.com/r2/pricing/)
 
 ### 2.2 Số thao tác theo luồng của hệ thống
 
@@ -42,7 +42,7 @@ Giả định để tính, **không phải số đo thực tế**: dung lượng
 
 Với giới hạn hiện tại (10 MiB mỗi tệp, 10 tệp và 50 MiB mỗi phiếu), chi phí chủ yếu theo dung lượng lưu và số lượt ghi. Nhận xét: không có phí băng thông nên số lượt tải xuống gần như không đổi chi phí; rủi ro chi phí thật nằm ở **ghi hàng loạt** và **dung lượng không được dọn**, không phải ở lượt đọc. Kết luận này phụ thuộc giá hiện hành; trước khi phát hành cần tra lại trang giá.
 
-Rủi ro cần canh: nếu R2 không ép dung lượng lúc `PUT` (đang kiểm chứng, xem ADR-017), một client độc hại có thể ghi tệp lớn hơn khai báo (tối đa gần 5 GiB cho một PUT theo tài liệu giới hạn) vào `uploads/pending/` trước khi bị bước xác nhận hoặc vòng đời dọn. Giảm thiểu: token chỉ cấp URL ngắn hạn qua backend đã kiểm quyền, quy tắc vòng đời, và theo dõi dung lượng bucket.
+Giới hạn tệp xác nhận của SupportFlow là 10 MiB. Khả năng ràng buộc dung lượng ngay khi PUT còn chờ đo trên ứng viên ở giai đoạn 0. Nếu chưa ràng buộc được, dung lượng object tạm có thể cao hơn mức đã kê khai. Theo dõi dung lượng vùng tạm và số grant còn mở. Backend giữ việc kiểm ở bước confirm, thời hạn ngắn và dọn vùng tạm bằng lifecycle. [Giới hạn R2](https://developers.cloudflare.com/r2/platform/limits/)
 
 ## 3. Truy cập công khai
 
@@ -59,7 +59,7 @@ Quyết định: bucket tệp phiếu **không bật `r2.dev`, không gắn tên
 
 Kiểm tra định kỳ: trang cài đặt bucket không có "Public Development URL" và không có "Custom Domain". Hạn chế rủi ro của URL ký: không ghi URL vào log, không dán vào chat hay ticket, chỉ dùng HTTPS, hạn ngắn.
 
-Chưa xác nhận trong đợt tra cứu: presigned URL có hoạt động trên tên miền tùy chỉnh và việc cache có áp dụng cho URL ký hay không. Không ảnh hưởng quyết định ở trên vì không dùng tên miền tùy chỉnh cho tệp phiếu.
+Cloudflare xác nhận presigned URL chỉ dùng miền S3 của tài khoản. Khi kiểm luồng tải dùng đúng miền ký và HTTPS. [URL ký trên R2](https://developers.cloudflare.com/r2/api/s3/presigned-urls/#custom-domains)
 
 ## 4. Mô hình bucket, token và khóa
 
@@ -71,7 +71,7 @@ Chưa xác nhận trong đợt tra cứu: presigned URL có hoạt động trên
 | Production | `supportflow-prod` | Token riêng | Chỉ người vận hành production |
 
 - Token S3 của R2: Access Key ID là ID của token, Secret Access Key chỉ hiện một lần khi tạo. Quyền Object Read & Write cho đọc, ghi, liệt kê trong các bucket được chọn và chỉ dùng qua S3 API.
-- Token do người dùng tạo sẽ mất hiệu lực khi người đó bị gỡ khỏi tài khoản (theo tài liệu R2): dùng token thuộc tài khoản cho khóa dùng chung của nhóm.
+- Token người dùng gắn với tư cách thành viên của người tạo. Xem xét token thuộc tài khoản cho bucket phát triển để việc thay đổi thành viên không làm dừng cả nhóm. Chốt loại token và quyền quản trị ở mục 8. [Token của R2](https://developers.cloudflare.com/r2/api/tokens/)
 - Endpoint S3 có dạng `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, tức chứa account ID. Coi endpoint như cấu hình nhạy cảm, đặt trong `.env`, không viết giá trị thật vào tài liệu hay mã.
 - Ứng dụng không cần quyền tạo bucket: ops tạo bucket, CORS và vòng đời một lần.
 - Khóa production không bao giờ nằm trên máy lập trình viên.
@@ -79,9 +79,9 @@ Chưa xác nhận trong đợt tra cứu: presigned URL có hoạt động trên
 ### 4.1 Cấp khóa dùng chung cho nhóm (giai đoạn phát triển)
 
 1. Chủ tài khoản Cloudflare tạo bucket `supportflow-dev`, áp CORS và vòng đời (mục 5).
-2. Tạo token thuộc tài khoản, quyền Object Read & Write, chỉ áp dụng cho bucket đó.
+2. Tạo token thuộc loại đã duyệt, quyền Object Read & Write, chỉ áp dụng cho bucket đó.
 3. Lưu Access Key ID, Secret Access Key, Endpoint vào trình quản lý mật khẩu của nhóm (hoặc kênh tương đương); không gửi qua chat công khai, email, issue hay PR.
-4. Mỗi thành viên sao chép `example.env` thành `.env` rồi điền bốn biến: `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Thành viên không làm việc với tệp có thể bỏ trống (backend sẽ báo tính năng tệp không khả dụng, các tính năng khác chạy bình thường).
+4. Sau khi cấu hình R2 được hợp nhất, điền biến theo cách chạy. Backend chạy trực tiếp nhận `R2__Endpoint`, `R2__AccessKeyId`, `R2__SecretAccessKey`, `R2__Bucket` từ môi trường cục bộ. Chế độ phát triển Backend tắt khả năng tệp theo thiết kế khi không cấp cấu hình. Với stack hệ thống hoặc release có tệp, đặt bốn biến `R2_*` được ánh xạ ở mục 6.2 trong `deploy/.env`.
 5. Kiểm tra `git status` không theo dõi `.env`; không dán nội dung `.env` vào log hay ảnh chụp.
 
 Hạn chế đã chấp nhận: dùng chung một danh tính nên không phân biệt được ai làm gì trong nhật ký R2, và một khóa lộ ảnh hưởng cả nhóm. Vì vậy chỉ dùng bucket `dev` với dữ liệu thử, không dùng khóa này ở nơi khác, và xoay hoặc thu hồi khi kết thúc giai đoạn phát triển (giai đoạn 5).
@@ -92,9 +92,9 @@ Thu hồi token ngay trên Cloudflare, tạo token mới và phát lại cho nh�
 
 ### 4.3 Chặn khóa lọt vào Git
 
-- **Quét bí mật và bảo vệ khi push (push protection) của GitHub đã được bật ở cả bốn kho ngày 2026-11-13** (trước đó đang tắt; các kho đều công khai). Kiểm tra lại bằng `gh api repos/supportflow-ai/<kho>` (trường `security_and_analysis`).
+- Hồ sơ ngày 13/11 ghi nhận quét bí mật và bảo vệ khi push đã bật ở bốn kho. Người có quyền xác nhận lại trạng thái các kho trước khi cấp khóa thật.
 - `.gitignore` của backend và web mới bỏ qua `.env`, `.env.local`, `.env.*.local`; thiếu `.env.staging`, `.env.production`. Hai kho này cần thêm `.env.*` kèm `!.env.example`. Kho infra và ai-service đã có.
-- `example.env`, `.env.example` chỉ chứa chỗ giữ chỗ (`<ACCOUNT_ID>`, `<ACCESS_KEY_ID>`); Compose dùng cú pháp bắt buộc `${R2_ENDPOINT:?Set R2_ENDPOINT}` để thiếu biến thì dừng thay vì dùng giá trị mặc định.
+- Mẫu env của ứng viên chỉ giữ placeholder như `<ACCOUNT_ID>`, `<ACCESS_KEY_ID>`, `<SECRET_ACCESS_KEY>`, `<BUCKET>`. Stack bật tệp dự kiến yêu cầu đủ bộ biến trước khi chạy. Compose local chỉ có dịch vụ phụ thuộc không cần nội suy các biến đó.
 - Tùy chọn: một bước quét bí mật trong CI (ví dụ gitleaks) làm lớp bảo vệ thứ hai.
 
 ## 5. Bucket: CORS và vòng đời
@@ -119,7 +119,7 @@ CORS cho bucket `dev` (tải lên từ trình duyệt bằng PUT ký sẵn):
 - Tải xuống mở bằng liên kết điều hướng nên không cần CORS; chỉ thêm `GET`, `HEAD` nếu web đọc bằng `fetch`.
 - URL hết hạn trả 403 `ExpiredRequest` **không kèm tiêu đề CORS**, nên trình duyệt chỉ báo lỗi mạng.
 
-Vòng đời (đã có sẵn mẫu ở `storage/pending-upload-lifecycle.json`, giữ làm đặc tả): xóa object ở `uploads/pending/` sau 1 ngày. Xóa theo vòng đời thường hoàn tất trong khoảng 24 giờ; tối đa 1.000 quy tắc mỗi bucket. Mặc định R2 tự hủy upload nhiều phần dở dang sau 7 ngày. Với bucket `dev` cân nhắc thêm quy tắc xóa mọi object sau 30 ngày để khỏi tích tụ.
+Mẫu [pending-upload-lifecycle.json](../../storage/pending-upload-lifecycle.json) mô tả chính sách dọn `uploads/pending/` sau một ngày. Chuyển sang đúng định dạng cấu hình R2 và kiểm quy tắc đã áp dụng trên bucket đích. Cloudflare ghi đối tượng thường được xóa trong 24 giờ **sau mốc hết hạn** và có thể chậm hơn ở object đã tồn tại khi đổi policy. Đây là cơ chế dọn bất đồng bộ. Đo tuổi object bỏ dở và bảo đảm tiền tố tệp đã xác nhận đứng ngoài quy tắc. [Vòng đời R2](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
 
 ## 6. Việc phải làm trong kho
 
@@ -136,7 +136,7 @@ Vòng đời (đã có sẵn mẫu ở `storage/pending-upload-lifecycle.json`, 
 
 ### 6.2 Thêm R2
 
-- Biến trong `.env`: `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Compose ánh xạ sang `R2__Endpoint`, `R2__AccessKeyId`, `R2__SecretAccessKey`, `R2__Bucket` cho API và Worker bằng cú pháp bắt buộc `${…:?}`. Giá trị thật không bao giờ nằm trong tệp được Git theo dõi.
+- Bộ biến dự kiến trong `deploy/.env` gồm `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`. Ánh xạ sang `R2__Endpoint`, `R2__AccessKeyId`, `R2__SecretAccessKey`, `R2__Bucket` cho tiến trình Backend đăng ký và dùng storage. Kiểm từng service theo ứng viên. Mẫu Git chứa placeholder. Web và AI Service đứng ngoài phạm vi cấp khóa storage.
 - Bản `docker-compose.yml` cho lập trình viên chỉ còn PostgreSQL (pgvector) và Mailpit; lưu tệp dùng R2 từ máy chủ API đang chạy trên máy.
 - CI: bước kiểm chứng tệp trong smoke dùng bucket `supportflow-ci` và tiền tố theo lần chạy; chỉ chạy khi có bí mật, **bỏ qua với PR từ fork** (GitHub không cấp bí mật cho fork). Smoke còn lại không cần khóa. Job không được in biến môi trường hay URL ký ra log.
 - `sources.lock.json` và digest: **không đổi** cho tới khi có quyết định phát hành; bản phát hành mới phải ghim SHA backend và web đã chuyển sang R2.
@@ -156,7 +156,32 @@ Theo dõi dung lượng và số thao tác của từng bucket trên bảng đi�
 | 4 | Phát khóa `dev` cho nhóm, bật quét bí mật, cập nhật tài liệu | Thành viên mới dựng được môi trường chỉ từ tài liệu |
 | 5 | Bucket và token riêng cho staging, production; xoay hoặc thu hồi khóa `dev`; chốt sao lưu | Chủ dự án duyệt |
 
-Điểm không quay lại: sau giai đoạn 3. Trước đó mọi thay đổi hạ tầng hoàn nguyên được bằng revert.
+### Bằng chứng trước và sau khi chuyển
+
+| Mốc | Bằng chứng cần ghi |
+| --- | --- |
+| Cấu hình ứng viên | SHA Infra, đúng cặp Web/API và digest nếu phát hành, kết quả kiểm Compose với placeholder. Xác nhận service dùng storage nhận đúng tên biến. Kiểm bucket/token riêng của từng môi trường, quyền giới hạn một bucket, tắt `r2.dev` và custom domain. |
+| Trình duyệt và luồng tệp thật | Trên origin thực tế, kiểm CORS, Backend cấp grant, PUT đúng header, confirm, đọc qua GET đã kiểm quyền, tên tệp và TTL/timeout. Lưu kết quả thử lại confirm sau gián đoạn, không trùng metadata và giữ đúng giới hạn tệp. |
+| Dọn vùng tạm | Ghi policy, tiền tố, thời hạn và bằng chứng trên object thử. Đối soát vùng tạm và metadata trước khi xử lý object đích mồ côi. |
+| Chuyển môi trường | Ngừng cấp grant cũ, ghi số grant chưa xong và phương án xử lý. Object MinIO cũ không chuyển theo ADR-017. Với dữ liệu thật, dùng điểm dừng ở mục dưới. Giữ hướng dẫn MinIO theo phiên bản còn dùng. |
+
+Tách kết quả kiểm tĩnh, smoke gateway và kết quả R2 thật. Lưu SHA/digest, môi trường, ngày chạy và kết quả. Che account ID, khóa và URL ký trong mọi bằng chứng.
+
+### Điểm dừng đối với dữ liệu MinIO cũ
+
+Metadata và grant cũ có thể còn trỏ khóa MinIO. Xác nhận số bản ghi ảnh hưởng, cách xử lý lần tải xuống và confirm còn dở, cùng bản sao DB và object của điểm quay lui. Theo kế hoạch Backend, thao tác dọn bản ghi chỉ áp dụng cho database phát triển đã xác minh đúng đích và được ủy quyền riêng. Trước khi cắt chuyển môi trường có dữ liệu thật, ghi quyết định của người có thẩm quyền về cách xử lý metadata, grant và quyền tải tệp cũ. Dừng cutover đến khi có phương án được duyệt và ca kiểm staging trên đúng ứng viên.
+
+| Thông tin cần xác nhận | Trạng thái |
+| --- | --- |
+| Phạm vi bản ghi và grant cũ, cách xử lý hoặc hiển thị khi tải | Chờ Backend và Infra ghi |
+| ID điểm phục hồi, kết quả đối soát và lựa chọn quay lui sau lần ghi R2 | Chờ Infra và QA ghi |
+| Người duyệt phương án, ID ứng viên và ngày quyết định | Chờ xác nhận |
+
+Xem ADR-017 và mục “Dữ liệu tệp cũ” trong `ai-it-service-desk/docs/architecture/r2-storage-plan.md` của bộ checkout liên kho. [Phục hồi DB và object](operations-runbook.md#sao-lưu-và-phục-hồi-object-cùng-postgresql)
+
+### Hoàn nguyên
+
+Trước lần ghi R2 hoặc lần dọn dữ liệu cũ đầu tiên, có thể sử dụng manifest và cấu hình cũ khi schema cùng cặp metadata/object MinIO vẫn tương thích. Sau mốc đó, thay image hay bỏ biến R2 không làm tệp mới đọc được từ MinIO. Dừng ghi tệp, kiểm điểm phục hồi và điều kiện dữ liệu rồi chọn tổ hợp image, cấu hình, DB và object store đã kiểm. Giữ nguồn và bằng chứng cho tới khi hoàn tất đối soát. [Chuẩn bị bản phát hành và storage](../release-and-storage.md)
 
 ## 8. Quyết định còn mở
 
@@ -166,7 +191,7 @@ Theo dõi dung lượng và số thao tác của từng bucket trên bảng đi�
 4. Quy tắc xóa tự động của bucket `dev` (30 ngày hay không).
 5. Có thêm bước quét bí mật trong CI hay không.
 
-## Nguồn (Cloudflare, tra cứu 2026-11-13)
+## Nguồn Cloudflare
 
 - [Giá R2](https://developers.cloudflare.com/r2/pricing/)
 - [Presigned URL](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)

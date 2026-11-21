@@ -2,7 +2,27 @@
 
 [Tài liệu chung](README.md) · [Phạm vi MVP](mvp.md)
 
-Ảnh chụp ngày 05/11/2026. Các bảng tóm tắt hành vi để nhóm phối hợp. Backend sở hữu hợp đồng HTTP và chính sách truy cập. Nguồn đối chiếu là OpenAPI, mã endpoint, use case và kiểm thử tại cùng mốc. [OpenAPI backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/bf38ef903f46f6ea21f80da44c11d437391a9efb/contracts/backend/openapi-baseline.json) · [Điểm vào Ticketing](https://github.com/supportflow-ai/ai-it-service-desk/blob/bf38ef903f46f6ea21f80da44c11d437391a9efb/src/backend/ServiceDesk.Api/Endpoints/TicketEndpoints.cs)
+## Quyền hiện hành
+
+Đối chiếu ngày 21/11/2026 tại Backend `dev@3640c33` và Web `dev@89eabc4`.
+
+| Luồng | Được gọi API | Có route trên Web |
+| --- | --- | --- |
+| Tạo phiếu | `POST /api/tickets` nhận Requester, Agent và Admin | `/tickets/new` hiện chỉ mở cho Requester |
+| Đọc và xử lý phiếu | Admin có phạm vi toàn hệ thống. Agent theo đội đang hoạt động mà mình là thành viên hoặc theo phân công trực tiếp. Chủ phiếu có quyền trên phần công khai, kể cả khi giữ vai trò Agent | Hàng đợi và trang xử lý dành cho Agent và Admin. Chi tiết phiếu, timeline và ghi chú tuân theo quyền do Backend kiểm |
+| Phân công | Người gọi là Agent trong phạm vi xử lý hoặc Admin. API nhận người có vai trò Agent hoặc Admin. Membership đội đích còn thuộc thiết kế chuyển đội | Danh bạ chọn người mặc định lọc Agent. Admin có thể tự gán khi thỏa điều kiện của Web |
+| Đọc Kho tri thức | Cả ba vai trò đọc bài đã xuất bản. Agent có thêm bài do mình viết. Admin đọc mọi bài | `/knowledge` và `/knowledge/:id` hiển thị bài đã xuất bản cho người đăng nhập |
+| Soạn và xuất bản bài | Agent hoặc Admin tạo bản nháp. Agent là tác giả hoặc Admin sửa bản nháp, xuất bản và lưu trữ theo trạng thái và revision | Nhánh `/knowledge/manage` dành cho Agent và Admin |
+
+Phiếu ngoài phạm vi thao tác trả `404`. Phiếu mới vào `MANUAL_TRIAGE`. Agent trực cần được cấp thành viên hàng đợi để thấy phiếu mới chưa gán. Luồng xác nhận đội nhận, chuyển đội và điều phối Lead còn chờ triển khai.
+
+Trong bộ checkout liên kho, xem [ma trận quyền Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/architecture/rbac-permission-matrix.md) và [phương án SupportTeam](https://github.com/supportflow-ai/ai-it-service-desk/blob/docs/dong-bo-tai-lieu-2026-11-21/docs/adr/ADR-016-support-team-routing-and-agent-scope.md#phương-án-supportteam-đã-chốt). Các tài liệu trên GitHub theo mốc hợp nhất của [kho Backend](https://github.com/supportflow-ai/ai-it-service-desk/tree/main/docs).
+
+## Bản chụp ngày 05/11/2026
+
+Các bảng trong bản chụp dùng Backend `main@bf38ef9` và Web `main@ade7af4`. Các giá trị về phạm vi nhân viên giữ theo thời điểm đó. Backend sở hữu hợp đồng HTTP và chính sách truy cập. [OpenAPI tại bản chụp](https://github.com/supportflow-ai/ai-it-service-desk/blob/bf38ef903f46f6ea21f80da44c11d437391a9efb/contracts/backend/openapi-baseline.json) · [Điểm vào Ticketing tại bản chụp](https://github.com/supportflow-ai/ai-it-service-desk/blob/bf38ef903f46f6ea21f80da44c11d437391a9efb/src/backend/ServiceDesk.Api/Endpoints/TicketEndpoints.cs)
+
+Hàng `assign` trong bản chụp mô tả người nhận là Agent. Đối chiếu lại cho thấy `AgentDirectory` tại `bf38ef9` đã chấp nhận cả Agent và Admin. [Mã tại bản chụp](https://github.com/supportflow-ai/ai-it-service-desk/blob/bf38ef903f46f6ea21f80da44c11d437391a9efb/src/backend/ServiceDesk.Infrastructure/Ticketing/AgentDirectory.cs) · [Quyền hiện hành](#quyền-hiện-hành)
 
 ## API và quyền theo thao tác
 
@@ -41,7 +61,7 @@ Revision dương là điều kiện của các lệnh cập nhật, phân công 
 
 Các bảng ở trên mô tả mốc 05/11/2026. Những thay đổi sau đó ở backend, đối chiếu với `dev@07ce07a`:
 
-- **Phạm vi đọc của Agent** (B1-PR3, backend #64, [ADR-016](https://github.com/supportflow-ai/ai-it-service-desk/blob/main/docs/adr/ADR-016-support-team-routing-and-agent-scope.md)): Agent chỉ đọc phiếu thuộc nhóm hỗ trợ đang hoạt động mà mình là thành viên, hoặc phiếu được phân công trực tiếp. Bộ lọc áp dụng cho chi tiết, hàng đợi và số lượng, timeline, tệp và lệnh của nhân viên; phiếu ngoài phạm vi trả `404`. Admin đọc toàn hệ thống. Vì vậy cụm "staff xem toàn hệ thống" và hàng đợi "mọi phiếu" trong các bảng trên chỉ đúng với Admin ở mốc hiện tại. Chưa có API quản trị nhóm hỗ trợ.
+- **Phạm vi xử lý của Agent** theo B1-PR3 (Backend #64) là phiếu thuộc nhóm đang hoạt động mà mình là thành viên hoặc phiếu được phân công trực tiếp. Trang [quyền hiện hành](#quyền-hiện-hành) bổ sung quyền công khai của chủ phiếu và điều kiện của người nhận phân công. Phiếu ngoài phạm vi từng thao tác trả `404`. Admin đọc toàn hệ thống. Vì vậy cụm "staff xem toàn hệ thống" và hàng đợi "mọi phiếu" trong các bảng trên chỉ đúng với Admin ở mốc hiện tại. Chưa có API quản trị nhóm hỗ trợ.
 - **Tệp đính kèm** (backend #65): hạn mức tệp theo phiếu và xử lý lock timeout khi xác nhận; `POST /tickets/{id}/attachments/confirm` đổi chi tiết phản hồi trong OpenAPI.
 - **Endpoint ngoài bảng MVP:** `POST /auth/refresh`, `/auth/revoke`, `/auth/change-password`, `/auth/forgot-password`, `/auth/reset-password`, `GET /departments`, `PUT /users/{id}/roles` và nhóm `/knowledge/articles` (nháp, xuất bản, lưu trữ, chi tiết, tìm kiếm) đã có ở backend. Đường dẫn đầy đủ nằm trong [OpenAPI backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/main/contracts/backend/openapi-baseline.json).
 

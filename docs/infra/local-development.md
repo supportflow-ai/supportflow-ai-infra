@@ -1,100 +1,95 @@
-# Hướng dẫn Môi trường Phát triển Cục bộ (Local Development Guide)
+# Hướng dẫn phát triển cục bộ
 
-Tài liệu này hướng dẫn thiết lập môi trường phát triển cục bộ cho lập trình viên trên hệ thống SupportFlow AI. Quy trình làm việc chung của dự án ở [cẩm nang](../team-handbook.md).
+Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33`, Web `89eabc4` và AI Service `b35f08b`. Cách chạy này dùng Docker cho dịch vụ phụ trợ. API, Web và AI Service có thể chạy từ các kho bên cạnh. Xem [cẩm nang nhóm](../team-handbook.md) và [bảng chọn cấu hình Compose](../release-and-storage.md).
 
----
+## 1. Bố cục thư mục
 
-## 1. Cấu trúc thư mục chuẩn trên máy phát triển
-
-Khuyến nghị đặt 4 repository ngang hàng trong cùng một thư mục làm việc:
 ```text
 Workspace/
-├── ai-it-service-desk/       # Backend .NET C#
-├── ai-it-service-desk-web/   # Frontend React 19
-├── ai-service/               # AI Inference Python 3.12
-└── supportflow-ai-infra/      # Docker Compose & Infra gateway
+├── ai-it-service-desk/
+├── ai-it-service-desk-web/
+├── ai-service/
+└── supportflow-ai-infra/
 ```
 
----
+## 2. Khởi động môi trường
 
-## 2. Các bước khởi động môi trường
+### Khởi động dịch vụ phụ trợ
 
-### Bước 1: Khởi động dịch vụ phụ trợ (Infra)
-Dịch vụ hạ tầng (PostgreSQL 17, MinIO, Mailpit) chạy qua Docker Compose:
-
-> **MinIO đang bị loại bỏ** theo [ADR-017](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/adr/ADR-017-cloudflare-r2-object-storage.md) (chấp nhận 2026-11-16): lưu trữ tệp chuyển hoàn toàn sang Cloudflare R2. Phần MinIO ở trang này chỉ đúng với cấu hình hiện tại; không thêm cấu hình hay tài liệu mới dựa trên MinIO. Việc gỡ theo [kế hoạch R2](r2-storage-plan.md).
+Mở terminal tại gốc `supportflow-ai-infra`. Nếu chưa có `.env`, tạo từ [tệp mẫu](../../example.env) và điền cấu hình dành riêng cho máy phát triển. Giữ `.env` và bí mật ngoài Git. Dùng cùng tệp, project và Docker context cho các thao tác đã khởi tạo stack. Các biến đã export trong shell có thể ghi đè giá trị trong tệp env.
 
 ```bash
-cd supportflow-ai-infra
-cp example.env .env
-docker compose -f docker-compose.yml up -d
-# Chỉ cần database: docker compose -f docker-compose.yml up -d postgres
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra config --quiet
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra up -d
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra ps --all
 ```
 
-Phải chỉ rõ `-f docker-compose.yml`: kho có cả `compose.yaml` (stack smoke của CI, đòi image và chuỗi kết nối của bản phát hành), và Compose ưu tiên `compose.yaml` khi gọi không có `-f`.
+Dừng nếu lệnh kiểm cấu hình thất bại. Nếu chỉ cần PostgreSQL, thay lệnh khởi động bằng `docker compose --env-file .env -f docker-compose.yml -p supportflow-infra up -d postgres`. `compose.yaml` là stack smoke của CI, có tệp override và cách cấp cấu hình riêng. [Các môi trường Compose](../release-and-storage.md)
 
-Nếu máy bạn đã có volume dữ liệu PostgreSQL 16 từ trước (`supportflow-postgres-data`), PostgreSQL 17 **không** khởi động được trên dữ liệu đó vì khác phiên bản chính. Dữ liệu chỉ để thử thì tạo lại volume bằng `docker compose down -v` (xóa toàn bộ dữ liệu local, chỉ làm trên máy của bạn sau khi chắc chắn không cần); cần giữ dữ liệu thì `pg_dump` bằng PostgreSQL 16 rồi khôi phục vào bản 17.
+| Dịch vụ đang dùng | Đích từ máy phát triển theo mặc định | Xác nhận |
+| --- | --- | --- |
+| PostgreSQL 17 + pgvector | `127.0.0.1:5432` | `postgres` healthy. Lấy tên database và tài khoản từ cấu hình của máy |
+| MinIO | S3 `http://127.0.0.1:9000`, Console `http://127.0.0.1:9001` | Khi chạy luồng tệp, `minio` healthy và `minio-init` thoát mã 0 |
+| Mailpit | SMTP `127.0.0.1:1025`, hộp thư thử `http://127.0.0.1:8025` | Kiểm nhận thư bằng cấu hình SMTP của Backend khi thử quên mật khẩu |
 
-Kiểm tra trạng thái sẵn sàng:
-- PostgreSQL 17: `127.0.0.1:5432` (User: `servicedesk`, Pass: `servicedesk_dev_secret_change_me`, DB: `servicedesk`)
-- MinIO API: `127.0.0.1:9000` (Console UI: `http://localhost:9001`)
-- Mailpit UI: `http://localhost:8025`
+`POSTGRES_PORT`, `MINIO_API_PORT`, `MINIO_CONSOLE_PORT`, `MAILPIT_SMTP_PORT` và `MAILPIT_WEB_PORT` điều chỉnh cổng công bố. Nếu đổi cổng, cập nhật địa chỉ kết nối của tiến trình chạy trên host. Cấu hình mặc định bind vào loopback. [Compose phụ trợ](../../docker-compose.yml)
 
-### Bước 2: Chạy Database Migration và Backend (.NET)
-Mở terminal riêng tại thư mục `ai-it-service-desk`:
+**Lưu trữ hiện hành là MinIO.** ADR-017 đã chốt chuyển sang R2 ở mọi môi trường. Cấu hình tại mốc này còn dùng MinIO cho thao tác tệp đính kèm. [Kế hoạch R2](r2-storage-plan.md)
+
+### Chạy Backend và Migrator
+
+Mở terminal tại gốc `ai-it-service-desk`. Chuẩn bị `.env` riêng theo hướng dẫn Backend. Kiểm tra host, cổng và tên database trước khi chạy. Nếu Backend chạy trên máy host, dùng cổng PostgreSQL đã công bố của dịch vụ phụ trợ. Tên máy `postgres` và `minio` dành cho tiến trình trong mạng Compose tương ứng. [Hướng dẫn Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/README.md#khởi-chạy-backend-trên-máy-phát-triển) · [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
 
 ```bash
-cd ../ai-it-service-desk
-
-# Restore và build
 dotnet restore src/backend/ServiceDesk.sln --locked-mode
 dotnet build src/backend/ServiceDesk.sln -c Release --no-restore
-
-# Chạy migration schema
-python scripts/run_backend.py --no-build database migrate
-
-# Khởi động Backend API
-python scripts/run_backend.py --no-build api
 ```
-Backend API sẽ lắng nghe tại `http://localhost:5000`.
 
-### Bước 3 (tùy chọn): Khởi động Dịch vụ AI (Python)
-Mở terminal riêng tại thư mục `ai-service`:
+Với database local mới đã xác minh, người phụ trách chạy Migrator trước API. Chỉ chạy tiếp bước sau khi bước trước thành công. Với database dùng chung đã khởi tạo, dùng đúng phiên bản Backend được cấp và theo runbook nếu cần nâng schema.
 
 ```bash
-cd ../ai-service
+python scripts/run_backend.py --env-file .env --no-build database migrate
+python scripts/run_backend.py --env-file .env --no-build database seed-roles
+```
 
-# Tạo venv, cài đặt theo README của ai-service rồi chạy dev server
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-python -m pip install -r requirements-runtime.lock -e ".[dev]"
-cp .env.example .env             # đặt SUPPORTFLOW_AI_SERVICE_TOKEN riêng, không commit
+Khởi động API bằng bản Release vừa build.
+
+```bash
+python scripts/run_backend.py --env-file .env --no-build api
+```
+
+API mặc định ở `http://localhost:5000`. `/health/live` kiểm tiến trình. `/health/ready` kiểm kết nối PostgreSQL. Schema, role, tệp đính kèm và luồng AI cần kiểm riêng. Một phiên kiểm tra tệp cần MinIO và `minio-init` sẵn sàng. Một phiên kiểm quên mật khẩu cần cấu hình SMTP của Backend trỏ tới Mailpit và có thư thử thực nhận. [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
+
+### Chạy AI Service khi cần
+
+Mở terminal tại gốc `ai-service`. Theo README để dựng venv, cài bản phụ thuộc đã ghim và chuẩn bị `.env` riêng có Bearer dịch vụ. Nhà cung cấp mặc định là `noop`. Nếu chỉ thử đường gọi phân loại, chọn `rule` trong cấu hình AI Service.
+
+```bash
 uvicorn supportflow_ai.main:create_app --factory --host 127.0.0.1 --port 8000 --reload
 ```
-AI Service sẵn sàng nhận yêu cầu S2S tại `http://localhost:8000`.
 
-### Bước 4: Khởi động Giao diện Web (React)
-Mở terminal riêng tại thư mục `ai-it-service-desk-web`:
+`/health/live` xác nhận tiến trình phản hồi. `/health/ready` kiểm nhà cung cấp phân loại, trả `503` với `noop`. `/health/embedding` kiểm phần prepare riêng. Backend mặc định NoOp. Bật adapter cần cấu hình riêng ở Backend và chưa nối luồng phiếu tới bước duyệt. [README AI Service](https://github.com/supportflow-ai/ai-service/blob/main/README.md) · [Chẩn đoán AI Service](operations-runbook.md)
+
+### Chạy Web
+
+Mở terminal tại gốc `ai-it-service-desk-web`.
 
 ```bash
-cd ../ai-it-service-desk-web
-
 npm ci
 npm run dev
 ```
-Frontend Vite sẵn sàng tại `http://localhost:5173`.
-Proxy trong `vite.config.ts` sẽ chuyển các cuộc gọi `/api` về `http://localhost:5000`.
 
----
+Web mặc định ở `http://localhost:5173`. Cấu hình Vite chuyển `/api` tới `http://localhost:5000`. Dùng đúng địa chỉ hiển thị khi khởi động. Cấu hình kết nối database và Bearer dịch vụ ở các tiến trình sở hữu. [Cấu hình Vite](https://github.com/supportflow-ai/ai-it-service-desk-web/blob/dev/vite.config.ts)
 
-## 3. Dừng và dọn dẹp môi trường
+## 3. Dừng và giữ dữ liệu
 
-Khi kết thúc phiên làm việc:
+Dừng các tiến trình API, Web và AI ở terminal đã khởi động chúng. Để xem nhật ký hoặc dừng stack phụ trợ, trở lại gốc `supportflow-ai-infra` và dùng đúng tên project, tệp Compose, tệp env và Docker context đã dùng lúc khởi động.
+
 ```bash
-cd supportflow-ai-infra
-docker compose down
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra logs --tail 80 postgres
+docker compose --env-file .env -f docker-compose.yml -p supportflow-infra down
 ```
-*Lưu ý: Dữ liệu PostgreSQL và MinIO được lưu trữ trên Docker Named Volumes (`supportflow-postgres-data`, `supportflow-minio-data`). Để xóa trắng dữ liệu kiểm thử:*
-```bash
-docker compose down -v
-```
+
+`down` giữ các volume `supportflow-postgres-data`, `supportflow-minio-data` và `supportflow-mailpit-data`. PostgreSQL 17 cần volume có định dạng tương thích. Với volume từ PostgreSQL 16, sao lưu bằng công cụ trên bản cũ rồi khôi phục vào đích mới đã kiểm tra, hoặc thực hiện nâng cấp bằng quy trình đã diễn tập. Giữ volume nguồn trong thời gian kiểm chứng. [Sao lưu và phục hồi](operations-runbook.md#1-sao-lưu-và-phục-hồi-cơ-sở-dữ-liệu-postgresql)
+
+Dọn dữ liệu thử là thao tác riêng sau khi xác nhận đích dùng một lần và không còn dữ liệu cần giữ. Container và volume có tên tường minh vẫn giữ tên đó khi đổi `-p`. Chạy diễn tập cách ly trên cụm và volume riêng đã được xác minh.
