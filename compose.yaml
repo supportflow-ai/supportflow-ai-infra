@@ -23,36 +23,6 @@
         "servicedesk"
       ]
     },
-    "minio": {
-      "image": "${MINIO_IMAGE:?Set MINIO_IMAGE}",
-      "command": [
-        "server",
-        "/data",
-        "--console-address",
-        ":9001"
-      ],
-      "environment": {
-        "MINIO_ROOT_USER": "${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}",
-        "MINIO_ROOT_PASSWORD": "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}"
-      },
-      "volumes": [
-        "minio_data:/data"
-      ],
-      "healthcheck": {
-        "test": [
-          "CMD",
-          "curl",
-          "-f",
-          "http://localhost:9000/minio/health/live"
-        ],
-        "interval": "5s",
-        "timeout": "5s",
-        "retries": 24
-      },
-      "networks": [
-        "servicedesk"
-      ]
-    },
     "migrate": {
       "image": "${DATABASE_IMAGE:?Set DATABASE_IMAGE}",
       "command": [
@@ -103,19 +73,15 @@
         "Jwt__SecretKey": "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}",
         "Jwt__Issuer": "ServiceDesk",
         "Jwt__Audience": "ServiceDeskClient",
-        "Minio__Endpoint": "minio:9000",
-        "Minio__AccessKey": "${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}",
-        "Minio__SecretKey": "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}",
-        "Minio__Bucket": "servicedesk",
-        "Minio__UseSsl": "false",
-        "ReverseProxy__KnownNetworks__0": "172.30.20.0/24"
+        "ReverseProxy__KnownNetworks__0": "172.30.20.0/24",
+        "R2__Endpoint": "${R2_ENDPOINT:-}",
+        "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
+        "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
+        "R2__Bucket": "${R2_BUCKET:-}"
       },
       "depends_on": {
         "seed-roles": {
           "condition": "service_completed_successfully"
-        },
-        "minio": {
-          "condition": "service_healthy"
         }
       },
       "networks": [
@@ -130,19 +96,15 @@
         "Jwt__SecretKey": "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}",
         "Jwt__Issuer": "ServiceDesk",
         "Jwt__Audience": "ServiceDeskClient",
-        "Minio__Endpoint": "minio:9000",
-        "Minio__AccessKey": "${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}",
-        "Minio__SecretKey": "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}",
-        "Minio__Bucket": "servicedesk",
-        "Minio__UseSsl": "false",
-        "ReverseProxy__KnownNetworks__0": "172.30.20.0/24"
+        "ReverseProxy__KnownNetworks__0": "172.30.20.0/24",
+        "R2__Endpoint": "${R2_ENDPOINT:-}",
+        "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
+        "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
+        "R2__Bucket": "${R2_BUCKET:-}"
       },
       "depends_on": {
         "seed-roles": {
           "condition": "service_completed_successfully"
-        },
-        "minio": {
-          "condition": "service_healthy"
         }
       },
       "networks": [
@@ -193,8 +155,7 @@
     }
   },
   "volumes": {
-    "postgres_data": {},
-    "minio_data": {}
+    "postgres_data": {}
   },
   "networks": {
     "servicedesk": {
