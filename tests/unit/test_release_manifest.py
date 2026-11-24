@@ -168,6 +168,10 @@ class ReleaseComposeTests(unittest.TestCase):
                     environment = service.get("environment", {})
                     self.assertFalse(any(key.startswith("Minio__") for key in environment))
                     self.assertFalse(any(key.startswith("MINIO_") for key in environment))
+                    self.assertFalse(any(key.startswith("STORAGE_") for key in environment))
+                gateway = services.get("gateway") or services.get("nginx")
+                if gateway:
+                    self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
     def test_knowledge_pipeline_uses_pgvector_and_internal_cpu_embeddings(self):
         services = self.config("staging")["services"]
