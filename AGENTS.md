@@ -23,13 +23,13 @@ Tám điều cần nhớ trước khi sửa:
 
 | Đường dẫn | Nội dung |
 | --- | --- |
-| `docker-compose.yml` | Dịch vụ phụ trợ local: PostgreSQL (pgvector 0.8.1, PostgreSQL 17), MinIO, Mailpit, `minio-init` |
+| `docker-compose.yml` | Dịch vụ phụ trợ local: PostgreSQL (pgvector 0.8.1, PostgreSQL 17), Mailpit; object storage dùng Cloudflare R2 ngoài Compose |
 | `compose.yaml` + `compose.local.yaml` | Stack dùng trong CI smoke, build từ các checkout cạnh nhau (`BACKEND_PATH`, `WEB_PATH`) |
 | `deploy/compose.system.yml` | Toàn hệ thống build từ các kho anh em (Web, 2 API, Worker, AI, PostgreSQL, MinIO, NGINX, migration và seed vai trò) |
 | `deploy/compose.release.yml` | Staging và production dùng năm image theo digest; `DEPLOY_ENV` tách project, network, volume |
 | `sources.lock.json` | SHA nguồn của ba kho và digest của năm image |
 | `nginx/`, `deploy/nginx/` | Cấu hình gateway |
-| `scripts/` | `init_minio_buckets.sh`, `wait_for_services.sh`, `run_smoke_tests.py`, `assemble_release.py` |
+| `scripts/` | `wait_for_services.sh`, `run_smoke_tests.py`, `assemble_release.py` |
 | `tests/unit`, `integration`, `smoke` | Kiểm thử script và Compose; MinIO thật; định tuyến gateway |
 | `deploy/smoke/` | Smoke nghiệp vụ trên stack thử dùng một lần. Các script tạo phiếu và dùng tài khoản demo |
 | `docs/infra/` | Ranh giới kho, chạy local, vận hành, tiến độ củng cố |
@@ -65,8 +65,9 @@ CI ([ci.yml](.github/workflows/ci.yml)) chạy trên push và PR vào `main` ho�
 
 ## 3. Quy tắc kỹ thuật
 
-- **Lưu trữ tệp chuyển sang Cloudflare R2 theo ADR-017, chấp nhận ngày 16/11/2026.** MinIO (`minio`, `minio-init`, `init_minio_buckets.sh`, cổng lưu trữ 9000 của gateway, kiểm thử MinIO thật, biến `MINIO_*`/`STORAGE_*`) đang bị loại bỏ ở mọi môi trường. Các mục MinIO trong tài liệu này mô tả cấu hình hiện tại. Không thêm dịch vụ, cấu hình, kiểm thử hay tài liệu mới dựa trên MinIO. Việc thay thế theo mục 6.1 của [kế hoạch R2](docs/infra/r2-storage-plan.md). ADR-017 nằm tại `ai-it-service-desk/docs/adr/ADR-017-cloudflare-r2-object-storage.md` trong bộ checkout liên kho.
-- **Compose dùng chung script khởi tạo MinIO** (`scripts/init_minio_buckets.sh`) mount chỉ đọc; script đòi credential rõ ràng, giới hạn thử lại, không in đầu ra `mc` chứa thông tin xác thực. Image `mc` được ghim theo release chính thức.
+- **Cloudflare R2 là object storage duy nhất** theo ADR-017 cho local, test, CI, staging và production. Không thêm MinIO, `MINIO_*`, `STORAGE_*`, container, gateway listener hoặc kiểm thử MinIO. Backend nhận `R2__Endpoint`, `R2__AccessKeyId`, `R2__SecretAccessKey`, `R2__Bucket`; bí mật và endpoint thật chỉ ở secret store hoặc `.env` không theo dõi.
+
+
 - **Đường dẫn Dockerfile của backend** do biến `BACKEND_API_DOCKERFILE`, `BACKEND_WORKER_DOCKERFILE`, `BACKEND_MIGRATOR_DOCKERFILE` quyết định, để build được theo SHA backend có bố cục thư mục cũ. CI tự chọn theo SHA đã ghim. Đổi cấu trúc thư mục backend phải cập nhật Compose, workflow và kiểm thử cùng nhau.
 - **Migration chạy trước API và Worker**: `migration` rồi `seed-roles` phải hoàn thành thành công trước khi API và Worker khởi động; kiểm thử CI chứng minh migration lỗi thì chặn cả hai.
 - **Phát hành theo digest:** `assemble_release.py` chỉ ghi `release.json` và `images.env` khi đủ năm image, đúng repository, digest SHA-256 và SHA nguồn đầy đủ; ba image backend phải cùng commit.

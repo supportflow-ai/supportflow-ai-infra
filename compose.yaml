@@ -153,7 +153,11 @@
       "image": "${WORKER_IMAGE:?Set WORKER_IMAGE}",
       "environment": {
         "Database__ConnectionString": "${RUNTIME_DATABASE_CONNECTION_STRING:?Set runtime database credential}",
-        "DOTNET_ENVIRONMENT": "${APP_ENVIRONMENT:-Production}"
+        "DOTNET_ENVIRONMENT": "${APP_ENVIRONMENT:-Production}",
+        "R2__Endpoint": "${R2_ENDPOINT:-}",
+        "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
+        "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
+        "R2__Bucket": "${R2_BUCKET:-}"
       },
       "depends_on": {
         "seed-roles": {

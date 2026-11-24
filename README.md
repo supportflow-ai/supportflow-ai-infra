@@ -33,7 +33,6 @@ supportflow-ai-infra/
 │   ├── compose.system.yml           # Toàn hệ thống build từ các kho anh em, gồm migration, seed vai trò, init MinIO
 │   ├── compose.release.yml          # Staging/production dùng năm image theo digest
 │   ├── example.env                  # Bản mẫu cấu hình cho VPS
-│   ├── minio/Dockerfile             # Build MinIO từ bản phát hành bảo mật của upstream
 │   ├── nginx/nginx.conf             # Cấu hình gateway cho stack CI (compose.yaml)
 │   ├── smoke/                       # Smoke nghiệp vụ trên đích thử dùng một lần
 │   └── README.md                    # Runbook triển khai chi tiết
@@ -47,7 +46,6 @@ supportflow-ai-infra/
 │   └── nginx.conf
 ├── scripts/
 │   ├── assemble_release.py          # Ghép manifest phát hành từ năm tệp bằng chứng image
-│   ├── init_minio_buckets.sh        # Tạo bucket MinIO ban đầu
 │   ├── run_smoke_tests.py           # Smoke test gateway (Python stdlib)
 │   └── wait_for_services.sh         # Chờ dịch vụ phụ trợ sẵn sàng
 ├── storage/pending-upload-lifecycle.json
@@ -123,7 +121,7 @@ Kiểm thử tạo project UUID riêng, không publish port, dùng tmpfs cho d�
 Nó xác minh bucket tùy chỉnh tồn tại, init lặp lại thành công và service phụ thuộc bị chặn khi sai credentials.
 CI có job riêng chạy nhóm này; đây chưa phải smoke toàn hệ thống/API.
 
-Local, system và release có `minio-init` gọi script dùng chung. CI smoke dùng cấu hình storage riêng. Đối chiếu image và initializer theo hồ sơ đang chạy. Việc đổi credentials của kho có dữ liệu cần cập nhật cả phía lưu trữ và Backend theo quy trình vận hành. [Storage hiện hành](docs/release-and-storage.md#storage-hiện-hành-và-chuyển-r2)
+Local, system và release sử dụng Cloudflare R2 qua S3 API. Infra không chạy object-storage container; bucket, token, CORS và lifecycle được provision trên Cloudflare. [Storage R2](docs/release-and-storage.md#storage-hiện-hành-cloudflare-r2)
 
 - [Ranh giới các Repository](docs/infra/repository-boundaries.md)
 - [Hướng dẫn Phát triển Cục bộ](docs/infra/local-development.md)

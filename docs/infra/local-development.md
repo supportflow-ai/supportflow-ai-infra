@@ -29,16 +29,16 @@ Dừng nếu lệnh kiểm cấu hình thất bại. Nếu chỉ cần PostgreSQ
 | Dịch vụ đang dùng | Đích từ máy phát triển theo mặc định | Xác nhận |
 | --- | --- | --- |
 | PostgreSQL 17 + pgvector | `127.0.0.1:5432` | `postgres` healthy. Lấy tên database và tài khoản từ cấu hình của máy |
-| MinIO | S3 `http://127.0.0.1:9000`, Console `http://127.0.0.1:9001` | Khi chạy luồng tệp, `minio` healthy và `minio-init` thoát mã 0 |
+| Cloudflare R2 | HTTPS S3 endpoint from local `.env` | Backend has all four `R2__*` settings and can complete upload/confirm/download against the private dev bucket |
 | Mailpit | SMTP `127.0.0.1:1025`, hộp thư thử `http://127.0.0.1:8025` | Kiểm nhận thư bằng cấu hình SMTP của Backend khi thử quên mật khẩu |
 
-`POSTGRES_PORT`, `MINIO_API_PORT`, `MINIO_CONSOLE_PORT`, `MAILPIT_SMTP_PORT` và `MAILPIT_WEB_PORT` điều chỉnh cổng công bố. Nếu đổi cổng, cập nhật địa chỉ kết nối của tiến trình chạy trên host. Cấu hình mặc định bind vào loopback. [Compose phụ trợ](../../docker-compose.yml)
+`POSTGRES_PORT`, `MAILPIT_SMTP_PORT` và `MAILPIT_WEB_PORT` điều chỉnh cổng công bố. Nếu đổi cổng, cập nhật địa chỉ kết nối của tiến trình chạy trên host. Cấu hình mặc định bind vào loopback. [Compose phụ trợ](../../docker-compose.yml)
 
-**Lưu trữ hiện hành là MinIO.** ADR-017 đã chốt chuyển sang R2 ở mọi môi trường. Cấu hình tại mốc này còn dùng MinIO cho thao tác tệp đính kèm. [Kế hoạch R2](r2-storage-plan.md)
+**Lưu trữ tệp dùng Cloudflare R2.** Infra chỉ chạy PostgreSQL và Mailpit; không dựng object-storage container. Backend nhận `R2__Endpoint`, `R2__AccessKeyId`, `R2__SecretAccessKey`, `R2__Bucket` từ `.env` cục bộ. Không commit endpoint thật hoặc khóa. [Kế hoạch R2](r2-storage-plan.md)
 
 ### Chạy Backend và Migrator
 
-Mở terminal tại gốc `ai-it-service-desk`. Chuẩn bị `.env` riêng theo hướng dẫn Backend. Kiểm tra host, cổng và tên database trước khi chạy. Nếu Backend chạy trên máy host, dùng cổng PostgreSQL đã công bố của dịch vụ phụ trợ. Tên máy `postgres` và `minio` dành cho tiến trình trong mạng Compose tương ứng. [Hướng dẫn Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/README.md#khởi-chạy-backend-trên-máy-phát-triển) · [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
+Mở terminal tại gốc `ai-it-service-desk`. Chuẩn bị `.env` riêng theo hướng dẫn Backend. Kiểm tra host, cổng và tên database trước khi chạy. Nếu Backend chạy trên máy host, dùng cổng PostgreSQL đã công bố của dịch vụ phụ trợ. Tên máy `postgres` dành cho tiến trình trong mạng Compose tương ứng; R2 được truy cập qua HTTPS từ Backend. [Hướng dẫn Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/README.md#khởi-chạy-backend-trên-máy-phát-triển) · [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
 
 ```bash
 dotnet restore src/backend/ServiceDesk.sln --locked-mode
@@ -58,7 +58,7 @@ Khởi động API bằng bản Release vừa build.
 python scripts/run_backend.py --env-file .env --no-build api
 ```
 
-API mặc định ở `http://localhost:5000`. `/health/live` kiểm tiến trình. `/health/ready` kiểm kết nối PostgreSQL. Schema, role, tệp đính kèm và luồng AI cần kiểm riêng. Một phiên kiểm tra tệp cần MinIO và `minio-init` sẵn sàng. Một phiên kiểm quên mật khẩu cần cấu hình SMTP của Backend trỏ tới Mailpit và có thư thử thực nhận. [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
+API mặc định ở `http://localhost:5000`. `/health/live` kiểm tiến trình. `/health/ready` kiểm kết nối PostgreSQL. Schema, role, tệp đính kèm và luồng AI cần kiểm riêng. Một phiên kiểm tra tệp cần bucket R2 dev, token giới hạn bucket và CORS cho origin Web. Một phiên kiểm quên mật khẩu cần cấu hình SMTP của Backend trỏ tới Mailpit và có thư thử thực nhận. [Hướng dẫn môi trường Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md)
 
 ### Chạy AI Service khi cần
 
@@ -90,6 +90,6 @@ docker compose --env-file .env -f docker-compose.yml -p supportflow-infra logs -
 docker compose --env-file .env -f docker-compose.yml -p supportflow-infra down
 ```
 
-`down` giữ các volume `supportflow-postgres-data`, `supportflow-minio-data` và `supportflow-mailpit-data`. PostgreSQL 17 cần volume có định dạng tương thích. Với volume từ PostgreSQL 16, sao lưu bằng công cụ trên bản cũ rồi khôi phục vào đích mới đã kiểm tra, hoặc thực hiện nâng cấp bằng quy trình đã diễn tập. Giữ volume nguồn trong thời gian kiểm chứng. [Sao lưu và phục hồi](operations-runbook.md#1-sao-lưu-và-phục-hồi-cơ-sở-dữ-liệu-postgresql)
+`down` giữ các volume `supportflow-postgres-data`, `supportflow-mailpit-data`. PostgreSQL 17 cần volume có định dạng tương thích. Với volume từ PostgreSQL 16, sao lưu bằng công cụ trên bản cũ rồi khôi phục vào đích mới đã kiểm tra, hoặc thực hiện nâng cấp bằng quy trình đã diễn tập. Giữ volume nguồn trong thời gian kiểm chứng. [Sao lưu và phục hồi](operations-runbook.md#1-sao-lưu-và-phục-hồi-cơ-sở-dữ-liệu-postgresql)
 
 Dọn dữ liệu thử là thao tác riêng sau khi xác nhận đích dùng một lần và không còn dữ liệu cần giữ. Container và volume có tên tường minh vẫn giữ tên đó khi đổi `-p`. Chạy diễn tập cách ly trên cụm và volume riêng đã được xác minh.

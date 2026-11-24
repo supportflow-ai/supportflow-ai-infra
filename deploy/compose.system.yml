@@ -28,49 +28,6 @@ services:
       retries: 5
       start_period: 5s
 
-  minio:
-    <<: *defaults
-    build:
-      context: ..
-      dockerfile: deploy/minio/Dockerfile
-    container_name: supportflow-system-minio
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_API_CORS_ALLOW_ORIGIN: ${PUBLIC_WEB_ORIGIN:-http://localhost}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
-    volumes:
-      - minio-data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-
-  minio-init:
-    build:
-      context: ..
-      dockerfile: deploy/minio/Dockerfile
-    container_name: supportflow-system-minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    networks:
-      - supportflow-network
-    restart: "no"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
-      MINIO_DEFAULT_BUCKET: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
-      MINIO_APP_ACCESS_KEY: ${MINIO_APP_ACCESS_KEY:?Set MINIO_APP_ACCESS_KEY}
-      MINIO_APP_SECRET_KEY: ${MINIO_APP_SECRET_KEY:?Set MINIO_APP_SECRET_KEY}
-      MINIO_LIFECYCLE_FILE: /opt/supportflow/pending-upload-lifecycle.json
-    volumes:
-      - ../scripts/init_minio_buckets.sh:/opt/supportflow/init_minio_buckets.sh:ro
-      - ../storage/pending-upload-lifecycle.json:/opt/supportflow/pending-upload-lifecycle.json:ro
-    entrypoint: ["/bin/sh", "/opt/supportflow/init_minio_buckets.sh"]
-
   migration: &migration_job
     <<: *defaults
     restart: "no"
@@ -107,11 +64,10 @@ services:
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
       KnowledgeIndex__Enabled: "true"
@@ -125,8 +81,6 @@ services:
       start_period: 15s
     depends_on:
       seed-roles:
-        condition: service_completed_successfully
-      minio-init:
         condition: service_completed_successfully
 
   api-2:
@@ -143,11 +97,10 @@ services:
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
       KnowledgeIndex__Enabled: "true"
@@ -162,8 +115,6 @@ services:
     depends_on:
       seed-roles:
         condition: service_completed_successfully
-      minio-init:
-        condition: service_completed_successfully
 
   worker:
     <<: *defaults
@@ -174,11 +125,10 @@ services:
     environment:
       DOTNET_ENVIRONMENT: Production
       Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-servicedesk};Username=${POSTGRES_USER:-servicedesk};Password=${POSTGRES_PASSWORD}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
       KnowledgeIndex__Enabled: "true"
@@ -186,8 +136,6 @@ services:
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     depends_on:
       seed-roles:
-        condition: service_completed_successfully
-      minio-init:
         condition: service_completed_successfully
 
   ai-service:
@@ -238,5 +186,3 @@ networks:
 volumes:
   postgres-data:
     name: supportflow-system-postgres-data
-  minio-data:
-    name: supportflow-system-minio-data

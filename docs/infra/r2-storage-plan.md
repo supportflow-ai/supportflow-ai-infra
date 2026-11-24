@@ -1,6 +1,6 @@
 # Kế hoạch chuyển lưu trữ tệp sang Cloudflare R2 (hạ tầng)
 
-Trạng thái: **Đã chốt · chờ triển khai**. ADR-017 của Backend được chấp nhận ngày 16/11/2026, áp dụng R2 cho local, kiểm thử, CI, staging và production. Đợt D5 đối chiếu Infra `main@df08561` ngày 21/11/2026. Các stack hiện tại, gồm cả CI, vẫn dùng MinIO. Giai đoạn 0 cần xác nhận các giả định R2 trên bucket thử. Kế hoạch phối hợp nằm ở Backend (`docs/architecture/r2-storage-plan.md`), Web (`docs/architecture/r2-upload-plan.md`) và AI Service (`docs/r2-impact.md`).
+Trạng thái: **ADR-017 đã chốt · Infra chuyển cấu hình sang R2-only trên nhánh `feat/infra-r2-only`; chờ CI và kiểm chứng bucket thật**. ADR-017 của Backend được chấp nhận ngày 16/11/2026, áp dụng R2 cho local, kiểm thử, CI, staging và production. Đợt D5 đối chiếu Infra `main@df08561` ngày 21/11/2026. Các stack hiện tại, gồm cả CI, vẫn dùng MinIO. Giai đoạn 0 cần xác nhận các giả định R2 trên bucket thử. Kế hoạch phối hợp nằm ở Backend (`docs/architecture/r2-storage-plan.md`), Web (`docs/architecture/r2-upload-plan.md`) và AI Service (`docs/r2-impact.md`).
 
 Chỉ dẫn của chủ dự án (2026-11-13): dùng hoàn toàn cơ chế tải lên, lưu trữ và xác nhận tệp của R2; trong lúc phát triển cả nhóm dùng chung khóa qua `.env`; dữ liệu MinIO cũ không chuyển; **thông tin tài khoản và endpoint R2 không đưa lên Git**.
 
