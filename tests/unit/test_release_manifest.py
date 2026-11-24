@@ -99,7 +99,7 @@ class ReleaseComposeTests(unittest.TestCase):
                 self.assertEqual(migration[artifact], seed[artifact])
                 for name in ("api-1", "api-2", "worker"):
                     dependencies = services[name]["depends_on"]
-                    for prerequisite in ("seed-roles", "minio-init"):
+                    for prerequisite in ("seed-roles",):
                         self.assertEqual(dependencies[prerequisite]["condition"], "service_completed_successfully")
 
     def test_source_builds_support_current_and_pinned_migrator_dockerfiles(self):
@@ -138,15 +138,40 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertTrue({value["name"] for value in stage[kind].values()}.isdisjoint(
                 {value["name"] for value in production[kind].values()}))
 
-    def test_backend_uses_application_storage_credentials_and_real_ai_settings(self):
+    def test_backend_uses_r2_credentials_and_real_ai_settings(self):
         services = self.config("staging")["services"]
         for name in ("api-1", "api-2", "worker"):
-            self.assertEqual(services[name]["environment"]["Minio__AccessKey"],
-                             services["minio-init"]["environment"]["MINIO_APP_ACCESS_KEY"])
-            self.assertNotEqual(services[name]["environment"]["Minio__AccessKey"],
-                                services["minio"]["environment"]["MINIO_ROOT_USER"])
+            env = services[name]["environment"]
+            self.assertEqual(env["R2__Endpoint"], "https://<ACCOUNT_ID>.r2.cloudflarestorage.com")
+            self.assertEqual(env["R2__Bucket"], "supportflow-staging")
+            self.assertTrue(env["R2__AccessKeyId"])
+            self.assertTrue(env["R2__SecretAccessKey"])
+            self.assertFalse(any(key.startswith("Minio__") for key in env))
+        self.assertNotIn("minio", services)
+        self.assertNotIn("minio-init", services)
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
+
+    def test_active_compose_profiles_do_not_configure_minio(self):
+        profiles = (
+            ("docker-compose.yml", "example.env"),
+            ("compose.yaml", ".env.local.example"),
+            ("deploy/compose.system.yml", "deploy/example.env"),
+            ("deploy/compose.release.yml", "deploy/example.env"),
+        )
+        for filename, env_file in profiles:
+            with self.subTest(compose=filename):
+                services = self.config("staging", filename, env_file=env_file)["services"]
+                self.assertNotIn("minio", services)
+                self.assertNotIn("minio-init", services)
+                for service in services.values():
+                    environment = service.get("environment", {})
+                    self.assertFalse(any(key.startswith("Minio__") for key in environment))
+                    self.assertFalse(any(key.startswith("MINIO_") for key in environment))
+                    self.assertFalse(any(key.startswith("STORAGE_") for key in environment))
+                gateway = services.get("gateway") or services.get("nginx")
+                if gateway:
+                    self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
     def test_knowledge_pipeline_uses_pgvector_and_internal_cpu_embeddings(self):
         services = self.config("staging")["services"]
