@@ -241,7 +241,34 @@ jobs:
 
       - name: Install AWS CLI
         run: python -m pip install --disable-pip-version-check awscli
+      - name: Validate R2 credential formatting
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
 
+          python - <<'PY'
+          import os
+          import sys
+
+          for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+              value = os.environ.get(name, "")
+              invalid = [
+                  (index, ord(char))
+                  for index, char in enumerate(value)
+                  if ord(char) < 32 or ord(char) == 127
+              ]
+
+              print(f"{name}: length={len(value)}")
+
+              if not value or invalid:
+                  print(f"::error::{name} is empty or contains control characters")
+                  sys.exit(1)
+
+          print("R2 credential formatting: PASS")
+          PY
       - name: Verify R2 put, head, get and delete
         shell: bash
         env:
