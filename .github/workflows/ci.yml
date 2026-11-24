@@ -211,13 +211,34 @@ jobs:
           key="ci/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/infra-smoke.txt"
           payload="$(mktemp)"
           downloaded="$(mktemp)"
+          error_log="$(mktemp)"
           cleanup() {
             aws s3api delete-object --bucket "$R2_BUCKET" --key "$key" --endpoint-url "$R2_ENDPOINT" --region auto >/dev/null 2>&1 || true
-            rm -f "$payload" "$downloaded"
+            rm -f "$payload" "$downloaded" "$error_log"
           }
           trap cleanup EXIT
-          printf 'supportflow-r2-smoke:%s:%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$payload"
-          aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" --body "$payload" >/dev/null 2>&1 || { echo "::error::R2 PutObject failed"; exit 1; }
-          aws s3api head-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" >/dev/null 2>&1 || { echo "::error::R2 HeadObject failed"; exit 1; }
-          aws s3api get-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" "$downloaded" >/dev/null 2>&1 || { echo "::error::R2 GetObject failed"; exit 1; }
+
+          run_s3() {
+            local operation="$1"
+            shift
+            : > "$error_log"
+            if aws s3api "$@" 2>"$error_log"; then
+              echo "R2 $operation: PASS"
+              return 0
+            fi
+            local status=$?
+            echo "::error::R2 $operation failed (aws-cli exit $status)"
+            sed -E \
+              -e 's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED_ACCESS_KEY]/g' \
+              -e 's/[A-Za-z0-9_+=/.-]{35,}/[REDACTED_LONG_VALUE]/g' \
+              "$error_log" | tail -n 12
+            return "$status"
+          }
+
+          printf 'supportflow-r2-smoke:%s:%s\\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$payload"
+          run_s3 PutObject put-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" --body "$payload" >/dev/null
+          run_s3 HeadObject head-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" >/dev/null
+          run_s3 GetObject get-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" "$downloaded" >/dev/null
           cmp "$payload" "$downloaded"
+          echo "R2 payload round-trip: PASS"
+          run_s3 DeleteObject delete-object --endpoint-url "$R2_ENDPOINT" --region auto --bucket "$R2_BUCKET" --key "$key" >/dev/null
