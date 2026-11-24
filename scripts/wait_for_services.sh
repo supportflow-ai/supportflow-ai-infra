@@ -54,7 +54,6 @@ case "$1" in
     postgres)
         wait_for_tcp "${POSTGRES_HOST:-localhost}" "${POSTGRES_PORT:-5432}" "PostgreSQL"
         ;;
-     gateway)
     gateway)
         wait_for_http "${GATEWAY_URL:-http://localhost:80}/" "NGINX Gateway"
         ;;

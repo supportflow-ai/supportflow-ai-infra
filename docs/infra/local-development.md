@@ -29,7 +29,7 @@ Dừng nếu lệnh kiểm cấu hình thất bại. Nếu chỉ cần PostgreSQ
 | Dịch vụ đang dùng | Đích từ máy phát triển theo mặc định | Xác nhận |
 | --- | --- | --- |
 | PostgreSQL 17 + pgvector | `127.0.0.1:5432` | `postgres` healthy. Lấy tên database và tài khoản từ cấu hình của máy |
-| Cloudflare R2 | HTTPS S3 endpoint from local `.env` | Backend has all four `R2__*` settings and can complete upload/confirm/download against the private dev bucket |
+| Cloudflare R2 | S3 endpoint HTTPS trong `.env` riêng | Backend có đủ bốn cấu hình `R2__*` và hoàn tất upload/confirm/download trên bucket dev private |
 | Mailpit | SMTP `127.0.0.1:1025`, hộp thư thử `http://127.0.0.1:8025` | Kiểm nhận thư bằng cấu hình SMTP của Backend khi thử quên mật khẩu |
 
 `POSTGRES_PORT`, `MAILPIT_SMTP_PORT` và `MAILPIT_WEB_PORT` điều chỉnh cổng công bố. Nếu đổi cổng, cập nhật địa chỉ kết nối của tiến trình chạy trên host. Cấu hình mặc định bind vào loopback. [Compose phụ trợ](../../docker-compose.yml)
