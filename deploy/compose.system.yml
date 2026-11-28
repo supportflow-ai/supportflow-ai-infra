@@ -106,7 +106,8 @@ services:
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
+      Otp__Key: ${OTP_KEY:?Set OTP_KEY (Base64-encoded 32-byte dedicated key)}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
       Minio__Endpoint: minio:9000
       Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to the externally reachable storage origin}
       Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
@@ -142,7 +143,8 @@ services:
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
+      Otp__Key: ${OTP_KEY:?Set OTP_KEY (Base64-encoded 32-byte dedicated key)}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
       Minio__Endpoint: minio:9000
       Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to the externally reachable storage origin}
       Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
