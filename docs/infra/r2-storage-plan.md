@@ -4,6 +4,10 @@ Trạng thái: **Đã chốt · chờ triển khai**. ADR-017 của Backend đư
 
 Chỉ dẫn của chủ dự án (2026-11-13): dùng hoàn toàn cơ chế tải lên, lưu trữ và xác nhận tệp của R2; trong lúc phát triển cả nhóm dùng chung khóa qua `.env`; dữ liệu MinIO cũ không chuyển; **thông tin tài khoản và endpoint R2 không đưa lên Git**.
 
+Bổ sung ứng viên backend ngày 28/11/2026 (G4-06/G4-07/G4-08): ba Compose chuyển tiếp các biến `R2__*`, TTL upload 900/download 300 giây, endpoint ClamAV riêng tư và retention object rác. Worker nhận R2 để đối soát; retention trống giữ GC Disabled, không tự chọn policy. Scanner thiếu/lỗi chặn confirm/download, kể cả legacy; cấu hình ClamAV bắt buộc của backend ở `config/clamav/clamd.conf`, bật cảnh báo vượt giới hạn/encrypted và cập nhật chữ ký trước rollout. Apply migration `20261128152942_AddAttachmentConfirmationLease` trước API/Worker mới; dừng/drain các host xác nhận tệp cũ trước khi bật GC vì chúng chưa tuân thủ fencing. Download mới copy/quét mỗi lần cấp URL nên cần tính chi phí và dọn object tạm.
+
+Đây là wiring cho ứng viên, chưa phải R2 cutover hay phát hành: không đổi `sources.lock.json`, digest, dịch vụ/volume MinIO đang có hoặc env thật. R2 endpoint/bucket thử phải được xác nhận rồi kiểm private access, browser PUT/CORS, TTL, lỗi copy/commit/recovery trên đúng SHA backend. ClamAV phải được cấp riêng trên mạng tin cậy (không mở cổng công khai); các profile hiện tại chưa tự triển khai scanner. Không lấy test S3/ClamAV local của backend thay nghiệm thu R2 và smoke toàn hệ thống.
+
 ## 1. Việc của kho này
 
 Infra sở hữu cấu hình bucket, quyền token, CORS, vòng đời, wiring Compose, CI và nghiệm thu vận hành. Backend sở hữu grant, ký URL, xác nhận, giới hạn, metadata và quyền đọc. Khi ứng viên R2 đã ghim và qua kiểm chứng thì gỡ MinIO ở Compose, NGINX, CI của cấu hình tương ứng và chuyển hướng dẫn cũ sang lịch sử. [Các cấu hình hiện hành theo môi trường](../release-and-storage.md)
