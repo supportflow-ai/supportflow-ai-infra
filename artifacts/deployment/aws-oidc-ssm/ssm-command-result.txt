@@ -1,0 +1,36 @@
+Milestone: AWS OIDC + SSM Connectivity
+Result: PASS
+
+AWS Account: 934526323495
+Region: ap-southeast-2
+
+IAM Role:
+GitHubActionsSupportFlowDeployRole
+
+EC2 Instance:
+i-0c0162dcfdec31470
+
+SSM Command ID:
+16091247-eb4b-4da1-8956-08c4b0fcc232
+
+SSM Document:
+AWS-RunShellScript
+
+Status:
+Success
+
+Executed commands:
+whoami
+hostname
+uname -a
+
+Output:
+root
+ip-172-31-14-113
+Linux ip-172-31-14-113 7.0.0-1016-aws
+
+GitHub Actions:
+Succeeded
+
+Deployment:
+Not performed

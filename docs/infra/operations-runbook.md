@@ -99,13 +99,13 @@ Khi cắt chuyển sang R2, kiểm cách xử lý metadata cũ theo ADR-017 và 
 
 ## 2. Quản lý lưu trữ tệp hiện hành
 
-**Hiện hành là MinIO, đích đã chốt là R2.** Theo dõi cắt chuyển trong [kế hoạch R2](r2-storage-plan.md). Với bản còn MinIO, kiểm dịch vụ `minio`, mã thoát `minio-init` và bucket riêng cho tệp đính kèm. System và release còn khởi tạo tài khoản ứng dụng và policy. Dùng công cụ quản trị đã được cấp quyền qua kênh riêng nếu cần kiểm bucket. Đưa lỗi đã che bí mật vào hồ sơ, giữ khóa và URL đã ký trong kênh được cấp quyền.
+**Hiện hành là Cloudflare R2 duy nhất.** Bucket, token S3, CORS và lifecycle được tạo ngoài Compose. Kiểm endpoint HTTPS, token giới hạn đúng bucket, bucket private và origin Web trước khi chạy attachment smoke. Không có MinIO service hoặc initializer trong bất kỳ profile nào.
 
-System và release truyền tệp lifecycle để đặt hạn một ngày cho object dưới `uploads/pending/`. Compose phụ trợ local chỉ tạo bucket, chưa truyền tệp này. Tệp lifecycle mô tả toàn bộ quy tắc của bucket chuyên dụng. Initializer thay thế cấu hình lifecycle khi import. Đối soát metadata và object cuối mồ côi trước khi dọn. Nếu cần xoay khóa cho storage đang có dữ liệu, lập quy trình chuyển và xác nhận quyền trên bản đang dùng trước khi thu hồi khóa cũ. [Lifecycle](../../storage/pending-upload-lifecycle.json) · [Initializer](../../scripts/init_minio_buckets.sh) · [Lưu trữ theo ứng viên](../release-and-storage.md)
+R2 lifecycle phải xóa riêng prefix `uploads/pending/` sau một ngày; cấu hình trên bucket Cloudflare, không áp dụng cho prefix `tickets/`. Không bật public access. Đối soát metadata và object mồ côi trước khi dọn; xoay token bằng cách cấp token mới, cập nhật env/secret, kiểm tra truy cập rồi thu hồi token cũ. [Lifecycle mẫu](../../storage/pending-upload-lifecycle.json) · [Lưu trữ theo ứng viên](../release-and-storage.md)
 
 ## 3. HTTPS tại điểm vào thực tế
 
-Cấu hình NGINX trong kho có listener HTTP `80` cho web/API và `9000` cho storage. Cổng storage mặc định bind loopback ở Compose system/release. Hướng dẫn phát hành công khai cần xác định lớp kết thúc TLS cho cả web/API và origin storage có thể truy cập từ trình duyệt. NGINX chuyển tiếp `Host` nguyên vẹn, gồm cổng nếu có, ở listener storage để giữ chữ ký. [Cấu hình gateway](../../nginx/conf.d/default.conf) · [Compose release](../../deploy/compose.release.yml)
+Cấu hình NGINX chỉ nhận Web/API trên listener ứng dụng. Trình duyệt gọi trực tiếp endpoint R2 bằng presigned URL HTTPS; không proxy qua NGINX và không mở cổng storage riêng. [Cấu hình gateway](../../nginx/conf.d/default.conf) · [Compose release](../../deploy/compose.release.yml)
 
 Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hướng HTTP, origin thật và quyền truy cập từ mạng đã định. Kiểm chuỗi proxy để Backend nhận đúng scheme/host trong phạm vi proxy tin cậy. Kiểm trình duyệt tải tệp thật bằng URL ký trên HTTPS, gồm CORS, xác nhận và tải xuống. Kiểm khả năng truy cập cổng trong phạm vi cấu hình được duyệt. Smoke HTTP nội bộ và kiểm cú pháp Compose chỉ là bằng chứng riêng.
 
@@ -113,8 +113,8 @@ Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hư�
 
 | Triệu chứng | Kiểm tra tại đúng cấu hình |
 | --- | --- |
-| Gateway trả `502` | Xem `ps --all` và nhật ký `migration`, `seed-roles`, `minio-init` khi có, rồi `api-1`, `api-2` và `gateway`. Xử lý lỗi job hoặc cấu hình ứng dụng trước khi tiếp tục. Readiness ở gateway có thể chỉ phản ánh API được chọn, cần kiểm từng instance |
-| Trùng cổng ở máy host | Kiểm nhà cung cấp dịch vụ đang chiếm cổng. Với local, đổi cổng công bố qua env của đúng stack và cập nhật cấu hình client trên host. Với system/release, kiểm `GATEWAY_PORT`, `STORAGE_GATEWAY_PORT` và bind address. Port mặc định trong mạng Compose giữ nguyên |
+| Gateway trả `502` | Xem `ps --all` và nhật ký `migration`, `seed-roles`, rồi `api-1`, `api-2` và `gateway`. Xử lý lỗi job hoặc cấu hình ứng dụng trước khi tiếp tục. Readiness ở gateway có thể chỉ phản ánh API được chọn, cần kiểm từng instance |
+| Trùng cổng ở máy host | Kiểm nhà cung cấp dịch vụ đang chiếm cổng. Với local, đổi cổng công bố qua env của đúng stack và cập nhật cấu hình client trên host. Với system/release, kiểm `GATEWAY_PORT` và bind address. Port mặc định trong mạng Compose giữ nguyên |
 | Backend ready nhưng luồng tệp lỗi | Kiểm trạng thái storage/init, origin mà trình duyệt thật truy cập, quyền cấp URL và policy/CORS. Readiness Backend chỉ kiểm PostgreSQL |
 | AI Service trả `401` | Xác nhận Bearer dịch vụ qua tham chiếu bí mật. System/release lấy `Ai__BearerToken` và `SUPPORTFLOW_AI_SERVICE_TOKEN` từ `AI_S2S_BEARER_TOKEN`. Kiểm dịch vụ đã nạp đúng cấu hình. Log chỉ giữ mã lỗi hoặc định danh cần đối chiếu |
 | AI Service trả `400` hoặc `413` | Kiểm schema v1, kiểu số nguyên của `ticketRevision` và `inputHash` với 64 ký tự hex thường. Kiểm kích thước request khi `413`. Backend tính `inputHash` từ nội dung và AI trả lại giá trị đã nhận |

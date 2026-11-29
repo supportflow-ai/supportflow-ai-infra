@@ -54,14 +54,11 @@ case "$1" in
     postgres)
         wait_for_tcp "${POSTGRES_HOST:-localhost}" "${POSTGRES_PORT:-5432}" "PostgreSQL"
         ;;
-    minio)
-        wait_for_http "${MINIO_ENDPOINT:-http://localhost:9000}/minio/health/live" "MinIO"
-        ;;
     gateway)
         wait_for_http "${GATEWAY_URL:-http://localhost:80}/" "NGINX Gateway"
         ;;
     *)
-        echo "Cách dùng: $0 [postgres|minio|gateway]"
+        echo "Cách dùng: $0 [postgres|gateway]"
         exit 1
         ;;
 esac

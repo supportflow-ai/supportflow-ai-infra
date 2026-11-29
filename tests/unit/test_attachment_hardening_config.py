@@ -3,6 +3,26 @@ import test_release_manifest as manifests
 
 
 class AttachmentHardeningComposeTests(unittest.TestCase):
+    def test_production_apis_share_otp_key_and_receive_smtp_configuration(self):
+        checker = manifests.ReleaseComposeTests()
+        expected = {'Host': 'smtp.test.invalid', 'Port': '2525', 'EnableSsl': 'false',
+                    'UserName': 'synthetic-user', 'Password': 'synthetic-password',
+                    'FromAddress': 'otp@test.invalid', 'FromName': 'Test support'}
+        for stack in ('system', 'release'):
+            config = checker.config(
+                'staging', f'deploy/compose.{stack}.yml', OTP_KEY='synthetic-otp-key',
+                SMTP_HOST=expected['Host'], SMTP_PORT=expected['Port'],
+                SMTP_ENABLE_SSL=expected['EnableSsl'], SMTP_USERNAME=expected['UserName'],
+                SMTP_PASSWORD=expected['Password'], SMTP_FROM_ADDRESS=expected['FromAddress'],
+                SMTP_FROM_NAME=expected['FromName'])
+            for service in ('api-1', 'api-2'):
+                with self.subTest(stack=stack, service=service):
+                    env = config['services'][service]['environment']
+                    self.assertEqual(env['Otp__Key'], 'synthetic-otp-key')
+                    self.assertEqual(env['Jwt__ExpiryMinutes'], '60')
+                    for key, value in expected.items():
+                        self.assertEqual(env.get(f'Email__Smtp__{key}'), value)
+
     def test_each_backend_receives_candidate_storage_scanner_and_disabled_retention(self):
         checker = manifests.ReleaseComposeTests()
         profiles = [(['compose.yaml', 'compose.local.yaml'], '.env.local.example'),

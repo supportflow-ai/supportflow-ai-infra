@@ -46,16 +46,6 @@
         "dockerfile": "Dockerfile"
       }
     },
-    "minio": {
-      "build": {
-        "context": ".",
-        "dockerfile": "deploy/minio/Dockerfile"
-      },
-      "ports": [
-        "127.0.0.1:9000:9000",
-        "127.0.0.1:9001:9001"
-      ]
-    },
     "postgres": {
       "ports": [
         "127.0.0.1:5432:5432"
