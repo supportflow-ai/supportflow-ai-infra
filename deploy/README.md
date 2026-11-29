@@ -1,5 +1,11 @@
 # Chạy thử toàn hệ thống và triển khai bản phát hành
 
+## Vai trò PostgreSQL của release
+
+`deploy/compose.release.yml` nhận hai chuỗi kết nối riêng: `MIGRATOR_DATABASE_CONNECTION_STRING` cho migrate/seed roles và `APP_DATABASE_CONNECTION_STRING` cho API/Worker. `POSTGRES_USER` cùng `POSTGRES_PASSWORD` chỉ dùng để khởi tạo tài khoản quản trị của container PostgreSQL. Tạo trước hai role riêng bằng quy trình quản trị database đã duyệt; role ứng dụng không được sở hữu schema hoặc có quyền DDL. Cấp quyền mặc định để migration tạo bảng/sequence mới mà ứng dụng vẫn dùng được. Đặt các chuỗi kết nối và mật khẩu trong secret manager hoặc env file được bảo vệ, không dùng placeholder trong môi trường triển khai.
+
+Release giữ classification AI và Knowledge Index tắt (`Ai__Enabled=false`, `KnowledgeIndex__Enabled=false`) cho lần ra mắt cơ bản. Bật chúng chỉ khi có nghiệm thu chức năng AI riêng.
+
 ## Cấu hình danh tính và hàng đợi OTP
 
 Access token mặc định 60 phút (`JWT_EXPIRY_MINUTES=60`), refresh token 7 ngày theo quyết định ngày 28/11/2026. Kiểm tra biến môi trường thực tế khi chuẩn bị ứng viên; sửa template không đổi cấu hình đang chạy hay token đã phát.
@@ -44,7 +50,7 @@ Chuẩn bị `deploy/.env` riêng trên đích đã xác định. Đặt `DEPLOY
 
 Trước khi lấy image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích của migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới. Tạm dừng hoặc thoát lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
 
-Compose release tại `df08561` dùng chung thông tin xác thực DB cho migration, API và Worker. Trước khi mở lưu lượng, kiểm cấu hình ứng viên tách role sở hữu schema khỏi role chạy ứng dụng. [Kiểm quyền DB của ứng viên](../docs/infra/operations-runbook.md#vai-trò-cơ-sở-dữ-liệu-khi-phát-hành)
+Compose release dùng chuỗi kết nối migration riêng với API/Worker. Trước khi mở lưu lượng, xác minh role ứng dụng không sở hữu schema và không có quyền DDL. [Kiểm quyền DB của ứng viên](../docs/infra/operations-runbook.md#vai-trò-cơ-sở-dữ-liệu-khi-phát-hành)
 
 Sau khi thay `RELEASE_ID` bằng mã đã kiểm chứng, đọc cấu hình và đối chiếu năm image ứng dụng với manifest. `config --images` còn liệt kê image hạ tầng. Kiểm lại các giá trị `*_IMAGE` và `DEPLOY_ENV` vì biến shell có ưu tiên cao hơn tệp env. Dùng lệnh kiểm bên dưới để tránh in cấu hình có bí mật. [Thứ tự nội suy của Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
 

@@ -6,7 +6,7 @@ Cập nhật đối chiếu ngày 21/11/2026. Mốc Infra `df08561` có cấu h�
 
 Local, system, release và stack CI smoke dùng image PostgreSQL 17 + pgvector 0.8.1 ghim `pgvector/pgvector:0.8.1-pg17-bookworm@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21`. Backend sở hữu extension đang dùng, migration và schema nghiệp vụ. Image chỉ cung cấp khả năng chạy pgvector.
 
-System/release đặt `KnowledgeIndex__Enabled` và truyền origin nội bộ cùng Bearer cho API/Worker. Backend tại mốc rà chưa đọc các biến Knowledge đó. AI Service nằm trong mạng Docker nội bộ và không publish cổng. Hai cấu hình dùng `rule` cho phân loại và `local-e5` cho embedding. Stage `embeddings` chuẩn bị model/tokenizer tại `/opt/models` khi build và dùng cache offline ở runtime. Image phát hành cần có đúng model trước khi kiểm prepare.
+Compose system đặt `KnowledgeIndex__Enabled=true` để phục vụ smoke liên kho. Compose release giữ `KnowledgeIndex__Enabled=false` cho lần ra mắt cơ bản; nếu bật cho một ứng viên, phải xác minh Backend ở SHA đó thực sự đọc cấu hình và hoàn tất luồng end-to-end. AI Service nằm trong mạng Docker nội bộ và không publish cổng. Hai cấu hình dùng `rule` cho phân loại và `local-e5` cho embedding. Stage `embeddings` chuẩn bị model/tokenizer tại `/opt/models` khi build và dùng cache offline ở runtime. Image phát hành cần có đúng model trước khi kiểm prepare.
 
 `GET /health/ready` kiểm provider phân loại. `GET /health/embedding` kiểm bộ prepare. Healthcheck image tại mốc rà dùng `/health/ready`. Ghi riêng kết quả embedding khi kiểm chứng Knowledge. Các mốc runtime này không xác nhận Backend đã nối job, lưu vector hay hỗ trợ truy hồi. [Compose system](../../deploy/compose.system.yml) · [Compose release](../../deploy/compose.release.yml)
 
