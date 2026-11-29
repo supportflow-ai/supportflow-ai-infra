@@ -134,6 +134,14 @@ jobs:
         with:
           node-version: 22
 
+      - name: Tạo khóa OTP riêng cho stack kiểm thử dùng một lần
+        run: |
+          python - <<'PY'
+          import base64, os, secrets
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("OTP_KEY=" + base64.b64encode(secrets.token_bytes(32)).decode() + "\n")
+          PY
+
       - name: Validate configuration
         run: |
           docker compose --env-file .env.local.example \

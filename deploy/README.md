@@ -1,5 +1,15 @@
 # Chạy thử toàn hệ thống và triển khai bản phát hành
 
+## Cấu hình danh tính và hàng đợi OTP
+
+Access token mặc định 60 phút (`JWT_EXPIRY_MINUTES=60`), refresh token 7 ngày theo quyết định ngày 28/11/2026. Kiểm tra biến môi trường thực tế khi chuẩn bị ứng viên; sửa template không đổi cấu hình đang chạy hay token đã phát.
+
+Hai API bắt buộc dùng cùng `OTP_KEY`: 32 byte ngẫu nhiên dạng Base64, riêng với khóa JWT và ổn định qua restart. Tạo khóa trong terminal cá nhân bằng `python -c "import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())"`, lưu ở kho bí mật hoặc env riêng, không đưa khóa thật vào Git/log/chat. Mẫu env chỉ có placeholder; CI tự tạo khóa cho stack dùng một lần mà không in giá trị. Xoay khóa làm OTP và payload đang chờ theo khóa cũ mất hiệu lực; người dùng yêu cầu mã mới.
+
+Ứng viên có migration `AddDurablePasswordResetJobs` cần chạy migrate và seed vai trò thành công trước API/Worker theo thứ tự Compose hiện hành. Không chạy Down sau khi có yêu cầu OTP đang chờ. Queue/worker OTP nằm trong hai API và phối hợp qua PostgreSQL; không cần thêm dịch vụ. Production yêu cầu `SMTP_HOST` và `SMTP_FROM_ADDRESS`; hai API nhận cùng cấu hình `SMTP_PORT`, `SMTP_ENABLE_SSL`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_NAME`. Giữ thông tin xác thực trong env riêng hoặc kho bí mật; placeholder không gửi được thư. Backend dừng khởi động nếu thiếu SMTP ở Production. Lỗi gửi vĩnh viễn được ghi thành job thất bại, không coi phản hồi tiếp nhận là email đã gửi. SMTP có thể nhận thư hai lần nếu process chết sau khi nhận thư và trước ACK; retry giữ nguyên OTP còn hiệu lực.
+
+Các thay đổi này chỉ chuẩn bị cấu hình nguồn; không cập nhật `sources.lock.json`, digest hoặc triển khai. Smoke toàn hệ thống cần cùng SHA backend/image đã được duyệt.
+
 Đối chiếu ngày 21/11/2026 tại Infra `df08561`. Chạy lệnh trong trang này từ gốc kho `supportflow-ai-infra`. Mỗi lượt dùng cùng Docker context, file Compose, tệp môi trường và project. Xem bảng chọn bốn hồ sơ ở [README Infra](../README.md#3-chọn-cách-chạy).
 
 ## Thử toàn hệ thống từ checkout
@@ -75,6 +85,32 @@ docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env 
 API và Worker chờ `seed-roles`; R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chờ hai API healthy và Web khởi động; R2 được truy cập trực tiếp từ trình duyệt theo presigned URL. AI Service khởi động riêng. Kiểm image thực chạy, trạng thái hai API, Worker, Web, AI và URL gateway. Nếu migration, seed, health hoặc smoke lỗi, dừng bước tiếp theo, giữ log đã che bí mật rồi xác nhận trạng thái schema trước khi thử lại hay đổi image. [Compose release](compose.release.yml)
 
 Dùng smoke gateway Python với origin đã xác minh để kiểm định tuyến và readiness. Các script trong `deploy/smoke/` tạo phiếu và dùng tài khoản demo, dành cho đích thử dùng một lần. Ca nghiệm thu nghiệp vụ dùng tài khoản được cấp và dữ liệu staging đã xác định. [Phạm vi smoke](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
+
+## Scanner ClamAV tùy chọn cho ứng viên R2
+
+Overlay [compose.scanner.yml](compose.scanner.yml) dùng chung cho `compose.system.yml` và `compose.release.yml`; bật bằng `--profile scanner`. Image scanner được ghim digest riêng, không thay năm image trong manifest phát hành. Scanner không publish cổng 3310; chỉ API và Worker cùng tham gia mạng `scanner-network` internal. Bridge `scanner-updates` chỉ dành cho scanner tải chữ ký. Volume `clamav-signatures` tách theo project, giữ chữ ký qua lần khởi động lại.
+
+Đặt `CLAMAV_CONFIG_PATH` trong tệp env ngoài Git thành **đường dẫn tuyệt đối tới tệp** `config/clamav/clamd.conf` của đúng checkout backend ứng viên. Release không cần checkout để chạy image ứng dụng nhưng cần cung cấp tệp cấu hình này từ đúng SHA đã chọn; đối chiếu nội dung/hash trước khi chạy. Không lấy nhầm checkout anh em mặc định. Bind mount chỉ đọc và `create_host_path: false` ngăn Docker tự tạo thư mục khi thiếu tệp. Overlay tự nối cả hai API và Worker tới `clamav:3310`, giữ các dependency migration/seed sẵn có.
+
+Từ gốc repo, kiểm cấu hình mà không in bí mật. Các lệnh khởi động chỉ dùng sau khi xác minh Docker context, project và đích đã được giao:
+
+```bash
+# Stack build từ source
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner config --quiet
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner up -d --no-deps clamav
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner ps clamav
+docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner logs --tail 100 clamav
+
+# Stack release: giữ cùng env, manifest, project và overlay trong mọi lệnh tiếp theo
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner config --quiet
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner up -d --no-deps clamav
+```
+
+Gate scanner gồm hai bước riêng: (1) freshclam tải/cập nhật chữ ký thành công trên đích hiện tại, có phiên bản và thời gian cập nhật; (2) clamd nạp bộ chữ ký đó và trả `PONG` qua IPv4 `127.0.0.1:3310`. Healthcheck kiểm bước daemon bằng `nPING`/`PONG`, tránh probe `localhost` có thể chọn IPv6. Tải chữ ký xong chưa chứng minh daemon sẵn sàng; `PONG` riêng lẻ cũng chưa chứng minh chữ ký còn mới. Image có sẵn chữ ký; nếu freshclam cập nhật lúc daemon đang khởi động và báo không notify được socket, daemon có thể đang nạp bản cũ. Gửi `nVERSION` qua cùng TCP và đối chiếu phiên bản daily với log freshclam; nếu lệch, gửi `nRELOAD`, đợi log reload hoàn tất rồi kiểm `nVERSION` lại. `RELOADING` chỉ là chấp nhận yêu cầu, chưa phải hoàn tất. Lần đầu tải có thể lâu hơn `start_period: 10m`; nếu tải lỗi, bị giới hạn hoặc hết thời gian thì dừng gate, xử lý rồi kiểm lại, không dùng kết quả cũ làm ready. Ghi image digest, hash cấu hình, project, thời điểm, chữ ký và trạng thái health của chính lần chạy này.
+
+Trước mở luồng tệp, kiểm tiếp trên đúng backend ứng viên: tệp sạch confirm/download được, EICAR bị từ chối, scanner ngừng/lỗi chặn cả confirm và download kể cả legacy, giới hạn/encrypted bị từ chối theo cấu hình backend. Chỉ bật GC sau khi đã drain mọi host xác nhận tệp cũ, migration lease đã áp dụng và đạt toàn bộ gate R2 (bucket private, CORS/browser PUT, TTL, copy/commit/recovery, smoke cùng SHA). Retention đã chốt **7 ngày = 168 giờ**; mẫu vẫn để `ATTACHMENT_ORPHAN_RETENTION_HOURS` rỗng để GC Disabled cho tới lúc đủ các điều kiện đó. Không đổi env thật theo ví dụ.
+
+Muốn dừng riêng scanner, dùng cùng các tham số và `stop clamav`; giữ volume chữ ký. API/Worker thiếu scanner sẽ từ chối luồng tệp. Việc thêm overlay và render Compose không xác nhận R2 cutover hay nghiệm thu production.
 
 ## Lưu trữ và bằng chứng trước khi mở lưu lượng
 

@@ -77,7 +77,13 @@
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
         "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
-        "R2__Bucket": "${R2_BUCKET:-}"
+        "R2__Bucket": "${R2_BUCKET:-}",
+        "R2__UploadExpirySeconds": "${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}",
+        "R2__DownloadExpirySeconds": "${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}",
+        "Attachments__MalwareScanning__Host": "${ATTACHMENT_SCANNER_HOST:-}",
+        "Attachments__MalwareScanning__Port": "${ATTACHMENT_SCANNER_PORT:-3310}",
+        "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}",
+        "Otp__Key": "${OTP_KEY:?Set OTP_KEY}"
       },
       "depends_on": {
         "seed-roles": {
@@ -100,7 +106,13 @@
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
         "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
-        "R2__Bucket": "${R2_BUCKET:-}"
+        "R2__Bucket": "${R2_BUCKET:-}",
+        "R2__UploadExpirySeconds": "${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}",
+        "R2__DownloadExpirySeconds": "${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}",
+        "Attachments__MalwareScanning__Host": "${ATTACHMENT_SCANNER_HOST:-}",
+        "Attachments__MalwareScanning__Port": "${ATTACHMENT_SCANNER_PORT:-3310}",
+        "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}",
+        "Otp__Key": "${OTP_KEY:?Set OTP_KEY}"
       },
       "depends_on": {
         "seed-roles": {
@@ -119,7 +131,12 @@
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
         "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
-        "R2__Bucket": "${R2_BUCKET:-}"
+        "R2__Bucket": "${R2_BUCKET:-}",
+        "R2__UploadExpirySeconds": "${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}",
+        "R2__DownloadExpirySeconds": "${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}",
+        "Attachments__MalwareScanning__Host": "${ATTACHMENT_SCANNER_HOST:-}",
+        "Attachments__MalwareScanning__Port": "${ATTACHMENT_SCANNER_PORT:-3310}",
+        "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}"
       },
       "depends_on": {
         "seed-roles": {
