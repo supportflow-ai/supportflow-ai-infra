@@ -152,6 +152,38 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
 
+    def test_release_uses_separate_migration_and_runtime_database_credentials(self):
+        services = self.config(
+            "staging",
+            MIGRATOR_DATABASE_CONNECTION_STRING=(
+                "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=migrator"
+            ),
+            APP_DATABASE_CONNECTION_STRING=(
+                "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=runtime"
+            ),
+        )["services"]
+
+        migration = services["migration"]["environment"]["Database__ConnectionString"]
+        self.assertEqual(services["seed-roles"]["environment"]["Database__ConnectionString"], migration)
+        self.assertIn("Username=servicedesk_migrator", migration)
+        self.assertEqual(
+            services["api-1"]["environment"]["Database__ConnectionString"],
+            "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=runtime",
+        )
+        for name in ("api-2", "worker"):
+            self.assertEqual(
+                services[name]["environment"]["Database__ConnectionString"],
+                services["api-1"]["environment"]["Database__ConnectionString"],
+            )
+        self.assertNotIn("servicedesk_app", migration)
+
+    def test_release_keeps_ai_capabilities_disabled(self):
+        services = self.config("staging")["services"]
+        for name in ("api-1", "api-2", "worker"):
+            environment = services[name]["environment"]
+            self.assertEqual(environment["Ai__Enabled"], "false")
+            self.assertEqual(environment["KnowledgeIndex__Enabled"], "false")
+
     def test_active_compose_profiles_do_not_configure_minio(self):
         profiles = (
             ("docker-compose.yml", "example.env"),
@@ -173,7 +205,7 @@ class ReleaseComposeTests(unittest.TestCase):
                 if gateway:
                     self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
-    def test_knowledge_pipeline_uses_pgvector_and_internal_cpu_embeddings(self):
+    def test_release_keeps_knowledge_index_off_and_ai_private_with_cpu_embeddings(self):
         services = self.config("staging")["services"]
         self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
         ai = services["ai-service"]
@@ -181,8 +213,9 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertEqual(ai["environment"]["SUPPORTFLOW_AI_EMBEDDING_PROVIDER"], "local-e5")
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
-            self.assertEqual(config["KnowledgeIndex__Enabled"], "true")
+            self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
             self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
+            self.assertEqual(config["Ai__Enabled"], "false")
             self.assertEqual(config["KnowledgeIndex__BearerToken"],
                              ai["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"])
 

@@ -39,11 +39,11 @@ Output cấu hình được render có thể chứa bí mật. Dùng `config --q
 
 ## Vai trò cơ sở dữ liệu khi phát hành
 
-Ở Infra `df08561`, `compose.release.yml` dùng chung `POSTGRES_USER` và `POSTGRES_PASSWORD` trong chuỗi kết nối của `migration`, API và Worker. `DEPLOY_ENV` tách tên hạ tầng và dữ liệu. Ứng viên cần cấu hình riêng để tách quyền DB.
+`compose.release.yml` dùng `MIGRATOR_DATABASE_CONNECTION_STRING` cho `migration`/`seed-roles` và `APP_DATABASE_CONNECTION_STRING` cho hai API cùng Worker. `POSTGRES_USER`/`POSTGRES_PASSWORD` chỉ khởi tạo tài khoản quản trị ban đầu của container PostgreSQL; không dùng chúng cho ứng dụng. `DEPLOY_ENV` tách tên hạ tầng và dữ liệu.
 
-1. Infra cùng Backend xác nhận đích DB và role hiệu lực của `migration`/`seed-roles`, hai API và Worker trong cấu hình ứng viên. Ghi tên role và đích đã kiểm. Giữ chuỗi kết nối trong kênh bí mật đã cấp.
-2. Role migration sở hữu schema hoặc có quyền thay đổi schema theo phương án Backend. Role ứng dụng chỉ có quyền kết nối và quyền trên bảng, sequence, hàm cần cho các luồng đang chạy. Kiểm membership gián tiếp và quyền nhận từ `PUBLIC` khi xác minh rằng role ứng dụng không sở hữu đối tượng và không có quyền đổi schema.
-3. Diễn tập migration và smoke nghiệp vụ với đúng hai nhóm role trên staging. Ghi phiên bản migration, quyền hiệu lực và kết quả. Nếu còn dùng lại role sở hữu schema cho API/Worker hoặc quyền runtime chưa khớp, dừng trước khi mở lưu lượng. [Compose release](../../deploy/compose.release.yml) · [Quyền trong PostgreSQL 17](https://www.postgresql.org/docs/17/ddl-priv.html)
+1. Trước khi chạy migration, cấp riêng hai role trong đúng database. Role migration sở hữu schema hoặc có quyền thay đổi schema theo phương án Backend. Role runtime chỉ có `CONNECT`, `USAGE` trên schema và quyền cần thiết trên bảng, sequence, hàm; cấp quyền mặc định cho object mới do role migration tạo. Giữ chuỗi kết nối trong kho bí mật đã cấp.
+2. Infra cùng Backend kiểm đích và role hiệu lực của migration/seed, hai API và Worker trong cấu hình ứng viên. Kiểm membership gián tiếp, owner, quyền nhận từ `PUBLIC` và quyền mặc định; xác nhận role runtime không thể đổi schema.
+3. Diễn tập migration và smoke nghiệp vụ với đúng hai nhóm role trên staging. Ghi phiên bản migration, quyền hiệu lực và kết quả. Nếu role runtime còn trùng role quản trị/migration hoặc quyền chưa khớp, dừng trước khi mở lưu lượng. [Compose release](../../deploy/compose.release.yml) · [Quyền trong PostgreSQL 17](https://www.postgresql.org/docs/17/ddl-priv.html)
 
 ## 1. Sao lưu và phục hồi cơ sở dữ liệu (PostgreSQL)
 
