@@ -62,7 +62,9 @@ services:
       Email__Smtp__Password: ${SMTP_PASSWORD:-}
       Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
+      ReverseProxy__KnownNetworks__0: ${REVERSE_PROXY_KNOWN_NETWORK:-172.16.0.0/12}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
       R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
       R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
@@ -109,7 +111,9 @@ services:
       Email__Smtp__Password: ${SMTP_PASSWORD:-}
       Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
+      ReverseProxy__KnownNetworks__0: ${REVERSE_PROXY_KNOWN_NETWORK:-172.16.0.0/12}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
       R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
       R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
