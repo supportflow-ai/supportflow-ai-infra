@@ -1,0 +1,6 @@
+services:
+  gateway:
+    volumes:
+      - ../../../nginx/rate-limit/qa/http:/etc/nginx/rate-limit/http:ro
+      - ../../../nginx/rate-limit/qa/api:/etc/nginx/rate-limit/api:ro
+      - ../../../nginx/rate-limit/qa/server/rejection.conf:/etc/nginx/rate-limit/server/rejection.conf:ro
