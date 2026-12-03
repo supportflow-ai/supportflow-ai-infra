@@ -138,6 +138,35 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertTrue({value["name"] for value in stage[kind].values()}.isdisjoint(
                 {value["name"] for value in production[kind].values()}))
 
+    def test_release_trusts_only_the_gateway_on_dedicated_ingress(self):
+        config = self.config("staging", REVERSE_PROXY_INGRESS_SUBNET="10.241.232.0/28",
+                             REVERSE_PROXY_INGRESS_POOL="10.241.232.8/29",
+                             REVERSE_PROXY_GATEWAY_IPV4="10.241.232.2")
+        services = config["services"]
+        ingress_members = {name for name, service in services.items()
+                           if "proxy-ingress" in service.get("networks", {})}
+        self.assertEqual(ingress_members, {"gateway", "api-1", "api-2"})
+        self.assertTrue(config["networks"]["proxy-ingress"]["internal"])
+        self.assertEqual(config["networks"]["proxy-ingress"]["ipam"]["config"][0]["subnet"],
+                         "10.241.232.0/28")
+        self.assertEqual(config["networks"]["proxy-ingress"]["ipam"]["config"][0]["ip_range"],
+                         "10.241.232.8/29")
+        self.assertEqual(services["gateway"]["networks"]["proxy-ingress"]["ipv4_address"], "10.241.232.2")
+        self.assertEqual(set(services["gateway"]["networks"]), {"frontend-edge", "proxy-ingress"})
+        self.assertEqual(set(services["web"]["networks"]), {"frontend-edge"})
+        for name in ("api-1", "api-2"):
+            api = services[name]
+            self.assertEqual(api["environment"]["ReverseProxy__KnownProxies__0"], "10.241.232.2")
+            self.assertFalse(any(key.startswith("ReverseProxy__KnownNetworks")
+                                 for key in api["environment"]))
+            self.assertNotIn("ports", api)
+
+    def test_gateway_overwrites_forwarded_for_at_the_ingress(self):
+        config = (ROOT / "nginx/conf.d/default.conf").read_text(encoding="utf-8")
+        self.assertNotIn("$proxy_add_x_forwarded_for", config)
+        self.assertEqual(config.count("proxy_set_header X-Forwarded-For $remote_addr;"), 3)
+        self.assertIn("location ^~ /internal {", config)
+
     def test_backend_uses_r2_credentials_and_real_ai_settings(self):
         services = self.config("staging")["services"]
         for name in ("api-1", "api-2", "worker"):
