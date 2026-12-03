@@ -45,7 +45,9 @@ services:
         condition: service_completed_successfully
   api-1:
     restart: unless-stopped
-    networks: *id001
+    networks:
+    - supportflow-network
+    - proxy-ingress
     logging: *id002
     environment:
       ASPNETCORE_ENVIRONMENT: Production
@@ -65,7 +67,7 @@ services:
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
-      ReverseProxy__KnownNetworks__0: ${REVERSE_PROXY_KNOWN_NETWORK:-172.16.0.0/12}
+      ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
       R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
       R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
@@ -95,7 +97,9 @@ services:
     pull_policy: always
   api-2:
     restart: unless-stopped
-    networks: *id001
+    networks:
+    - supportflow-network
+    - proxy-ingress
     logging: *id002
     environment:
       ASPNETCORE_ENVIRONMENT: Production
@@ -115,7 +119,7 @@ services:
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
-      ReverseProxy__KnownNetworks__0: ${REVERSE_PROXY_KNOWN_NETWORK:-172.16.0.0/12}
+      ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
       R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
       R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
@@ -184,7 +188,8 @@ services:
     pull_policy: always
   web:
     restart: unless-stopped
-    networks: *id001
+    networks:
+    - frontend-edge
     logging: *id002
     depends_on:
     - api-1
@@ -193,7 +198,10 @@ services:
     pull_policy: always
   gateway:
     restart: unless-stopped
-    networks: *id001
+    networks:
+      frontend-edge: {}
+      proxy-ingress:
+        ipv4_address: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
     logging: *id002
     image: nginx:1.27-alpine
     ports:
@@ -211,6 +219,13 @@ services:
 networks:
   supportflow-network:
     name: supportflow-${DEPLOY_ENV}-network
+  frontend-edge:
+  proxy-ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${REVERSE_PROXY_INGRESS_SUBNET:?Set a non-overlapping dedicated ingress subnet}
+          ip_range: ${REVERSE_PROXY_INGRESS_POOL:?Set a dynamic allocation range that excludes the gateway IP}
 volumes:
   postgres-data:
     name: supportflow-${DEPLOY_ENV}-postgres-data
