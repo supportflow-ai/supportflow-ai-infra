@@ -161,6 +161,9 @@ def main():
         for attempt in range(1, 5):
             response, _ = stack.observe("gỡ profile QA", "client-a", "/api/auth/login", attempt=attempt)
             require(response.status == 400, "Gỡ profile phải khôi phục proxy không có ingress quota.")
+    except Exception:
+        subprocess.run(stack.base + ["logs", "--no-color", "gateway"], check=False, timeout=15)
+        raise
     finally:
         print(json.dumps(stack.observed, indent=2))
         stack.close()
