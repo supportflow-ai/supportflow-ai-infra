@@ -121,11 +121,9 @@ def verify_limits(stack):
     require(ingress_a != "198.51.100.1", "Upstream đã nhận địa chỉ XFF do client gửi.")
     require(first.getheader("X-QA-Received-Forwarded") is None, "Forwarded từ client phải được bỏ.")
 
-    third, _ = stack.observe("auth cuối trong burst, cùng IP NAT", "client-a",
-                              "/api/auth/register", attempt=3)
-    require(third.status == 400 and third.getheader("X-QA-Upstream"),
-            "Auth burst cho phép hai request vượt rate, không được chặn request thứ ba.")
-    expect_ingress_rejection(stack.observe("revoke vượt burst, cùng IP NAT", "client-a",
+    expect_ingress_rejection(stack.observe("auth vượt burst, cùng IP NAT", "client-a",
+                                           "/api/auth/register", attempt=3))
+    expect_ingress_rejection(stack.observe("revoke cùng ngân sách auth", "client-a",
                                            "/api/auth/revoke", attempt=4))
 
     other, _ = stack.observe("IP khác còn đủ ngân sách", "client-b", "/api/auth/login")
@@ -141,12 +139,12 @@ def verify_limits(stack):
     expect_ingress_rejection(stack.observe("IP thứ hai vượt ngân sách riêng", "client-b",
                                            "/api/auth/login", attempt=3))
 
-    for attempt in range(1, 4):
+    for attempt in range(1, 3):
         response, _ = stack.observe("refresh còn ngân sách", "client-a",
                                     "/api/auth/refresh", attempt=attempt)
         require(response.status == 400, "Refresh phải dùng burst riêng dù auth đã bị chặn.")
     expect_ingress_rejection(stack.observe("refresh vượt burst", "client-a",
-                                           "/api/auth/refresh", attempt=4))
+                                           "/api/auth/refresh", attempt=3))
     response, _ = stack.observe("refresh trên IP thứ hai", "client-b", "/api/auth/refresh")
     require(response.status == 400, "Refresh của IP thứ hai phải có ngân sách riêng.")
 
