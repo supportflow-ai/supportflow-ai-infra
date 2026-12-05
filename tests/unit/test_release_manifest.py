@@ -167,7 +167,8 @@ class ReleaseComposeTests(unittest.TestCase):
         gateway = config["services"]["gateway"]
         self.assertEqual(gateway["networks"]["proxy-ingress"]["ipv4_address"], "172.29.240.2")
         self.assertEqual(set(gateway["networks"]), {"proxy-ingress"})
-        self.assertEqual(gateway["ports"], ["80:80", "443:443"])
+        self.assertEqual([(port["target"], port["published"]) for port in gateway["ports"]],
+                         [(80, "80"), (443, "443")])
         self.assertTrue(config["networks"]["proxy-ingress"]["external"])
 
     def test_gateway_routes_both_api_hosts_over_tls_and_overwrites_forwarded_for(self):
