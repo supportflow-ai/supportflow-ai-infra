@@ -56,16 +56,21 @@ class SmokeStack:
         return response, content
 
     def wait_gateway(self):
+        # Probe through the gateway container's loopback interface. Using the
+        # client container here couples readiness to Docker DNS and nc behavior,
+        # which are exercised separately by the actual smoke requests below.
+        probe = self.base + [
+            "exec", "-T", "gateway", "wget", "-q", "-O", "/dev/null",
+            "http://127.0.0.1/health/live",
+        ]
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                response, _ = self.request("client-a", "/health/live", method="GET")
-                if response.status == 200:
-                    return
-            except (OSError, http.client.HTTPException, subprocess.SubprocessError):
-                pass
-            time.sleep(0.4)
-        raise RuntimeError("Gateway không trả liveness HTTP 200 trong thời gian smoke.")
+                subprocess.run(probe, check=True, capture_output=True, timeout=5)
+                return
+            except (OSError, subprocess.SubprocessError):
+                time.sleep(0.4)
+        raise RuntimeError("Gateway không trả liveness HTTP 200 qua loopback trong thời gian smoke.")
 
     def observe(self, label, client, path, **kwargs):
         response, body = self.request(client, path, **kwargs)
