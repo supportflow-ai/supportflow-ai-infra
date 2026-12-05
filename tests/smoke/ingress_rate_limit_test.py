@@ -45,8 +45,10 @@ class SmokeStack:
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
         result = subprocess.run(
-            self.base + ["exec", "-T", client, "nc", "-w", "4", "gateway", "80"],
-            input=request, capture_output=True, check=True, timeout=10,
+            # BusyBox nc may close immediately on stdin EOF. Keep the write-side
+            # half-close open briefly so NGINX can return the 429 error-page body.
+            self.base + ["exec", "-T", client, "nc", "-q", "1", "-w", "10", "gateway", "80"],
+            input=request, capture_output=True, check=True, timeout=15,
         )
         response = http.client.HTTPResponse(ResponseStream(result.stdout))
         response.begin()
