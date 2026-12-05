@@ -1,0 +1,27 @@
+# One shared NGINX ingress for Production and Staging API stacks.
+# Create supportflow-proxy-ingress before starting this project.
+name: supportflow-gateway
+services:
+  gateway:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_HTTP_PORT:-80}:80"
+      - "${GATEWAY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/rate-limit:/etc/nginx/rate-limit:ro
+      - ${TLS_CERT_DIR:?Set TLS_CERT_DIR to a host directory containing fullchain.pem and privkey.pem}:/etc/nginx/tls:ro
+    networks:
+      proxy-ingress:
+        ipv4_address: ${GATEWAY_IPV4:?Set the fixed gateway IPv4 address on the shared ingress network}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  proxy-ingress:
+    external: true
+    name: supportflow-proxy-ingress
