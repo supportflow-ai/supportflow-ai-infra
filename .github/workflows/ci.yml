@@ -26,15 +26,18 @@ jobs:
         run: |
           docker compose --env-file deploy/example.env -f deploy/compose.system.yml config --quiet
 
+      - name: Validate shared gateway Compose syntax
+        run: |
+          docker compose --env-file deploy/gateway.env.example -f deploy/compose.gateway.yml config --quiet
+
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
 
       - name: Test NGINX Configuration Syntax
         run: |
           docker run --rm \
-            --add-host api-1:127.0.0.1 \
-            --add-host api-2:127.0.0.1 \
-            --add-host web:127.0.0.1 \
+            --add-host production-api:127.0.0.1 \
+            --add-host staging-api:127.0.0.1 \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
             nginx:1.27-alpine nginx -t
