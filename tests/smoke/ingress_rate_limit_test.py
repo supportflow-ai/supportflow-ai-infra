@@ -44,8 +44,10 @@ class SmokeStack:
             f"X-QA-Backend-Quota: {'yes' if backend_quota else 'no'}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
+        # BusyBox nc (nginx:1.27-alpine) does not implement OpenBSD's -q option.
+        # -w bounds connection setup and the final read after the peer closes.
         command = self.base + [
-            "exec", "-T", client, "nc", "-q", "1", "-w", "10", "gateway", "80",
+            "exec", "-T", client, "nc", "-w", "10", "gateway", "80",
         ]
         # BusyBox nc can return exit code 1 when the peer closes the socket,
         # even after it has received and emitted a complete HTTP response.
