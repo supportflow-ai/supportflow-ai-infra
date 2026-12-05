@@ -1,6 +1,7 @@
 """Kiểm tra ngân sách ingress trên hai upstream bằng cấu hình NGINX của repo."""
 
 import argparse
+import base64
 import http.client
 import io
 import json
@@ -44,26 +45,61 @@ class SmokeStack:
             f"X-QA-Backend-Quota: {'yes' if backend_quota else 'no'}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
-        result = subprocess.run(
-            self.base + ["exec", "-T", client, "nc", "-w", "4", "gateway", "80"],
-            input=request, capture_output=True, check=True, timeout=10,
+        # Use Python's HTTPConnection so request framing and response reads
+        # are handled by the standard library, not Docker exec stdin or BusyBox nc.
+        http_client = (
+            "import base64,http.client,sys\n"
+            "raw=base64.b64decode(sys.argv[1])\n"
+            "head,body=raw.split(b'\\r\\n\\r\\n',1)\n"
+            "lines=head.decode('iso-8859-1').split('\\r\\n')\n"
+            "method,path,_=lines[0].split(' ',2)\n"
+            "headers={}\n"
+            "for line in lines[1:]:\n"
+            " name,value=line.split(':',1)\n"
+            " headers[name]=value.strip()\n"
+            "conn=http.client.HTTPConnection('gateway',80,timeout=10)\n"
+            "conn.request(method,path,body=body,headers=headers)\n"
+            "response=conn.getresponse()\n"
+            "output=(f'HTTP/1.1 {response.status} {response.reason}\\r\\n').encode()\n"
+            "output+=b''.join(f'{k}: {v}\\r\\n'.encode() for k,v in response.getheaders())\n"
+            "output+=b'\\r\\n'+response.read()\n"
+            "sys.stdout.buffer.write(output)\n"
+            "conn.close()"
         )
+        command = self.base + [
+            "exec", "-T", client, "python", "-c", http_client,
+            base64.b64encode(request).decode("ascii"),
+        ]
+        result = subprocess.run(
+            command, capture_output=True, check=False, timeout=15,
+        )
+        if result.returncode != 0 or not result.stdout:
+            stderr = result.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"Python HTTP client không nhận được HTTP response "
+                f"(exit={result.returncode}); stderr={stderr or '<empty>'}"
+            )
         response = http.client.HTTPResponse(ResponseStream(result.stdout))
         response.begin()
         content = response.read()
         return response, content
 
     def wait_gateway(self):
+        # Probe through the gateway container's loopback interface. Using the
+        # client container here couples readiness to Docker DNS and nc behavior,
+        # which are exercised separately by the actual smoke requests below.
+        probe = self.base + [
+            "exec", "-T", "gateway", "wget", "-q", "-O", "/dev/null",
+            "http://127.0.0.1/health/live",
+        ]
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                response, _ = self.request("client-a", "/health/live", method="GET")
-                if response.status == 200:
-                    return
-            except (OSError, http.client.HTTPException, subprocess.SubprocessError):
-                pass
-            time.sleep(0.4)
-        raise RuntimeError("Gateway không trả liveness HTTP 200 trong thời gian smoke.")
+                subprocess.run(probe, check=True, capture_output=True, timeout=5)
+                return
+            except (OSError, subprocess.SubprocessError):
+                time.sleep(0.4)
+        raise RuntimeError("Gateway không trả liveness HTTP 200 qua loopback trong thời gian smoke.")
 
     def observe(self, label, client, path, **kwargs):
         response, body = self.request(client, path, **kwargs)
