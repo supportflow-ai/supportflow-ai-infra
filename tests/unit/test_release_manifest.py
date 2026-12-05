@@ -74,7 +74,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
     def test_application_services_have_no_sibling_build_context(self):
         config = self.config("staging")
-        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "web", "ai-service"):
+        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "ai-service"):
             with self.subTest(service=name):
                 service = config["services"][name]
                 self.assertNotIn("build", service)
@@ -132,39 +132,57 @@ class ReleaseComposeTests(unittest.TestCase):
                         self.assertEqual(services[name]["build"]["dockerfile"], api)
                     self.assertEqual(services["worker"]["build"]["dockerfile"], worker)
 
-    def test_staging_and_production_have_distinct_volumes_and_networks(self):
+    def test_staging_and_production_have_distinct_volumes_and_private_networks(self):
         stage, production = self.config("staging"), self.config("production")
-        for kind in ("volumes", "networks"):
-            self.assertTrue({value["name"] for value in stage[kind].values()}.isdisjoint(
-                {value["name"] for value in production[kind].values()}))
+        self.assertTrue({value["name"] for value in stage["volumes"].values()}.isdisjoint(
+            {value["name"] for value in production["volumes"].values()}))
+        self.assertNotEqual(stage["networks"]["supportflow-network"]["name"],
+                            production["networks"]["supportflow-network"]["name"])
+        self.assertEqual(stage["networks"]["proxy-ingress"]["name"],
+                         production["networks"]["proxy-ingress"]["name"])
+        self.assertTrue(stage["networks"]["proxy-ingress"]["external"])
+        self.assertTrue(production["networks"]["proxy-ingress"]["external"])
 
-    def test_release_trusts_only_the_gateway_on_dedicated_ingress(self):
-        config = self.config("staging", REVERSE_PROXY_INGRESS_SUBNET="10.241.232.0/28",
-                             REVERSE_PROXY_INGRESS_POOL="10.241.232.8/29",
-                             REVERSE_PROXY_GATEWAY_IPV4="10.241.232.2")
+    def test_release_apis_share_external_ingress_and_trust_only_gateway(self):
+        config = self.config("staging", REVERSE_PROXY_GATEWAY_IPV4="172.29.240.2")
         services = config["services"]
         ingress_members = {name for name, service in services.items()
                            if "proxy-ingress" in service.get("networks", {})}
-        self.assertEqual(ingress_members, {"gateway", "api-1", "api-2"})
-        self.assertTrue(config["networks"]["proxy-ingress"]["internal"])
-        self.assertEqual(config["networks"]["proxy-ingress"]["ipam"]["config"][0]["subnet"],
-                         "10.241.232.0/28")
-        self.assertEqual(config["networks"]["proxy-ingress"]["ipam"]["config"][0]["ip_range"],
-                         "10.241.232.8/29")
-        self.assertEqual(services["gateway"]["networks"]["proxy-ingress"]["ipv4_address"], "10.241.232.2")
-        self.assertEqual(set(services["gateway"]["networks"]), {"frontend-edge", "proxy-ingress"})
-        self.assertEqual(set(services["web"]["networks"]), {"frontend-edge"})
+        self.assertEqual(ingress_members, {"api-1", "api-2"})
+        self.assertTrue(config["networks"]["proxy-ingress"]["external"])
+        self.assertEqual(config["networks"]["proxy-ingress"]["name"], "supportflow-proxy-ingress")
+        self.assertNotIn("gateway", services)
+        self.assertNotIn("web", services)
         for name in ("api-1", "api-2"):
             api = services[name]
-            self.assertEqual(api["environment"]["ReverseProxy__KnownProxies__0"], "10.241.232.2")
+            self.assertEqual(api["environment"]["ReverseProxy__KnownProxies__0"], "172.29.240.2")
             self.assertFalse(any(key.startswith("ReverseProxy__KnownNetworks")
                                  for key in api["environment"]))
             self.assertNotIn("ports", api)
+            self.assertEqual(api["networks"]["proxy-ingress"]["aliases"], ["staging-api"])
 
-    def test_gateway_overwrites_forwarded_for_at_the_ingress(self):
+    def test_shared_gateway_has_fixed_ingress_ip_and_publishes_tls(self):
+        config = self.config("production", "deploy/compose.gateway.yml",
+                             GATEWAY_IPV4="172.29.240.2", TLS_CERT_DIR="/tmp/test-tls")
+        gateway = config["services"]["gateway"]
+        self.assertEqual(gateway["networks"]["proxy-ingress"]["ipv4_address"], "172.29.240.2")
+        self.assertEqual(set(gateway["networks"]), {"proxy-ingress"})
+        self.assertEqual([(port["target"], port["published"]) for port in gateway["ports"]],
+                         [(80, "80"), (443, "443")])
+        self.assertTrue(config["networks"]["proxy-ingress"]["external"])
+
+    def test_gateway_routes_both_api_hosts_over_tls_and_overwrites_forwarded_for(self):
         config = (ROOT / "nginx/conf.d/default.conf").read_text(encoding="utf-8")
         self.assertNotIn("$proxy_add_x_forwarded_for", config)
-        self.assertEqual(config.count("proxy_set_header X-Forwarded-For $remote_addr;"), 3)
+        self.assertEqual(config.count("proxy_set_header X-Forwarded-For $remote_addr;"), 2)
+        self.assertIn("api.vonguyenanhkiet.id.vn", config)
+        self.assertIn("api-staging.vonguyenanhkiet.id.vn", config)
+        self.assertIn("return 301 https://$host$request_uri;", config)
+        self.assertIn("ssl_certificate_key /etc/nginx/tls/privkey.pem;", config)
+        self.assertIn("production-api:8080", config)
+        self.assertIn("staging-api:8080", config)
+        self.assertIn("listen 80 default_server;", config)
+        self.assertIn("listen 443 ssl default_server;", config)
         self.assertIn("location ^~ /internal {", config)
 
     def test_backend_uses_r2_credentials_and_real_ai_settings(self):

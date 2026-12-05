@@ -44,55 +44,92 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 
 ## Staging và production theo digest
 
+Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
+
+### 1. Tạo mạng ingress dùng chung (chỉ thực hiện một lần trên EC2)
+
+Chọn subnet không trùng các mạng Docker, VPN hoặc LAN trên host. Ví dụ dưới đây dùng gateway `172.29.240.2`; kiểm tra xung đột trước khi chạy:
+
+```bash
+docker network create --driver bridge --subnet 172.29.240.0/28 --ip-range 172.29.240.8/29 supportflow-proxy-ingress
+docker network inspect supportflow-proxy-ingress
+```
+
+Mạng này là external network, không thuộc quyền sở hữu của bất kỳ release project nào. Gateway có IPv4 cố định `172.29.240.2`; API Staging và Production gắn alias DNS lần lượt `staging-api` và `production-api` trên cùng mạng. Chỉ API và gateway tham gia ingress. PostgreSQL, Worker và AI Service chỉ nằm trên mạng nội bộ của môi trường tương ứng.
+
+### 2. Chuẩn bị TLS cho gateway
+
+Cấp certificate bao phủ cả `api.vonguyenanhkiet.id.vn` và `api-staging.vonguyenanhkiet.id.vn`. Có thể dùng Cloudflare Origin CA khi các DNS record được proxy qua Cloudflare và SSL/TLS mode đặt Full (strict), hoặc certificate từ CA công khai nếu cần truy cập origin trực tiếp. Đặt hai tệp `fullchain.pem` và `privkey.pem` trong một thư mục host chỉ root đọc được; không commit certificate/private key vào Git.
+
+Tạo `deploy/.env.gateway` từ [gateway.env.example](gateway.env.example), đặt `TLS_CERT_DIR` là đường dẫn tuyệt đối tới thư mục certificate. Gateway lắng nghe 80/443; port 80 chỉ redirect sang HTTPS. Không khởi động gateway trước khi certificate và hai tệp đã tồn tại.
+
+### DNS trên Cloudflare
+
+Sau khi zone `vonguyenanhkiet.id.vn` chuyển sang trạng thái Active, tạo hai bản ghi A trỏ cùng Elastic IP của EC2 Backend:
+- `api` → IP Elastic của EC2.
+- `api-staging` → IP Elastic của EC2.
+
+Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không đổi `@` và `www`: hai hostname frontend tiếp tục trỏ về Vercel. Không trỏ `storage` về gateway; R2 custom domain/storage endpoint là luồng riêng. Chỉ bật Cloudflare proxy cho API sau khi TLS origin và cấu hình real-IP trust đã được kiểm tra.
+
+### 3. Chuẩn bị từng release
+
 Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Bộ release cần năm image bất biến. API, Worker và Database/Migrator cùng SHA Backend. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
-Chuẩn bị `deploy/.env` riêng trên đích đã xác định. Đặt `DEPLOY_ENV=staging` hoặc `production`. Điền origin Web, origin storage, cấu hình database và bí mật ứng với môi trường. Giữ tệp env ngoài Git và giữ cùng project cho các lệnh triển khai, xem log và khôi phục. Project mặc định là `supportflow-${DEPLOY_ENV}`. Đối chiếu cả tên volume và cổng gateway khi dùng chung Docker host.
+Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
+- `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
+- `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
+- `REVERSE_PROXY_GATEWAY_IPV4=172.29.240.2`, trùng địa chỉ gateway cố định.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường.
+- `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
-Chọn `REVERSE_PROXY_INGRESS_SUBNET` không trùng các mạng Docker, VPN hoặc LAN và đặt `REVERSE_PROXY_INGRESS_POOL` là vùng cấp địa chỉ động nằm trong subnet. Chọn `REVERSE_PROXY_GATEWAY_IPV4` cố định trong subnet và ngoài vùng cấp động. Chỉ gateway và hai API chia sẻ mạng nội bộ `proxy-ingress`. API tin đúng IPv4 của gateway qua `KnownProxies`. Gateway lấy `X-Forwarded-For` từ peer TCP của chính nó và xử lý một hop. Nếu đặt thêm load balancer phía trước, phải rà soát lại chuỗi trust và rate limit trước khi áp dụng. Limiter Backend giữ bộ đếm theo từng tiến trình.
+Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; do đó NGINX phân phối request qua Docker DNS. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
 
-Trước khi lấy image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích của migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới. Tạm dừng hoặc thoát lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
+### 4. Khởi động gateway và release
+
+Dùng cùng Docker context đã xác minh. Tạo mạng ingress ở bước 1, chuẩn bị certificate, rồi kiểm tra và chạy gateway:
+
+```bash
+docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml config --quiet
+docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml up -d
+docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml ps
+docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml logs --tail 100 gateway
+```
+
+Với mỗi môi trường, thay `ENV_FILE` và `RELEASE_ID` bằng đúng file/manifest đã duyệt. Luôn giữ cùng env, manifest và project trong mọi lệnh của một lượt triển khai:
+
+```bash
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --images
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml pull
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d seed-roles
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a migration seed-roles
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
+```
+
+Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker/AI:
+
+```bash
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a
+```
+
+Khi API container được tạo lại hoặc thay IP, NGINX dùng Docker embedded DNS với cache 10 giây. Kiểm tra NGINX log, HTTPS readiness, API Staging và Production riêng biệt. Không coi việc `config --quiet` thành công là bằng chứng migration, healthcheck hoặc smoke test đã đạt.
+
+Trước khi pull image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới; drain lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
 
 Compose release dùng chuỗi kết nối migration riêng với API/Worker. Trước khi mở lưu lượng, xác minh role ứng dụng không sở hữu schema và không có quyền DDL. [Kiểm quyền DB của ứng viên](../docs/infra/operations-runbook.md#vai-trò-cơ-sở-dữ-liệu-khi-phát-hành)
 
-Sau khi thay `RELEASE_ID` bằng mã đã kiểm chứng, đọc cấu hình và đối chiếu năm image ứng dụng với manifest. `config --images` còn liệt kê image hạ tầng. Kiểm lại các giá trị `*_IMAGE` và `DEPLOY_ENV` vì biến shell có ưu tiên cao hơn tệp env. Dùng lệnh kiểm bên dưới để tránh in cấu hình có bí mật. [Thứ tự nội suy của Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
-
-```bash
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --images
-```
-
-Trong cửa sổ đã chọn, pull image đã ghim và chạy riêng chuỗi job cơ sở dữ liệu. Kiểm session đang thao tác đúng đích trước mỗi lệnh:
-
-```bash
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml pull
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d seed-roles
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a migration seed-roles
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
-```
-
-`seed-roles` có dependency `migration`, chạy với cùng image Database sau khi migration thành công. Đợi cả hai job kết thúc, đối chiếu mã thoát 0 và mốc schema trên đúng đích. Nếu Compose hiển thị job đã hoàn tất từ trước, xác minh bằng chứng thuộc đúng image và database trước khi tiếp tục.
-
 **Khi nâng qua B1-PR3**, dừng mọi API của bản cũ đang ghi trước lượt backfill cuối. Kiểm **0 phiếu chưa kết thúc thiếu `support_team_id`** trước khi bật API có phạm vi đọc mới. Nếu số đếm còn khác 0, dừng quy trình và dùng mục “Nhóm hỗ trợ (ADR-016, B1)” trong `ai-it-service-desk/docs/runbooks/backend-hardening-verification.md` của checkout ứng viên. Chạy lại job migration đã ghi lịch sử sẽ bỏ qua bước backfill.
 
-Trên production, chạy kiểm tra tài khoản sau hai job và trước khi đưa bản API/Worker mới lên. Dùng cấu hình Migrator của ứng viên và giữ đích đã xác minh.
+Trên production, chạy kiểm tra tài khoản sau hai job và trước khi đưa bản API/Worker mới lên:
 
 ```bash
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm --no-deps migration check-production
+docker compose --env-file deploy/.env.production --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm --no-deps migration check-production
 ```
 
 Dừng nếu `check-production` lỗi. Thực hiện cấp quản trị viên đầu tiên khi cần bằng lệnh riêng theo runbook Backend. CI smoke cấp dữ liệu demo trên stack dùng một lần. Trình tự release chỉ seed vai trò. [Các lệnh Migrator](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md#các-lệnh-tài-khoản-và-check-production)
 
-Sau khi đạt các bước trên, khởi động stack release và kiểm các dependency còn lại.
-
-```bash
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
-```
-
-API và Worker chờ `seed-roles`; R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chờ hai API healthy và Web khởi động; R2 được truy cập trực tiếp từ trình duyệt theo presigned URL. AI Service khởi động riêng. Kiểm image thực chạy, trạng thái hai API, Worker, Web, AI và URL gateway. Nếu migration, seed, health hoặc smoke lỗi, dừng bước tiếp theo, giữ log đã che bí mật rồi xác nhận trạng thái schema trước khi thử lại hay đổi image. [Compose release](compose.release.yml)
-
-Dùng smoke gateway Python với origin đã xác minh để kiểm định tuyến và readiness. Các script trong `deploy/smoke/` tạo phiếu và dùng tài khoản demo, dành cho đích thử dùng một lần. Ca nghiệm thu nghiệp vụ dùng tài khoản được cấp và dữ liệu staging đã xác định. [Phạm vi smoke](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
+R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chỉ route API; frontend production/staging tiếp tục được phân phối bởi Vercel qua các domain frontend riêng. Storage được truy cập trực tiếp từ trình duyệt theo presigned URL. [Compose release](compose.release.yml)
 
 ## Scanner ClamAV tùy chọn cho ứng viên R2
 

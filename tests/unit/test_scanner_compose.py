@@ -37,8 +37,14 @@ class ScannerComposeTests(unittest.TestCase):
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Host'], 'clamav')
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Port'], '3310')
                     self.assertEqual(service['environment']['Attachments__OrphanRetentionHours'], '')
-                for name in ('gateway', 'web', 'ai-service', 'postgres'):
+                for name in ('ai-service', 'postgres'):
                     self.assertNotIn('scanner-network', config['services'][name]['networks'])
+                if stack == 'system':
+                    for name in ('gateway', 'web'):
+                        self.assertNotIn('scanner-network', config['services'][name]['networks'])
+                else:
+                    self.assertNotIn('gateway', config['services'])
+                    self.assertNotIn('web', config['services'])
 
     def test_overlay_rejects_missing_candidate_config_path(self):
         for stack in ('system', 'release'):
