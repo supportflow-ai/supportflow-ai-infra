@@ -33,14 +33,23 @@ jobs:
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
 
+      - name: Create ephemeral TLS certificate for NGINX syntax validation
+        run: |
+          mkdir -p "$RUNNER_TEMP/nginx-tls"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout "$RUNNER_TEMP/nginx-tls/privkey.pem" \
+            -out "$RUNNER_TEMP/nginx-tls/fullchain.pem" \
+            -subj "/CN=ci.invalid"
+
       - name: Test NGINX Configuration Syntax
         run: |
           docker run --rm \
             --add-host production-api:127.0.0.1 \
             --add-host staging-api:127.0.0.1 \
+            -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
-            nginx:1.27-alpine nginx -t
+            nginx:stable-alpine nginx -t
 
       - name: Smoke giới hạn IP tập trung T-04
         run: python3 tests/smoke/ingress_rate_limit_test.py --context default
