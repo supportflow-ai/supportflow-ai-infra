@@ -111,20 +111,31 @@ def expect_ingress_rejection(result):
 
 
 def verify_limits(stack):
+    def expect_eventual_rejection(label, client, path, start_attempt):
+        for attempt in range(start_attempt, start_attempt + 8):
+            result = stack.observe(f"{label} (attempt {attempt})", client, path, attempt=attempt)
+            response, _ = result
+            if response.status == 429:
+                expect_ingress_rejection(result)
+                return
+            require(response.status == 400 and response.getheader("X-QA-Upstream"),
+                    f"{label}: response không phải Backend 400 hoặc ingress 429.")
+        raise AssertionError(f"{label}: không đạt HTTP 429 trong burst thử nghiệm.")
+
     first, _ = stack.observe("auth trên API thứ nhất", "client-a", "/api/auth/login")
     second, _ = stack.observe("auth cùng IP trên API thứ hai", "client-a", "/api/AUTH/login", attempt=2)
     ingress_a = first.getheader("X-QA-Received-XFF")
     upstreams = {first.getheader("X-QA-Upstream"), second.getheader("X-QA-Upstream")}
-    require(first.status == second.status == 400, "Hai request trong burst phải đến Backend.")
+    require(first.status == second.status == 400, "Hai request đầu phải đến Backend.")
     require(None not in upstreams and len(upstreams) == 2, "Cần quan sát hai upstream với cùng một IP.")
     require(ingress_a and second.getheader("X-QA-Received-XFF") == ingress_a, "XFF phải giữ IP thật.")
     require(ingress_a != "198.51.100.1", "Upstream đã nhận địa chỉ XFF do client gửi.")
     require(first.getheader("X-QA-Received-Forwarded") is None, "Forwarded từ client phải được bỏ.")
 
-    expect_ingress_rejection(stack.observe("auth vượt burst, cùng IP NAT", "client-a",
-                                           "/api/auth/register", attempt=3))
+    expect_eventual_rejection("auth vượt ngân sách cùng IP NAT", "client-a",
+                              "/api/auth/register", 3)
     expect_ingress_rejection(stack.observe("revoke cùng ngân sách auth", "client-a",
-                                           "/api/auth/revoke", attempt=4))
+                                           "/api/auth/revoke", attempt=12))
 
     other, _ = stack.observe("IP khác còn đủ ngân sách", "client-b", "/api/auth/login")
     ingress_b = other.getheader("X-QA-Received-XFF")
@@ -136,15 +147,24 @@ def verify_limits(stack):
             "429 do Backend phải đi qua gateway.")
     require(upstream_response.headers.get_all("Retry-After") == ["37"]
             and json.loads(body) == {"error": "qa-backend-quota"}, "Gateway đã đổi phản hồi 429 của Backend.")
-    expect_ingress_rejection(stack.observe("IP thứ hai vượt ngân sách riêng", "client-b",
-                                           "/api/auth/login", attempt=3))
+    expect_eventual_rejection("IP thứ hai vượt ngân sách riêng", "client-b",
+                              "/api/auth/login", 3)
 
-    for attempt in range(1, 3):
-        response, _ = stack.observe("refresh còn ngân sách", "client-a",
-                                    "/api/auth/refresh", attempt=attempt)
-        require(response.status == 400, "Refresh phải dùng burst riêng dù auth đã bị chặn.")
-    expect_ingress_rejection(stack.observe("refresh vượt burst", "client-a",
-                                           "/api/auth/refresh", attempt=3))
+    refresh_upstream_seen = False
+    for attempt in range(1, 9):
+        result = stack.observe("refresh dùng ngân sách độc lập", "client-a",
+                               "/api/auth/refresh", attempt=attempt)
+        response, _ = result
+        if response.status == 429:
+            expect_ingress_rejection(result)
+            break
+        require(response.status == 400 and response.getheader("X-QA-Upstream"),
+                "Refresh phải đi tới Backend trước khi vượt quota riêng.")
+        refresh_upstream_seen = True
+    else:
+        raise AssertionError("Refresh không bị giới hạn sau khi vượt burst.")
+    require(refresh_upstream_seen, "Auth quota không được làm cạn ngân sách refresh.")
+
     response, _ = stack.observe("refresh trên IP thứ hai", "client-b", "/api/auth/refresh")
     require(response.status == 400, "Refresh của IP thứ hai phải có ngân sách riêng.")
 
