@@ -44,12 +44,21 @@ class SmokeStack:
             f"X-QA-Backend-Quota: {'yes' if backend_quota else 'no'}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
+        command = self.base + [
+            "exec", "-T", client, "nc", "-q", "1", "-w", "10", "gateway", "80",
+        ]
+        # BusyBox nc can return exit code 1 when the peer closes the socket,
+        # even after it has received and emitted a complete HTTP response.
+        # Judge the transport by the captured HTTP response, not nc's exit code.
         result = subprocess.run(
-            # BusyBox nc may close immediately on stdin EOF. Keep the write-side
-            # half-close open briefly so NGINX can return the 429 error-page body.
-            self.base + ["exec", "-T", client, "nc", "-q", "1", "-w", "10", "gateway", "80"],
-            input=request, capture_output=True, check=True, timeout=15,
+            command, input=request, capture_output=True, check=False, timeout=15,
         )
+        if not result.stdout:
+            stderr = result.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"nc không nhận được HTTP response (exit={result.returncode}); "
+                f"stderr={stderr or '<empty>'}"
+            )
         response = http.client.HTTPResponse(ResponseStream(result.stdout))
         response.begin()
         content = response.read()
