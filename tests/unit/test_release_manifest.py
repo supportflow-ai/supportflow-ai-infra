@@ -74,7 +74,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
     def test_application_services_have_no_sibling_build_context(self):
         config = self.config("staging")
-        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "web", "ai-service"):
+        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "ai-service"):
             with self.subTest(service=name):
                 service = config["services"][name]
                 self.assertNotIn("build", service)
@@ -99,7 +99,7 @@ class ReleaseComposeTests(unittest.TestCase):
                 self.assertEqual(migration[artifact], seed[artifact])
                 for name in ("api-1", "api-2", "worker"):
                     dependencies = services[name]["depends_on"]
-                    for prerequisite in ("seed-roles", "minio-init"):
+                    for prerequisite in ("seed-roles",):
                         self.assertEqual(dependencies[prerequisite]["condition"], "service_completed_successfully")
 
     def test_source_builds_support_current_and_pinned_migrator_dockerfiles(self):
@@ -132,23 +132,127 @@ class ReleaseComposeTests(unittest.TestCase):
                         self.assertEqual(services[name]["build"]["dockerfile"], api)
                     self.assertEqual(services["worker"]["build"]["dockerfile"], worker)
 
-    def test_staging_and_production_have_distinct_volumes_and_networks(self):
+    def test_staging_and_production_have_distinct_volumes_and_private_networks(self):
         stage, production = self.config("staging"), self.config("production")
-        for kind in ("volumes", "networks"):
-            self.assertTrue({value["name"] for value in stage[kind].values()}.isdisjoint(
-                {value["name"] for value in production[kind].values()}))
+        self.assertTrue({value["name"] for value in stage["volumes"].values()}.isdisjoint(
+            {value["name"] for value in production["volumes"].values()}))
+        self.assertNotEqual(stage["networks"]["supportflow-network"]["name"],
+                            production["networks"]["supportflow-network"]["name"])
+        self.assertEqual(stage["networks"]["proxy-ingress"]["name"],
+                         production["networks"]["proxy-ingress"]["name"])
+        self.assertTrue(stage["networks"]["proxy-ingress"]["external"])
+        self.assertTrue(production["networks"]["proxy-ingress"]["external"])
 
-    def test_backend_uses_application_storage_credentials_and_real_ai_settings(self):
+    def test_release_apis_share_external_ingress_and_trust_only_gateway(self):
+        config = self.config("staging", REVERSE_PROXY_GATEWAY_IPV4="172.29.240.2")
+        services = config["services"]
+        ingress_members = {name for name, service in services.items()
+                           if "proxy-ingress" in service.get("networks", {})}
+        self.assertEqual(ingress_members, {"api-1", "api-2"})
+        self.assertTrue(config["networks"]["proxy-ingress"]["external"])
+        self.assertEqual(config["networks"]["proxy-ingress"]["name"], "supportflow-proxy-ingress")
+        self.assertNotIn("gateway", services)
+        self.assertNotIn("web", services)
+        for name in ("api-1", "api-2"):
+            api = services[name]
+            self.assertEqual(api["environment"]["ReverseProxy__KnownProxies__0"], "172.29.240.2")
+            self.assertFalse(any(key.startswith("ReverseProxy__KnownNetworks")
+                                 for key in api["environment"]))
+            self.assertNotIn("ports", api)
+            self.assertEqual(api["networks"]["proxy-ingress"]["aliases"], ["staging-api"])
+
+    def test_shared_gateway_has_fixed_ingress_ip_and_publishes_tls(self):
+        config = self.config("production", "deploy/compose.gateway.yml",
+                             GATEWAY_IPV4="172.29.240.2", TLS_CERT_DIR="/tmp/test-tls")
+        gateway = config["services"]["gateway"]
+        self.assertEqual(gateway["networks"]["proxy-ingress"]["ipv4_address"], "172.29.240.2")
+        self.assertEqual(set(gateway["networks"]), {"proxy-ingress"})
+        self.assertEqual([(port["target"], port["published"]) for port in gateway["ports"]],
+                         [(80, "80"), (443, "443")])
+        self.assertTrue(config["networks"]["proxy-ingress"]["external"])
+
+    def test_gateway_routes_both_api_hosts_over_tls_and_overwrites_forwarded_for(self):
+        config = (ROOT / "nginx/conf.d/default.conf").read_text(encoding="utf-8")
+        self.assertNotIn("$proxy_add_x_forwarded_for", config)
+        self.assertEqual(config.count("proxy_set_header X-Forwarded-For $remote_addr;"), 2)
+        self.assertIn("api.vonguyenanhkiet.id.vn", config)
+        self.assertIn("api-staging.vonguyenanhkiet.id.vn", config)
+        self.assertIn("return 301 https://$host$request_uri;", config)
+        self.assertIn("ssl_certificate_key /etc/nginx/tls/privkey.pem;", config)
+        self.assertIn("production-api:8080", config)
+        self.assertIn("staging-api:8080", config)
+        self.assertIn("listen 80 default_server;", config)
+        self.assertIn("listen 443 ssl default_server;", config)
+        self.assertIn("location ^~ /internal {", config)
+
+    def test_backend_uses_r2_credentials_and_real_ai_settings(self):
         services = self.config("staging")["services"]
         for name in ("api-1", "api-2", "worker"):
-            self.assertEqual(services[name]["environment"]["Minio__AccessKey"],
-                             services["minio-init"]["environment"]["MINIO_APP_ACCESS_KEY"])
-            self.assertNotEqual(services[name]["environment"]["Minio__AccessKey"],
-                                services["minio"]["environment"]["MINIO_ROOT_USER"])
+            env = services[name]["environment"]
+            self.assertEqual(env["R2__Endpoint"], "https://<ACCOUNT_ID>.r2.cloudflarestorage.com")
+            self.assertEqual(env["R2__Bucket"], "supportflow-staging")
+            self.assertTrue(env["R2__AccessKeyId"])
+            self.assertTrue(env["R2__SecretAccessKey"])
+            self.assertFalse(any(key.startswith("Minio__") for key in env))
+        self.assertNotIn("minio", services)
+        self.assertNotIn("minio-init", services)
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
         self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
 
-    def test_knowledge_pipeline_uses_pgvector_and_internal_cpu_embeddings(self):
+    def test_release_uses_separate_migration_and_runtime_database_credentials(self):
+        services = self.config(
+            "staging",
+            MIGRATOR_DATABASE_CONNECTION_STRING=(
+                "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=migrator"
+            ),
+            APP_DATABASE_CONNECTION_STRING=(
+                "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=runtime"
+            ),
+        )["services"]
+
+        migration = services["migration"]["environment"]["Database__ConnectionString"]
+        self.assertEqual(services["seed-roles"]["environment"]["Database__ConnectionString"], migration)
+        self.assertIn("Username=servicedesk_migrator", migration)
+        self.assertEqual(
+            services["api-1"]["environment"]["Database__ConnectionString"],
+            "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=runtime",
+        )
+        for name in ("api-2", "worker"):
+            self.assertEqual(
+                services[name]["environment"]["Database__ConnectionString"],
+                services["api-1"]["environment"]["Database__ConnectionString"],
+            )
+        self.assertNotIn("servicedesk_app", migration)
+
+    def test_release_keeps_ai_capabilities_disabled(self):
+        services = self.config("staging")["services"]
+        for name in ("api-1", "api-2", "worker"):
+            environment = services[name]["environment"]
+            self.assertEqual(environment["Ai__Enabled"], "false")
+            self.assertEqual(environment["KnowledgeIndex__Enabled"], "false")
+
+    def test_active_compose_profiles_do_not_configure_minio(self):
+        profiles = (
+            ("docker-compose.yml", "example.env"),
+            ("compose.yaml", ".env.local.example"),
+            ("deploy/compose.system.yml", "deploy/example.env"),
+            ("deploy/compose.release.yml", "deploy/example.env"),
+        )
+        for filename, env_file in profiles:
+            with self.subTest(compose=filename):
+                services = self.config("staging", filename, env_file=env_file)["services"]
+                self.assertNotIn("minio", services)
+                self.assertNotIn("minio-init", services)
+                for service in services.values():
+                    environment = service.get("environment", {})
+                    self.assertFalse(any(key.startswith("Minio__") for key in environment))
+                    self.assertFalse(any(key.startswith("MINIO_") for key in environment))
+                    self.assertFalse(any(key.startswith("STORAGE_") for key in environment))
+                gateway = services.get("gateway") or services.get("nginx")
+                if gateway:
+                    self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
+
+    def test_release_keeps_knowledge_index_off_and_ai_private_with_cpu_embeddings(self):
         services = self.config("staging")["services"]
         self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
         ai = services["ai-service"]
@@ -156,8 +260,9 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertEqual(ai["environment"]["SUPPORTFLOW_AI_EMBEDDING_PROVIDER"], "local-e5")
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
-            self.assertEqual(config["KnowledgeIndex__Enabled"], "true")
+            self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
             self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
+            self.assertEqual(config["Ai__Enabled"], "false")
             self.assertEqual(config["KnowledgeIndex__BearerToken"],
                              ai["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"])
 

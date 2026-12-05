@@ -1,0 +1,39 @@
+# Disposable stack. Không publish cổng, không có DB, R2 hoặc volume dữ liệu.
+x-nginx: &nginx
+  image: nginx:1.27-alpine
+  pull_policy: never
+
+x-api: &api
+  <<: *nginx
+  networks: [backend]
+  volumes:
+    - ./upstream.conf:/etc/nginx/conf.d/default.conf:ro
+
+x-client: &client
+  image: python:3.12-alpine
+  pull_policy: never
+  entrypoint: ["sleep", "600"]
+  networks: [edge]
+
+services:
+  api-1: *api
+  api-2: *api
+  web:
+    <<: *nginx
+    networks: [backend]
+  gateway:
+    <<: *nginx
+    depends_on: [api-1, api-2, web]
+    networks: [edge, backend]
+    volumes:
+      - ../../../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./observe.conf:/etc/nginx/rate-limit/server/observe.conf:ro
+  client-a: *client
+  client-b: *client
+
+networks:
+  edge:
+    internal: true
+  backend:
+    internal: true

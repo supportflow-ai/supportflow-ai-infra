@@ -1,3 +1,4 @@
+
 name: Infra CI
 
 permissions:
@@ -17,11 +18,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup environment files for linting
-        run: |
-          cp example.env .env
-          cp deploy/example.env deploy/.env
-
       - name: Validate Local docker-compose.yml syntax
         run: |
           docker compose --env-file example.env -f docker-compose.yml config --quiet
@@ -30,35 +26,43 @@ jobs:
         run: |
           docker compose --env-file deploy/example.env -f deploy/compose.system.yml config --quiet
 
-      - name: Kiểm thử script init và cấu hình Compose
+      - name: Validate shared gateway Compose syntax
+        run: |
+          docker compose --env-file deploy/gateway.env.example -f deploy/compose.gateway.yml config --quiet
+
+      - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
+
+      - name: Create ephemeral TLS certificate for NGINX syntax validation
+        run: |
+          mkdir -p "$RUNNER_TEMP/nginx-tls"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout "$RUNNER_TEMP/nginx-tls/privkey.pem" \
+            -out "$RUNNER_TEMP/nginx-tls/fullchain.pem" \
+            -subj "/CN=ci.invalid"
 
       - name: Test NGINX Configuration Syntax
         run: |
           docker run --rm \
-            --add-host api-1:127.0.0.1 \
-            --add-host api-2:127.0.0.1 \
-            --add-host minio:127.0.0.1 \
-            --add-host web:127.0.0.1 \
+            --add-host production-api:127.0.0.1 \
+            --add-host staging-api:127.0.0.1 \
+            -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
-            nginx:1.27-alpine nginx -t
+            nginx:stable-alpine nginx -t
+
+      - name: Preload NGINX and Python images for T-04 fixture
+        run: |
+          docker pull nginx:1.27-alpine
+          docker pull python:3.12-alpine
+
+      - name: Smoke giới hạn IP tập trung T-04
+        run: python3 tests/smoke/ingress_rate_limit_test.py --context default
 
       - name: Check Python scripts syntax
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
-
-  minio-integration:
-    name: Kiểm thử khởi tạo MinIO thật
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Kiểm tra shell script
-        run: sh -n scripts/init_minio_buckets.sh
-      - name: Bucket tùy chỉnh, chạy lại và chặn dependency khi init lỗi
-        run: python3 -m unittest discover -s tests/integration -v
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
@@ -70,16 +74,22 @@ jobs:
         include:
           - profile: locked
             backend: ''
-          # Mốc kiểm chứng Migrator, tách khỏi source lock và digest phát hành.
           - profile: migrator
             backend: 97ab0477350c309ca9f578304e56ce530d7c9899
+
     env:
       BACKEND_PATH: ./_sources/backend
       WEB_PATH: ./_sources/web
       SMOKE_BACKEND_SHA: ${{ matrix.backend }}
       COMPOSE_PROJECT_NAME: supportflow-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ vars.R2_CI_BUCKET }}
+
     steps:
       - uses: actions/checkout@v4
+
       - name: Read immutable source commits
         id: sources
         run: |
@@ -96,22 +106,24 @@ jobs:
                   print(f'{key}={sha}', file=out)
                   print(f'{key}={sha}')
           PY
+
       - uses: actions/checkout@v4
         with:
           repository: supportflow-ai/ai-it-service-desk
           ref: ${{ steps.sources.outputs.backend }}
           path: _sources/backend
+
       - uses: actions/checkout@v4
         with:
           repository: supportflow-ai/ai-it-service-desk-web
           ref: ${{ steps.sources.outputs.web }}
           path: _sources/web
-      - name: Xác định Dockerfile của backend theo SHA đã ghim
+
+      - name: Identify backend Dockerfiles
         run: |
-          # Thử lần lượt bố cục mới (Hosts/<Host>), bố cục trước đó (ServiceDesk.<Host>) và,
-          # chỉ với SHA trong sources.lock.json, bố cục cũ nhất của công cụ migration.
           pick() {
-            local variable=$1; shift
+            local variable=$1
+            shift
             local candidate
             for candidate in "$@"; do
               if [[ -f "$BACKEND_PATH/$candidate" ]]; then
@@ -119,71 +131,255 @@ jobs:
                 return 0
               fi
             done
-            echo "::error::SHA backend đã ghim thiếu Dockerfile cho $variable."
+            echo "::error::Missing Dockerfile for $variable"
             exit 1
           }
+
           legacy_migrator=()
           if [[ -z "$SMOKE_BACKEND_SHA" ]]; then
             legacy_migrator=(src/backend/ServiceDesk.Database/Dockerfile)
           fi
-          pick BACKEND_API_DOCKERFILE src/backend/Hosts/Api/Dockerfile src/backend/ServiceDesk.Api/Dockerfile
-          pick BACKEND_WORKER_DOCKERFILE src/backend/Hosts/Worker/Dockerfile src/backend/ServiceDesk.Worker/Dockerfile
-          pick BACKEND_MIGRATOR_DOCKERFILE src/backend/Hosts/Migrator/Dockerfile src/backend/ServiceDesk.Migrator/Dockerfile "${legacy_migrator[@]}"
+
+          pick BACKEND_API_DOCKERFILE \
+            src/backend/Hosts/Api/Dockerfile \
+            src/backend/ServiceDesk.Api/Dockerfile
+
+          pick BACKEND_WORKER_DOCKERFILE \
+            src/backend/Hosts/Worker/Dockerfile \
+            src/backend/ServiceDesk.Worker/Dockerfile
+
+          pick BACKEND_MIGRATOR_DOCKERFILE \
+            src/backend/Hosts/Migrator/Dockerfile \
+            src/backend/ServiceDesk.Migrator/Dockerfile \
+            "${legacy_migrator[@]}"
+
       - name: Set up smoke test runtime
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Tạo khóa OTP riêng cho stack kiểm thử dùng một lần
+        run: |
+          python - <<'PY'
+          import base64, os, secrets
+          key = base64.b64encode(secrets.token_bytes(32)).decode()
+          print(f"::add-mask::{key}")
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("OTP_KEY=" + key + "\n")
+          PY
+
       - name: Validate configuration
-        run: docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml config --quiet
+        run: |
+          docker compose --env-file .env.local.example \
+            -f compose.yaml -f compose.local.yaml config --quiet
+
       - name: Build and start disposable stack
-        run: docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml up --build -d --wait --wait-timeout 300
-      - name: Xác minh Migrator, seed vai trò và Worker
+        run: |
+          docker compose --env-file .env.local.example \
+            -f compose.yaml -f compose.local.yaml \
+            up --build -d --wait --wait-timeout 300
+
+      - name: Verify Migrator, seed roles and Worker
         if: matrix.profile == 'migrator'
         run: |
           compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
+
           for service in migrate seed-roles; do
             id=$("${compose[@]}" ps --all --quiet "$service")
             test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$id")" = exited:0
             test "$(docker inspect --format '{{json .Config.Entrypoint}}' "$id")" = '["dotnet","ServiceDesk.Migrator.dll"]'
-            echo "$service: ServiceDesk.Migrator.dll, exit 0"
           done
+
           test -n "$("${compose[@]}" ps --status running --quiet worker)"
+
       - name: Explicit demo setup and requester smoke
         run: |
-          docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml run --rm migrate seed-demo
+          docker compose --env-file .env.local.example \
+            -f compose.yaml -f compose.local.yaml run --rm migrate seed-demo
+
           bash deploy/smoke/smoke-test.sh
           curl --fail --silent http://localhost/ > /dev/null
           curl --fail --silent http://localhost/health/live > /dev/null
           curl --fail --silent http://localhost/health/ready > /dev/null
-      - name: Kiểm chứng migration lỗi chặn API và Worker
+
+      - name: Verify failed migration blocks API and Worker
         if: matrix.profile == 'migrator'
         run: |
           compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
           "${compose[@]}" down -v
+
           override="$RUNNER_TEMP/fail-migration.yaml"
+
           cat > "$override" <<'YAML'
           services:
             migrate:
               environment:
                 Database__ConnectionString: Host=postgres;Port=1;Database=servicedesk;Username=servicedesk;Password=ci_invalid;Timeout=2
           YAML
+
           failure=("${compose[@]}" -f "$override")
+
           if "${failure[@]}" up --no-build -d api-1 api-2 worker; then
-            echo "::error::Compose đã khởi động dù cấu hình migration bị lỗi."
+            echo "::error::Stack started despite failed migration"
             exit 1
           fi
+
           id=$("${failure[@]}" ps --all --quiet migrate)
           test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$id")" = exited:1
+
           for service in seed-roles api-1 api-2 worker; do
             id=$("${failure[@]}" ps --all --quiet "$service")
             if [[ -n "$id" ]]; then
               test "$(docker inspect --format '{{.State.Status}}' "$id")" = created
             fi
-            echo "$service: bị chặn trước khi khởi động"
           done
+
       - name: Diagnostics
         if: always()
-        run: docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml logs --no-color
+        run: |
+          docker compose --env-file .env.local.example \
+            -f compose.yaml -f compose.local.yaml logs --no-color
+
       - name: Remove disposable CI stack
         if: always()
-        run: docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml down -v
+        run: |
+          docker compose --env-file .env.local.example \
+            -f compose.yaml -f compose.local.yaml down -v
+
+  r2-live-smoke:
+    name: Cloudflare R2 S3 API smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check R2 CI credentials
+        id: gate
+        shell: bash
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_CI_BUCKET }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$R2_ENDPOINT" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" || -z "$R2_BUCKET" ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::R2 CI credentials are not configured"
+            exit 1
+          fi
+
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install AWS CLI
+        run: python -m pip install --disable-pip-version-check awscli
+      - name: Validate R2 credential formatting
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import os
+          import sys
+
+          for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+              value = os.environ.get(name, "")
+              invalid = [
+                  (index, ord(char))
+                  for index, char in enumerate(value)
+                  if ord(char) < 32 or ord(char) == 127
+              ]
+
+              print(f"{name}: length={len(value)}")
+
+              if not value or invalid:
+                  print(f"::error::{name} is empty or contains control characters")
+                  sys.exit(1)
+
+          print("R2 credential formatting: PASS")
+          PY
+      - name: Verify R2 put, head, get and delete
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_CI_BUCKET }}
+        run: |
+          set -euo pipefail
+
+          key="ci/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/infra-smoke.txt"
+          payload="$(mktemp)"
+          downloaded="$(mktemp)"
+          error_log="$(mktemp)"
+
+          cleanup() {
+            aws s3api delete-object \
+              --bucket "$R2_BUCKET" \
+              --key "$key" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --region auto >/dev/null 2>&1 || true
+
+            rm -f "$payload" "$downloaded" "$error_log"
+          }
+
+          trap cleanup EXIT
+
+          run_s3() {
+            local operation="$1"
+            shift
+
+            : > "$error_log"
+
+            if aws s3api "$@" \
+                --endpoint-url "$R2_ENDPOINT" \
+                --region auto \
+                2>"$error_log" >/dev/null; then
+              echo "R2 $operation: PASS"
+              return 0
+            else
+              local status=$?
+
+              echo "::error::R2 $operation failed (aws-cli exit $status)"
+
+              sed -E \
+                -e 's/(AKIA|ASIA)[A-Z0-9]{16}/[REDACTED_ACCESS_KEY]/g' \
+                -e 's/[A-Za-z0-9_+=/.-]{35,}/[REDACTED_LONG_VALUE]/g' \
+                "$error_log" | tail -n 12
+
+              return "$status"
+            fi
+          }
+
+          printf 'supportflow-r2-smoke:%s:%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$payload"
+
+          run_s3 PutObject put-object \
+            --bucket "$R2_BUCKET" \
+            --key "$key" \
+            --body "$payload"
+
+          run_s3 HeadObject head-object \
+            --bucket "$R2_BUCKET" \
+            --key "$key"
+
+          run_s3 GetObject get-object \
+            --bucket "$R2_BUCKET" \
+            --key "$key" \
+            "$downloaded"
+
+          test -s "$downloaded"
+
+          cmp "$payload" "$downloaded"
+
+          echo "R2 payload round-trip: PASS"
+
+          run_s3 DeleteObject delete-object \
+            --bucket "$R2_BUCKET" \
+            --key "$key"

@@ -25,54 +25,13 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
-  minio:
-    restart: unless-stopped
-    networks: *id001
-    logging: *id002
-    image: ${MINIO_IMAGE:-ghcr.io/supportflow-ai/servicedesk-minio:RELEASE.2025-10-15T17-29-55Z}
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_API_CORS_ALLOW_ORIGIN: ${PUBLIC_WEB_ORIGIN:-http://localhost}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
-    volumes:
-    - minio-data:/data
-    healthcheck:
-      test:
-      - CMD-SHELL
-      - bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000' || exit 1
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-  minio-init:
-    image: ${MINIO_MC_IMAGE:-ghcr.io/supportflow-ai/servicedesk-minio:RELEASE.2025-10-15T17-29-55Z}
-    depends_on:
-      minio:
-        condition: service_healthy
-    networks:
-    - supportflow-network
-    restart: 'no'
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
-      MINIO_DEFAULT_BUCKET: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
-      MINIO_APP_ACCESS_KEY: ${MINIO_APP_ACCESS_KEY:?Set MINIO_APP_ACCESS_KEY}
-      MINIO_APP_SECRET_KEY: ${MINIO_APP_SECRET_KEY:?Set MINIO_APP_SECRET_KEY}
-      MINIO_LIFECYCLE_FILE: /opt/supportflow/pending-upload-lifecycle.json
-    volumes:
-    - ../scripts/init_minio_buckets.sh:/opt/supportflow/init_minio_buckets.sh:ro
-    - ../storage/pending-upload-lifecycle.json:/opt/supportflow/pending-upload-lifecycle.json:ro
-    entrypoint:
-    - /bin/sh
-    - /opt/supportflow/init_minio_buckets.sh
   migration: &migration_job
     restart: 'no'
     networks: *id001
     logging: *id002
     command: ["migrate"]
     environment:
-      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-servicedesk};Username=${POSTGRES_USER:-servicedesk};Password=${POSTGRES_PASSWORD}
+      Database__ConnectionString: ${MIGRATOR_DATABASE_CONNECTION_STRING:?Set migration database connection string}
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,25 +45,43 @@ services:
         condition: service_completed_successfully
   api-1:
     restart: unless-stopped
-    networks: *id001
+    networks:
+      supportflow-network: {}
+      proxy-ingress:
+        aliases:
+          - ${DEPLOY_ENV}-api
     logging: *id002
     environment:
-      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: 8080
-      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-servicedesk};Username=${POSTGRES_USER:-servicedesk};Password=${POSTGRES_PASSWORD}
+      Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
+      Ai__Enabled: "false"
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to
-        the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      Otp__Key: ${OTP_KEY:?Set OTP_KEY (Base64-encoded 32-byte dedicated key)}
+      Email__Smtp__Host: ${SMTP_HOST:?Set SMTP_HOST for production OTP delivery}
+      Email__Smtp__Port: ${SMTP_PORT:-587}
+      Email__Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      Email__Smtp__UserName: ${SMTP_USERNAME:-}
+      Email__Smtp__Password: ${SMTP_PASSWORD:-}
+      Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
+      Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
+      ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
+      R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
+      R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
+      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
+      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "true"
+      KnowledgeIndex__Enabled: "false"
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     healthcheck:
@@ -117,32 +94,48 @@ services:
       start_period: 15s
     depends_on:
       seed-roles:
-        condition: service_completed_successfully
-      minio-init:
         condition: service_completed_successfully
     image: ${API_IMAGE:?Set immutable image from release manifest}
     pull_policy: always
   api-2:
     restart: unless-stopped
-    networks: *id001
+    networks:
+      supportflow-network: {}
+      proxy-ingress:
+        aliases:
+          - ${DEPLOY_ENV}-api
     logging: *id002
     environment:
-      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: 8080
-      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-servicedesk};Username=${POSTGRES_USER:-servicedesk};Password=${POSTGRES_PASSWORD}
+      Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
+      Ai__Enabled: "false"
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-1440}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to
-        the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      Otp__Key: ${OTP_KEY:?Set OTP_KEY (Base64-encoded 32-byte dedicated key)}
+      Email__Smtp__Host: ${SMTP_HOST:?Set SMTP_HOST for production OTP delivery}
+      Email__Smtp__Port: ${SMTP_PORT:-587}
+      Email__Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      Email__Smtp__UserName: ${SMTP_USERNAME:-}
+      Email__Smtp__Password: ${SMTP_PASSWORD:-}
+      Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
+      Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
+      ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
+      R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
+      R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
+      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
+      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "true"
+      KnowledgeIndex__Enabled: "false"
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     healthcheck:
@@ -155,8 +148,6 @@ services:
       start_period: 15s
     depends_on:
       seed-roles:
-        condition: service_completed_successfully
-      minio-init:
         condition: service_completed_successfully
     image: ${API_IMAGE:?Set immutable image from release manifest}
     pull_policy: always
@@ -165,23 +156,25 @@ services:
     networks: *id001
     logging: *id002
     environment:
-      DOTNET_ENVIRONMENT: Production
-      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-servicedesk};Username=${POSTGRES_USER:-servicedesk};Password=${POSTGRES_PASSWORD}
-      Minio__Endpoint: minio:9000
-      Minio__PublicEndpoint: ${MINIO_PUBLIC_ENDPOINT:?Set MINIO_PUBLIC_ENDPOINT to
-        the externally reachable storage origin}
-      Minio__AccessKey: ${MINIO_APP_ACCESS_KEY}
-      Minio__SecretKey: ${MINIO_APP_SECRET_KEY}
-      Minio__Bucket: ${MINIO_DEFAULT_BUCKET:-servicedesk-attachments}
+      DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
+      Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
+      Ai__Enabled: "false"
+      R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
+      R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
+      R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
+      R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
+      R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
+      R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
+      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
+      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "true"
+      KnowledgeIndex__Enabled: "false"
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     depends_on:
       seed-roles:
-        condition: service_completed_successfully
-      minio-init:
         condition: service_completed_successfully
     image: ${WORKER_IMAGE:?Set immutable image from release manifest}
     pull_policy: always
@@ -197,38 +190,12 @@ services:
       SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     image: ${AI_IMAGE:?Set immutable image from release manifest}
     pull_policy: always
-  web:
-    restart: unless-stopped
-    networks: *id001
-    logging: *id002
-    depends_on:
-    - api-1
-    - api-2
-    image: ${WEB_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
-  gateway:
-    restart: unless-stopped
-    networks: *id001
-    logging: *id002
-    image: nginx:1.27-alpine
-    ports:
-    - ${GATEWAY_PORT:-80}:80
-    - ${STORAGE_BIND_ADDRESS:-127.0.0.1}:${STORAGE_GATEWAY_PORT:-9000}:9000
-    volumes:
-    - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-    - ../nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro
-    depends_on:
-      web:
-        condition: service_started
-      api-1:
-        condition: service_healthy
-      api-2:
-        condition: service_healthy
 networks:
   supportflow-network:
     name: supportflow-${DEPLOY_ENV}-network
+  proxy-ingress:
+    external: true
+    name: supportflow-proxy-ingress
 volumes:
   postgres-data:
     name: supportflow-${DEPLOY_ENV}-postgres-data
-  minio-data:
-    name: supportflow-${DEPLOY_ENV}-minio-data
