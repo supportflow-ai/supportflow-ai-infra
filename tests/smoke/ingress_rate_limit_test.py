@@ -1,10 +1,10 @@
 """Kiểm tra ngân sách ingress trên hai upstream bằng cấu hình NGINX của repo."""
 
 import argparse
+import base64
 import http.client
 import io
 import json
-import socket
 import subprocess
 import time
 import uuid
@@ -45,30 +45,38 @@ class SmokeStack:
             f"X-QA-Backend-Quota: {'yes' if backend_quota else 'no'}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
-        # Use a real TCP client instead of BusyBox nc: half-close the request
-        # stream, then keep the read side open until the server closes its response.
-        socket_client = (
-            "import socket,sys; "
-            "payload=sys.stdin.buffer.read(); "
-            "sock=socket.create_connection(('gateway',80),timeout=10); "
-            "sock.settimeout(10); "
-            "sock.sendall(payload); "
-            "sock.shutdown(socket.SHUT_WR); "
-            "chunks=[]; "
-            "exec(\"while True:\\n chunk=sock.recv(65536)\\n if not chunk: break\\n chunks.append(chunk)\"); "
-            "sys.stdout.buffer.write(b''.join(chunks)); "
-            "sock.close()"
+        # Use Python's HTTPConnection so request framing and response reads
+        # are handled by the standard library, not Docker exec stdin or BusyBox nc.
+        http_client = (
+            "import base64,http.client,sys\\n"
+            "raw=base64.b64decode(sys.argv[1])\\n"
+            "head,body=raw.split(b'\\\\r\\\\n\\\\r\\\\n',1)\\n"
+            "lines=head.decode('iso-8859-1').split('\\\\r\\\\n')\\n"
+            "method,path,_=lines[0].split(' ',2)\\n"
+            "headers={}\\n"
+            "for line in lines[1:]:\\n"
+            " name,value=line.split(':',1)\\n"
+            " headers[name]=value.strip()\\n"
+            "conn=http.client.HTTPConnection('gateway',80,timeout=10)\\n"
+            "conn.request(method,path,body=body,headers=headers)\\n"
+            "response=conn.getresponse()\\n"
+            "output=(f'HTTP/1.1 {response.status} {response.reason}\\\\r\\\\n').encode()\\n"
+            "output+=b''.join(f'{k}: {v}\\\\r\\\\n'.encode() for k,v in response.getheaders())\\n"
+            "output+=b'\\\\r\\\\n'+response.read()\\n"
+            "sys.stdout.buffer.write(output)\\n"
+            "conn.close()"
         )
         command = self.base + [
-            "exec", "-T", client, "python", "-c", socket_client,
+            "exec", "-T", client, "python", "-c", http_client,
+            base64.b64encode(request).decode("ascii"),
         ]
         result = subprocess.run(
-            command, input=request, capture_output=True, check=False, timeout=15,
+            command, capture_output=True, check=False, timeout=15,
         )
         if result.returncode != 0 or not result.stdout:
             stderr = result.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(
-                f"Python socket client không nhận được HTTP response "
+                f"Python HTTP client không nhận được HTTP response "
                 f"(exit={result.returncode}); stderr={stderr or '<empty>'}"
             )
         response = http.client.HTTPResponse(ResponseStream(result.stdout))
