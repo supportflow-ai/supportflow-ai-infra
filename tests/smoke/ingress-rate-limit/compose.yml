@@ -1,6 +1,6 @@
 # Disposable stack. Không publish cổng, không có DB, R2 hoặc volume dữ liệu.
 x-nginx: &nginx
-  image: nginx:stable-alpine
+  image: nginx:1.27-alpine
   pull_policy: never
 
 x-api: &api
