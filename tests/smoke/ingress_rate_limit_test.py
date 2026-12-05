@@ -4,6 +4,7 @@ import argparse
 import http.client
 import io
 import json
+import socket
 import subprocess
 import time
 import uuid
@@ -44,22 +45,31 @@ class SmokeStack:
             f"X-QA-Backend-Quota: {'yes' if backend_quota else 'no'}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode("ascii") + body
-        # BusyBox nc (nginx:1.27-alpine) does not implement OpenBSD's -q option.
-        # -w bounds connection setup and the final read after the peer closes.
+        # Use a real TCP client instead of BusyBox nc: half-close the request
+        # stream, then keep the read side open until the server closes its response.
+        socket_client = (
+            "import socket,sys; "
+            "payload=sys.stdin.buffer.read(); "
+            "sock=socket.create_connection(('gateway',80),timeout=10); "
+            "sock.settimeout(10); "
+            "sock.sendall(payload); "
+            "sock.shutdown(socket.SHUT_WR); "
+            "chunks=[]; "
+            "exec(\"while True:\\n chunk=sock.recv(65536)\\n if not chunk: break\\n chunks.append(chunk)\"); "
+            "sys.stdout.buffer.write(b''.join(chunks)); "
+            "sock.close()"
+        )
         command = self.base + [
-            "exec", "-T", client, "nc", "-w", "10", "gateway", "80",
+            "exec", "-T", client, "python", "-c", socket_client,
         ]
-        # BusyBox nc can return exit code 1 when the peer closes the socket,
-        # even after it has received and emitted a complete HTTP response.
-        # Judge the transport by the captured HTTP response, not nc's exit code.
         result = subprocess.run(
             command, input=request, capture_output=True, check=False, timeout=15,
         )
-        if not result.stdout:
+        if result.returncode != 0 or not result.stdout:
             stderr = result.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(
-                f"nc không nhận được HTTP response (exit={result.returncode}); "
-                f"stderr={stderr or '<empty>'}"
+                f"Python socket client không nhận được HTTP response "
+                f"(exit={result.returncode}); stderr={stderr or '<empty>'}"
             )
         response = http.client.HTTPResponse(ResponseStream(result.stdout))
         response.begin()
