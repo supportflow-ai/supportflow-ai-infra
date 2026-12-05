@@ -181,6 +181,8 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertIn("ssl_certificate_key /etc/nginx/tls/privkey.pem;", config)
         self.assertIn("production-api:8080", config)
         self.assertIn("staging-api:8080", config)
+        self.assertIn("listen 80 default_server;", config)
+        self.assertIn("listen 443 ssl default_server;", config)
         self.assertIn("location ^~ /internal {", config)
 
     def test_backend_uses_r2_credentials_and_real_ai_settings(self):
