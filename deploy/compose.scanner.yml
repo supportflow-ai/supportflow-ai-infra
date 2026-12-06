@@ -5,6 +5,9 @@ services:
     profiles: [scanner]
     restart: unless-stopped
     mem_limit: 2g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks:
       - scanner-network
       - scanner-updates

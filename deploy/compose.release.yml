@@ -4,6 +4,9 @@ services:
   postgres:
     restart: unless-stopped
     mem_limit: 1g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks: &id001
     - supportflow-network
     logging: &id002
@@ -37,7 +40,7 @@ services:
       postgres:
         condition: service_healthy
     image: ${DATABASE_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
+    pull_policy: missing
   seed-roles:
     <<: *migration_job
     command: ["seed-roles"]
@@ -47,6 +50,11 @@ services:
   api-1:
     restart: unless-stopped
     mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       supportflow-network: {}
       proxy-ingress:
@@ -99,10 +107,15 @@ services:
       seed-roles:
         condition: service_completed_successfully
     image: ${API_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
+    pull_policy: missing
   api-2:
     restart: unless-stopped
     mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       supportflow-network: {}
       proxy-ingress:
@@ -155,10 +168,15 @@ services:
       seed-roles:
         condition: service_completed_successfully
     image: ${API_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
+    pull_policy: missing
   worker:
     restart: unless-stopped
     mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks: *id001
     logging: *id002
     environment:
@@ -183,10 +201,21 @@ services:
       seed-roles:
         condition: service_completed_successfully
     image: ${WORKER_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
+    pull_policy: missing
   ai-service:
     restart: unless-stopped
     mem_limit: 1536m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     networks: *id001
     logging: *id002
     environment:
@@ -196,13 +225,13 @@ services:
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
       SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     image: ${AI_IMAGE:?Set immutable image from release manifest}
-    pull_policy: always
+    pull_policy: missing
 networks:
   supportflow-network:
     name: supportflow-${DEPLOY_ENV}-network
   proxy-ingress:
     external: true
-    name: supportflow-proxy-ingress
+    name: supportflow-${DEPLOY_ENV}-ingress
 volumes:
   postgres-data:
     name: supportflow-${DEPLOY_ENV}-postgres-data
