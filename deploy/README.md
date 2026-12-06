@@ -46,16 +46,17 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 
 Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
 
-### 1. Tạo mạng ingress dùng chung (chỉ thực hiện một lần trên EC2)
+### 1. Tạo hai mạng ingress tách biệt cho Production và Staging (chỉ thực hiện một lần trên EC2)
 
-Chọn subnet không trùng các mạng Docker, VPN hoặc LAN trên host. Ví dụ dưới đây dùng gateway `172.29.240.2`; kiểm tra xung đột trước khi chạy:
+Chọn hai subnet riêng không trùng các mạng Docker, VPN hoặc LAN trên host để Production API và Staging API không thể nhìn thấy nhau ở tầng mạng. Ví dụ dưới đây dùng gateway `172.29.240.2` (production) và `172.29.241.2` (staging); kiểm tra xung đột trước khi chạy:
 
 ```bash
-docker network create --driver bridge --subnet 172.29.240.0/28 --ip-range 172.29.240.8/29 supportflow-proxy-ingress
-docker network inspect supportflow-proxy-ingress
+docker network create --driver bridge --subnet 172.29.240.0/28 --ip-range 172.29.240.8/29 supportflow-production-ingress
+docker network create --driver bridge --subnet 172.29.241.0/28 --ip-range 172.29.241.8/29 supportflow-staging-ingress
+docker network inspect supportflow-production-ingress supportflow-staging-ingress
 ```
 
-Mạng này là external network, không thuộc quyền sở hữu của bất kỳ release project nào. Gateway có IPv4 cố định `172.29.240.2`; API Staging và Production gắn alias DNS lần lượt `staging-api` và `production-api` trên cùng mạng. Chỉ API và gateway tham gia ingress. PostgreSQL, Worker và AI Service chỉ nằm trên mạng nội bộ của môi trường tương ứng.
+Hai mạng này là external network, không thuộc quyền sở hữu của bất kỳ release project nào. Gateway tham gia cả hai mạng để định tuyến HTTPS theo tên miền, còn API của mỗi môi trường chỉ tham gia mạng ingress tương ứng (`supportflow-${DEPLOY_ENV}-ingress`). Cần khai báo `ALLOWED_ORIGIN` trong `.env` của từng môi trường để Backend mở CORS đúng origin Vercel; rate-limit ingress được nạp từ `nginx/rate-limit/{http,server,api}/` và sao lưu PostgreSQL định kỳ dùng `scripts/backup_postgres.sh`.
 
 ### 2. Chuẩn bị TLS cho gateway
 
