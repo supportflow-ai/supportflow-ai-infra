@@ -6,9 +6,9 @@ permissions:
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dev]
 
 jobs:
   validate-configs:
@@ -49,6 +49,7 @@ jobs:
             -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
+            -v ${{ github.workspace }}/nginx/rate-limit:/etc/nginx/rate-limit:ro \
             nginx:stable-alpine nginx -t
 
       - name: Preload NGINX and Python images for T-04 fixture

@@ -11,13 +11,14 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 10
 
     steps:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::934526323495:role/GitHubActionsSupportFlowDeployRole
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-southeast-2
 
       - name: Run read-only deep audit
