@@ -3,6 +3,7 @@ name: supportflow-${DEPLOY_ENV:?Set DEPLOY_ENV}
 services:
   postgres:
     restart: unless-stopped
+    mem_limit: 1g
     networks: &id001
     - supportflow-network
     logging: &id002
@@ -45,6 +46,7 @@ services:
         condition: service_completed_successfully
   api-1:
     restart: unless-stopped
+    mem_limit: 512m
     networks:
       supportflow-network: {}
       proxy-ingress:
@@ -55,7 +57,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: 8080
       Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
-      Ai__Enabled: "false"
+      Ai__Enabled: ${AI_ENABLED:-false}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
@@ -67,7 +69,8 @@ services:
       Email__Smtp__Password: ${SMTP_PASSWORD:-}
       Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
+      AllowedOrigins__0: ${ALLOWED_ORIGIN:?Set ALLOWED_ORIGIN for frontend CORS}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
       ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -99,6 +102,7 @@ services:
     pull_policy: always
   api-2:
     restart: unless-stopped
+    mem_limit: 512m
     networks:
       supportflow-network: {}
       proxy-ingress:
@@ -109,7 +113,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: 8080
       Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
-      Ai__Enabled: "false"
+      Ai__Enabled: ${AI_ENABLED:-false}
       Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 bytes)}
       Jwt__Issuer: ${JWT_ISSUER:-supportflow-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-supportflow-api}
@@ -121,7 +125,8 @@ services:
       Email__Smtp__Password: ${SMTP_PASSWORD:-}
       Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
-      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-15}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
+      AllowedOrigins__0: ${ALLOWED_ORIGIN:?Set ALLOWED_ORIGIN for frontend CORS}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
       ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -153,12 +158,13 @@ services:
     pull_policy: always
   worker:
     restart: unless-stopped
+    mem_limit: 512m
     networks: *id001
     logging: *id002
     environment:
       DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
       Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
-      Ai__Enabled: "false"
+      Ai__Enabled: ${AI_ENABLED:-false}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
       R2__AccessKeyId: ${R2_ACCESS_KEY_ID:?Set R2_ACCESS_KEY_ID}
       R2__SecretAccessKey: ${R2_SECRET_ACCESS_KEY:?Set R2_SECRET_ACCESS_KEY}
@@ -180,12 +186,13 @@ services:
     pull_policy: always
   ai-service:
     restart: unless-stopped
+    mem_limit: 1536m
     networks: *id001
     logging: *id002
     environment:
       SUPPORTFLOW_AI_ENVIRONMENT: production
       SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: rule
-      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: local-e5
+      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-local-e5}
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
       SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     image: ${AI_IMAGE:?Set immutable image from release manifest}

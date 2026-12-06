@@ -4,6 +4,7 @@ services:
     image: clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
     profiles: [scanner]
     restart: unless-stopped
+    mem_limit: 2g
     networks:
       - scanner-network
       - scanner-updates
