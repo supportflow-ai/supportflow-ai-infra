@@ -4,6 +4,10 @@ services:
     image: clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
     profiles: [scanner]
     restart: unless-stopped
+    mem_limit: 2g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks:
       - scanner-network
       - scanner-updates

@@ -20,6 +20,8 @@ def assemble(artifacts, release_id, migration, contract_bytes):
         raise ValueError("Release ID không hợp lệ.")
     if not re.fullmatch(r"[0-9]{14}_[A-Za-z0-9_]+", migration):
         raise ValueError("Cần ID migration đầy đủ thuộc image Database đã chọn.")
+    if not contract_bytes:
+        raise ValueError("Nội dung hợp đồng AI không được rỗng.")
     images, sources = {}, {}
     for artifact in artifacts:
         commit = artifact.get("commit", "")

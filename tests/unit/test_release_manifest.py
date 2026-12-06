@@ -138,8 +138,10 @@ class ReleaseComposeTests(unittest.TestCase):
             {value["name"] for value in production["volumes"].values()}))
         self.assertNotEqual(stage["networks"]["supportflow-network"]["name"],
                             production["networks"]["supportflow-network"]["name"])
-        self.assertEqual(stage["networks"]["proxy-ingress"]["name"],
-                         production["networks"]["proxy-ingress"]["name"])
+        self.assertNotEqual(stage["networks"]["proxy-ingress"]["name"],
+                            production["networks"]["proxy-ingress"]["name"])
+        self.assertEqual(stage["networks"]["proxy-ingress"]["name"], "supportflow-staging-ingress")
+        self.assertEqual(production["networks"]["proxy-ingress"]["name"], "supportflow-production-ingress")
         self.assertTrue(stage["networks"]["proxy-ingress"]["external"])
         self.assertTrue(production["networks"]["proxy-ingress"]["external"])
 
@@ -150,7 +152,7 @@ class ReleaseComposeTests(unittest.TestCase):
                            if "proxy-ingress" in service.get("networks", {})}
         self.assertEqual(ingress_members, {"api-1", "api-2"})
         self.assertTrue(config["networks"]["proxy-ingress"]["external"])
-        self.assertEqual(config["networks"]["proxy-ingress"]["name"], "supportflow-proxy-ingress")
+        self.assertEqual(config["networks"]["proxy-ingress"]["name"], "supportflow-staging-ingress")
         self.assertNotIn("gateway", services)
         self.assertNotIn("web", services)
         for name in ("api-1", "api-2"):
@@ -165,11 +167,12 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("production", "deploy/compose.gateway.yml",
                              GATEWAY_IPV4="172.29.240.2", TLS_CERT_DIR="/tmp/test-tls")
         gateway = config["services"]["gateway"]
-        self.assertEqual(gateway["networks"]["proxy-ingress"]["ipv4_address"], "172.29.240.2")
-        self.assertEqual(set(gateway["networks"]), {"proxy-ingress"})
+        self.assertEqual(gateway["networks"]["production-ingress"]["ipv4_address"], "172.29.240.2")
+        self.assertEqual(set(gateway["networks"]), {"production-ingress", "staging-ingress"})
         self.assertEqual([(port["target"], port["published"]) for port in gateway["ports"]],
                          [(80, "80"), (443, "443")])
-        self.assertTrue(config["networks"]["proxy-ingress"]["external"])
+        self.assertTrue(config["networks"]["production-ingress"]["external"])
+        self.assertTrue(config["networks"]["staging-ingress"]["external"])
 
     def test_gateway_routes_both_api_hosts_over_tls_and_overwrites_forwarded_for(self):
         config = (ROOT / "nginx/conf.d/default.conf").read_text(encoding="utf-8")
