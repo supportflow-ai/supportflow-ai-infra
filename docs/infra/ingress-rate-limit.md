@@ -1,6 +1,6 @@
 # Thử nghiệm T-04 cho gateway NGINX
 
-T-04 dùng hai vùng bộ nhớ dùng chung giữa các worker NGINX. Khóa là địa chỉ kết nối tới gateway. POST đăng ký, đăng nhập, quên mật khẩu, đặt lại mật khẩu và revoke cùng dùng ngân sách auth. POST refresh dùng ngân sách riêng. Các phương thức và route khác nằm ngoài phạm vi hai ngân sách này. Quota theo email hiện nằm riêng trên từng API. Lockout, quota email và quota IP của Backend tiếp tục hoạt động.
+T-04 ban đầu thử hai vùng auth/refresh; cấu hình production hiện hành (`nginx/rate-limit/{http,server,api}/`) nạp tự động **ba vùng** dùng chung giữa các worker NGINX: `supportflow_auth` (`10r/m`, `burst=5`), `supportflow_refresh` (`30r/m`, `burst=10`) và `supportflow_api` (`60r/m`, `burst=30` cho toàn bộ API). Khóa là địa chỉ kết nối tới gateway. Lockout, quota email và quota IP của Backend tiếp tục hoạt động song song.
 
 ## Chạy QA cách ly
 

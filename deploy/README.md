@@ -79,7 +79,7 @@ Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
-- `REVERSE_PROXY_GATEWAY_IPV4=172.29.240.2`, trùng địa chỉ gateway cố định.
+- `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
 - Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 

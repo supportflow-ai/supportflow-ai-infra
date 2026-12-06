@@ -6,12 +6,12 @@ Bản đối chiếu 21/11/2026 ở Infra `df08561`. Tài liệu mô tả cấu 
 
 | Hồ sơ | Lệnh chạy từ gốc Infra dùng các tham số | Nguồn image và phạm vi |
 | --- | --- | --- |
-| Local phụ trợ | `--env-file .env -f docker-compose.yml -p supportflow-infra` | PostgreSQL 17 + pgvector, MinIO và Mailpit. API/Web/AI chạy riêng trên máy nếu cần. Tệp mẫu `example.env`. [Chạy và dừng local](infra/local-development.md) |
+| Local phụ trợ | `--env-file .env -f docker-compose.yml -p supportflow-infra` | PostgreSQL 17 + pgvector và Mailpit (lưu trữ tệp dùng Cloudflare R2). API/Web/AI chạy riêng trên máy nếu cần. Tệp mẫu `example.env`. [Chạy và dừng local](infra/local-development.md) |
 | System build | `--env-file deploy/.env -f deploy/compose.system.yml -p supportflow-system` | Build Backend, Web và AI từ checkout cạnh Infra. Ghi SHA và thay đổi local. Tệp mẫu `deploy/example.env`. Kiểm gateway và từng dịch vụ. [Thử system](../deploy/README.md#thử-toàn-hệ-thống-từ-checkout) |
-| CI smoke | `--env-file .env.local.example -f compose.yaml -f compose.local.yaml` | Override build Backend/Web từ nguồn của workflow. Dùng stack dùng một lần với PostgreSQL/MinIO, Migrator, Worker và gateway. Stack CI smoke hiện không có AI Service. [Workflow](../.github/workflows/ci.yml) |
+| CI smoke | `--env-file .env.local.example -f compose.yaml -f compose.local.yaml` | Override build Backend/Web từ nguồn của workflow. Dùng stack dùng một lần với PostgreSQL, Migrator, Worker và gateway (không dùng MinIO). Stack CI smoke hiện không có AI Service. [Workflow](../.github/workflows/ci.yml) |
 | Staging/production | `--env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml` | Lấy năm image ứng dụng đã công bố theo digest. Project, mạng và volume theo `DEPLOY_ENV`. [Triển khai release](../deploy/README.md#staging-và-production-theo-digest) |
 
-Compose system giữ Knowledge Index bật để phục vụ smoke liên kho; Compose release mặc định đặt `Ai__Enabled=false` và `KnowledgeIndex__Enabled=false` cho lần ra mắt cơ bản. Cấu hình release vẫn dùng AI service nội bộ với provider `rule` và embedding `local-e5`, nhưng không bật khả năng phân loại hoặc lập chỉ mục từ Backend. Thay riêng image AI không thay các cờ này. Bật AI cho ứng viên `AI-02` cần quyết định riêng, kiểm artifact model, provider thực chạy và luồng có người duyệt. Readiness chỉ kiểm năng lực của tiến trình. [Runtime Knowledge](infra/knowledge-index-runtime.md) · [Nghiệm thu MVP](project/mvp.md)
+Compose system giữ Knowledge Index bật để phục vụ smoke liên kho; Compose release tham số hóa `Ai__Enabled` (`AI_ENABLED`, mặc định `false`) và `SUPPORTFLOW_AI_EMBEDDING_PROVIDER` (`AI_EMBEDDING_PROVIDER`, mặc định `local-e5`; có thể đặt `noop` khi `KnowledgeIndex__Enabled=false` để tiết kiệm ~1.5 GB RAM). Bật AI cho ứng viên `AI-02` cần quyết định riêng, kiểm artifact model, provider thực chạy và luồng có người duyệt. Readiness chỉ kiểm năng lực của tiến trình. [Runtime Knowledge](infra/knowledge-index-runtime.md) · [Nghiệm thu MVP](project/mvp.md)
 
 ## Ba loại mốc phiên bản
 
