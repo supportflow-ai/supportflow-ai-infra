@@ -28,10 +28,10 @@ class R2BackupScriptTests(unittest.TestCase):
         self.assertIn("pg_restore --list", self.backup)
 
     def test_backup_uploads_and_verifies_archive_before_publishing_manifest(self):
-        archive_upload = self.backup.index("put-object")
+        archive_upload = self.backup.index('aws s3 cp "$ENCRYPTED_FILE"')
         remote_download = self.backup.index("get-object")
         remote_checksum = self.backup.index("REMOTE_SHA256")
-        manifest_upload = self.backup.rindex("put-object")
+        manifest_upload = self.backup.index('aws s3 cp "$MANIFEST_FILE"')
         self.assertLess(archive_upload, remote_download)
         self.assertLess(remote_download, remote_checksum)
         self.assertLess(remote_checksum, manifest_upload)
