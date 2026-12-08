@@ -132,6 +132,24 @@ Dừng nếu `check-production` lỗi. Thực hiện cấp quản trị viên đ
 
 R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chỉ route API; frontend production/staging tiếp tục được phân phối bởi Vercel qua các domain frontend riêng. Storage được truy cập trực tiếp từ trình duyệt theo presigned URL. [Compose release](compose.release.yml)
 
+## Triển khai AI Service trên VM riêng
+
+Dùng [compose.ai-vm.yml](compose.ai-vm.yml) trên AI VM, không dùng Backend release Compose. Tạo env file ngoài Git từ [ai-vm.env.example](ai-vm.env.example), đặt `AI_DEPLOY_ENV`, `AI_BIND_ADDRESS` là địa chỉ interface WireGuard của AI VM và `AI_S2S_BEARER_TOKEN` riêng cho môi trường. Lấy `AI_IMAGE` từ `releases/RELEASE_ID/images.env` đã được duyệt; không dùng tag hoặc digest tự đoán.
+
+Backend env của cùng môi trường phải đặt `AI_SERVICE_BASE_URL=http://<AI_BIND_ADDRESS>:8000` và cùng service token. Chỉ mở firewall từ địa chỉ WireGuard của Backend tới AI VM trên TCP 8000; không mở cổng này trên public interface hoặc Security Group Internet. AI VM không nhận database connection string, không truy cập PostgreSQL và không sở hữu nghiệp vụ/phân quyền.
+
+Nếu Staging và Production dùng chung một VM vật lý, phải tách thành hai Compose project, hai địa chỉ/port bind riêng trên WireGuard và hai service token độc lập. Không dùng chung một AI process/token giữa hai môi trường. Cấu hình ví dụ dùng `rule` chỉ cho smoke hiện tại; không được coi là mô hình ML đã đạt AI-02/AI-07.
+
+```bash
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml config --quiet
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml pull
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml up -d
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml ps
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml exec -T ai-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=3)'
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml exec -T ai-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/embedding", timeout=3)'
+```
+
+Kiểm tra lần lượt service readiness, embedding readiness, truy cập từ Backend qua WireGuard và Bearer authentication. Ghi image digest, AI source SHA, model/provider, token secret reference (không ghi giá trị), địa chỉ private và kết quả smoke vào release evidence. Hiện workflow release chưa tự động provision/deploy AI VM; các lệnh trên là bước vận hành riêng và phải được xác minh trước khi bật `AI_ENABLED`.
 ## Scanner ClamAV cho ứng viên R2
 
 Overlay [compose.scanner.yml](compose.scanner.yml) dùng chung cho `compose.system.yml` và `compose.release.yml`; bật bằng `--profile scanner`. Image scanner được ghim digest riêng, không thay năm image trong manifest phát hành. Scanner không publish cổng 3310; chỉ API và Worker cùng tham gia mạng `scanner-network` internal. Bridge `scanner-updates` chỉ dành cho scanner tải chữ ký. Volume `clamav-signatures` tách theo project, giữ chữ ký qua lần khởi động lại.
