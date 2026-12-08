@@ -1,6 +1,35 @@
 # Standalone release stack: application images must come from images.env.
 name: supportflow-${DEPLOY_ENV:?Set DEPLOY_ENV}
 services:
+  clamav:
+    image: clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
+    restart: unless-stopped
+    mem_limit: 2g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - scanner-network
+      - scanner-updates
+    volumes:
+      - clamav-signatures:/var/lib/clamav
+      - type: bind
+        source: ${CLAMAV_CONFIG_PATH:?Set absolute path to installed clamd.conf}
+        target: /etc/clamav/clamd.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'nPING\\n' | nc -w 2 127.0.0.1 3310 | grep -qx PONG"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
   postgres:
     restart: unless-stopped
     mem_limit: 1g
@@ -57,6 +86,7 @@ services:
       - ALL
     networks:
       supportflow-network: {}
+      scanner-network: {}
       proxy-ingress:
         aliases:
           - ${DEPLOY_ENV}-api
@@ -87,8 +117,8 @@ services:
       R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
       R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
-      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
-      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__MalwareScanning__Host: clamav
+      Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: ${AI_SERVICE_BASE_URL:?Set private AI_SERVICE_BASE_URL}
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
@@ -106,6 +136,8 @@ services:
     depends_on:
       seed-roles:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     image: ${API_IMAGE:?Set immutable image from release manifest}
     pull_policy: missing
   api-2:
@@ -118,6 +150,7 @@ services:
       - ALL
     networks:
       supportflow-network: {}
+      scanner-network: {}
       proxy-ingress:
         aliases:
           - ${DEPLOY_ENV}-api
@@ -148,8 +181,8 @@ services:
       R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
       R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
-      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
-      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__MalwareScanning__Host: clamav
+      Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: ${AI_SERVICE_BASE_URL:?Set private AI_SERVICE_BASE_URL}
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
@@ -167,6 +200,8 @@ services:
     depends_on:
       seed-roles:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     image: ${API_IMAGE:?Set immutable image from release manifest}
     pull_policy: missing
   worker:
@@ -177,7 +212,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    networks: *id001
+    networks:
+      - supportflow-network
+      - scanner-network
     logging: *id002
     environment:
       DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
@@ -189,8 +226,8 @@ services:
       R2__Bucket: ${R2_BUCKET:?Set R2_BUCKET}
       R2__UploadExpirySeconds: ${ATTACHMENT_UPLOAD_TTL_SECONDS:-900}
       R2__DownloadExpirySeconds: ${ATTACHMENT_DOWNLOAD_TTL_SECONDS:-300}
-      Attachments__MalwareScanning__Host: ${ATTACHMENT_SCANNER_HOST:-}
-      Attachments__MalwareScanning__Port: ${ATTACHMENT_SCANNER_PORT:-3310}
+      Attachments__MalwareScanning__Host: clamav
+      Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: ${AI_SERVICE_BASE_URL:?Set private AI_SERVICE_BASE_URL}
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
@@ -200,6 +237,8 @@ services:
     depends_on:
       seed-roles:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     image: ${WORKER_IMAGE:?Set immutable image from release manifest}
     pull_policy: missing
 
@@ -209,6 +248,13 @@ networks:
   proxy-ingress:
     external: true
     name: supportflow-${DEPLOY_ENV}-ingress
+  scanner-network:
+    name: supportflow-${DEPLOY_ENV}-scanner
+    internal: true
+  scanner-updates:
+    name: supportflow-${DEPLOY_ENV}-scanner-updates
 volumes:
+  clamav-signatures:
+    name: supportflow-${DEPLOY_ENV}-clamav-signatures
   postgres-data:
     name: supportflow-${DEPLOY_ENV}-postgres-data
