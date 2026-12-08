@@ -203,7 +203,7 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             self.assertEqual(
                 services[name]["environment"]["Ai__Endpoint"],
-                "https://ai.internal.example:8000",
+                "http://ai.internal.example:8000",
             )
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
@@ -265,9 +265,9 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
-            self.assertEqual(config["Ai__Endpoint"], "https://ai.internal.example:8000")
+            self.assertEqual(config["Ai__Endpoint"], "http://ai.internal.example:8000")
             self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__Endpoint"], "https://ai.internal.example:8000")
+            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai.internal.example:8000")
             self.assertEqual(config["Ai__Enabled"], "false")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
