@@ -261,7 +261,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
     def test_release_uses_remote_ai_endpoint_and_keeps_ai_features_disabled(self):
         services = self.config("staging")["services"]
-        self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\\.8\\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
+        self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
         self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
