@@ -33,6 +33,9 @@ jobs:
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
 
+      - name: Validate separate AI VM Compose syntax
+        run: docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
+
       - name: Create ephemeral TLS certificate for NGINX syntax validation
         run: |
           mkdir -p "$RUNNER_TEMP/nginx-tls"
