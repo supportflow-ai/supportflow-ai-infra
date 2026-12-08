@@ -109,6 +109,7 @@ CI xanh không thay thế kiểm tra presigned PUT → confirm → presigned GET
 - [Ranh giới các repository](docs/infra/repository-boundaries.md)
 - [Hướng dẫn phát triển local](docs/infra/local-development.md)
 - [Sổ tay vận hành](docs/infra/operations-runbook.md)
+- [Backup PostgreSQL mã hóa lên R2 và restore cô lập](docs/infra/r2-backup-restore.md)
 - [Triển khai system/release](deploy/README.md)
 - [Release, storage và rollback](docs/release-and-storage.md)
 - [Kế hoạch R2](docs/infra/r2-storage-plan.md)
