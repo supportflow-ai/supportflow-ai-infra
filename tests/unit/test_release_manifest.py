@@ -74,7 +74,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
     def test_application_services_have_no_sibling_build_context(self):
         config = self.config("staging")
-        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "ai-service"):
+        for name in ("api-1", "api-2", "worker", "migration", "seed-roles"):
             with self.subTest(service=name):
                 service = config["services"][name]
                 self.assertNotIn("build", service)
@@ -199,8 +199,12 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertFalse(any(key.startswith("Minio__") for key in env))
         self.assertNotIn("minio", services)
         self.assertNotIn("minio-init", services)
-        self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
-        self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
+        self.assertNotIn("ai-service", services)
+        for name in ("api-1", "api-2", "worker"):
+            self.assertEqual(
+                services[name]["environment"]["Ai__Endpoint"],
+                "https://ai.internal.example:8000",
+            )
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
         services = self.config(
@@ -255,19 +259,18 @@ class ReleaseComposeTests(unittest.TestCase):
                 if gateway:
                     self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
-    def test_release_keeps_knowledge_index_off_and_ai_private_with_cpu_embeddings(self):
+    def test_release_uses_remote_ai_endpoint_and_keeps_ai_features_disabled(self):
         services = self.config("staging")["services"]
-        self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
-        ai = services["ai-service"]
-        self.assertNotIn("ports", ai)
-        self.assertEqual(ai["environment"]["SUPPORTFLOW_AI_EMBEDDING_PROVIDER"], "local-e5")
+        self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\\.8\\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
+        self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
+            self.assertEqual(config["Ai__Endpoint"], "https://ai.internal.example:8000")
             self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
+            self.assertEqual(config["KnowledgeIndex__Endpoint"], "https://ai.internal.example:8000")
             self.assertEqual(config["Ai__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__BearerToken"],
-                             ai["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"])
+            self.assertTrue(config["Ai__BearerToken"])
+            self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 
 
 if __name__ == "__main__":
