@@ -5,7 +5,7 @@ import test_release_manifest as manifests
 
 
 class ScannerComposeTests(unittest.TestCase):
-    def test_overlay_is_private_persistent_and_wired_for_both_stacks(self):
+    def test_overlay_is_private_persistent_and_wired_for_source_stack(self):
         checker = manifests.ReleaseComposeTests()
         for stack in ('system',):
             with self.subTest(stack=stack):
