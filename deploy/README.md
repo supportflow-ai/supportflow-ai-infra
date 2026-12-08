@@ -152,9 +152,9 @@ docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images
 Kiểm tra lần lượt service readiness, embedding readiness, truy cập từ Backend qua WireGuard và Bearer authentication. Ghi image digest, AI source SHA, model/provider, token secret reference (không ghi giá trị), địa chỉ private và kết quả smoke vào release evidence. Hiện workflow release chưa tự động provision/deploy AI VM; các lệnh trên là bước vận hành riêng và phải được xác minh trước khi bật `AI_ENABLED`.
 ## Scanner ClamAV cho ứng viên R2
 
-Overlay [compose.scanner.yml](compose.scanner.yml) dùng chung cho `compose.system.yml` và `compose.release.yml`; bật bằng `--profile scanner`. Image scanner được ghim digest riêng, không thay năm image trong manifest phát hành. Scanner không publish cổng 3310; chỉ API và Worker cùng tham gia mạng `scanner-network` internal. Bridge `scanner-updates` chỉ dành cho scanner tải chữ ký. Volume `clamav-signatures` tách theo project, giữ chữ ký qua lần khởi động lại.
+Release stack đã tích hợp ClamAV bắt buộc trực tiếp trong [compose.release.yml](compose.release.yml); không dùng profile/overlay cho Staging hoặc Production. API-1, API-2 và Worker chỉ được khởi động sau khi ClamAV healthy. Scanner không publish cổng 3310; chỉ API/Worker và scanner tham gia mạng `scanner-network` internal. Riêng scanner có thêm bridge `scanner-updates` để tải chữ ký. Volume chữ ký tách theo môi trường. Overlay [compose.scanner.yml](compose.scanner.yml) chỉ còn dành cho `compose.system.yml` khi phát triển từ source.
 
-Đặt `CLAMAV_CONFIG_PATH` trong tệp env ngoài Git thành **đường dẫn tuyệt đối tới tệp** `config/clamav/clamd.conf` của đúng checkout backend ứng viên. Release không cần checkout để chạy image ứng dụng nhưng cần cung cấp tệp cấu hình này từ đúng SHA đã chọn; đối chiếu nội dung/hash trước khi chạy. Không lấy nhầm checkout anh em mặc định. Bind mount chỉ đọc và `create_host_path: false` ngăn Docker tự tạo thư mục khi thiếu tệp. Overlay tự nối cả hai API và Worker tới `clamav:3310`, giữ các dependency migration/seed sẵn có.
+Đặt `CLAMAV_CONFIG_PATH` trong tệp env ngoài Git thành **đường dẫn tuyệt đối tới tệp** `config/clamav/clamd.conf` của đúng checkout backend ứng viên. Release không cần checkout để chạy image ứng dụng nhưng cần cung cấp tệp cấu hình này từ đúng SHA đã chọn; đối chiếu nội dung/hash trước khi chạy. Không lấy nhầm checkout anh em mặc định. Bind mount chỉ đọc và `create_host_path: false` ngăn Docker tự tạo thư mục khi thiếu tệp. Overlay system nối hai API và Worker tới `clamav:3310`; release stack đã khai báo sẵn scanner và dependency health.
 
 Từ gốc repo, kiểm cấu hình mà không in bí mật. Các lệnh khởi động chỉ dùng sau khi xác minh Docker context, project và đích đã được giao:
 
@@ -165,9 +165,9 @@ docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/com
 docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner ps clamav
 docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner logs --tail 100 clamav
 
-# Stack release: giữ cùng env, manifest, project và overlay trong mọi lệnh tiếp theo
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner config --quiet
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner up -d --no-deps clamav
+# Stack release: ClamAV là dependency bắt buộc, không thêm overlay/profile
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d clamav
 ```
 
 Gate scanner gồm hai bước riêng: (1) freshclam tải/cập nhật chữ ký thành công trên đích hiện tại, có phiên bản và thời gian cập nhật; (2) clamd nạp bộ chữ ký đó và trả `PONG` qua IPv4 `127.0.0.1:3310`. Healthcheck kiểm bước daemon bằng `nPING`/`PONG`, tránh probe `localhost` có thể chọn IPv6. Tải chữ ký xong chưa chứng minh daemon sẵn sàng; `PONG` riêng lẻ cũng chưa chứng minh chữ ký còn mới. Image có sẵn chữ ký; nếu freshclam cập nhật lúc daemon đang khởi động và báo không notify được socket, daemon có thể đang nạp bản cũ. Gửi `nVERSION` qua cùng TCP và đối chiếu phiên bản daily với log freshclam; nếu lệch, gửi `nRELOAD`, đợi log reload hoàn tất rồi kiểm `nVERSION` lại. `RELOADING` chỉ là chấp nhận yêu cầu, chưa phải hoàn tất. Lần đầu tải có thể lâu hơn `start_period: 10m`; nếu tải lỗi, bị giới hạn hoặc hết thời gian thì dừng gate, xử lý rồi kiểm lại, không dùng kết quả cũ làm ready. Ghi image digest, hash cấu hình, project, thời điểm, chữ ký và trạng thái health của chính lần chạy này.

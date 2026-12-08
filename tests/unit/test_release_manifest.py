@@ -63,6 +63,7 @@ class ReleaseComposeTests(unittest.TestCase):
             env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
             env.pop(variable, None)
+        env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
@@ -230,6 +231,38 @@ class ReleaseComposeTests(unittest.TestCase):
                 services["api-1"]["environment"]["Database__ConnectionString"],
             )
         self.assertNotIn("servicedesk_app", migration)
+
+    def test_release_requires_private_healthy_clamav_for_api_and_worker(self):
+        config = self.config("staging")
+        services = config["services"]
+        scanner = services["clamav"]
+        self.assertEqual(scanner["image"], "clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614")
+        self.assertNotIn("ports", scanner)
+        self.assertEqual(set(scanner["networks"]), {"scanner-network", "scanner-updates"})
+        self.assertTrue(config["networks"]["scanner-network"]["internal"])
+        self.assertEqual(scanner["volumes"][0]["target"], "/var/lib/clamav")
+        self.assertEqual(scanner["volumes"][1]["target"], "/etc/clamav/clamd.conf")
+        self.assertTrue(scanner["volumes"][1]["read_only"])
+        for name in ("api-1", "api-2", "worker"):
+            service = services[name]
+            self.assertIn("scanner-network", service["networks"])
+            self.assertEqual(service["environment"]["Attachments__MalwareScanning__Host"], "clamav")
+            self.assertEqual(service["environment"]["Attachments__MalwareScanning__Port"], "3310")
+            self.assertEqual(service["depends_on"]["clamav"]["condition"], "service_healthy")
+        self.assertNotIn("scanner-network", services["postgres"]["networks"])
+        self.assertNotIn("scanner-updates", services["api-1"]["networks"])
+        self.assertNotIn("scanner-updates", services["worker"]["networks"])
+
+    def test_release_fails_compose_validation_without_clamav_config_path(self):
+        env = dict(os.environ, DEPLOY_ENV="staging", CLAMAV_CONFIG_PATH="")
+        for image, (variable, _) in release.IMAGES.items():
+            env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/example.env",
+             "-f", "deploy/compose.release.yml", "config", "--quiet"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLAMAV_CONFIG_PATH", result.stderr)
 
     def test_release_keeps_ai_capabilities_disabled(self):
         services = self.config("staging")["services"]
