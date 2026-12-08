@@ -37,12 +37,13 @@ class ScannerComposeTests(unittest.TestCase):
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Host'], 'clamav')
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Port'], '3310')
                     self.assertEqual(service['environment']['Attachments__OrphanRetentionHours'], '')
-                for name in ('ai-service', 'postgres'):
-                    self.assertNotIn('scanner-network', config['services'][name]['networks'])
+                self.assertNotIn('scanner-network', config['services']['postgres']['networks'])
                 if stack == 'system':
+                    self.assertNotIn('scanner-network', config['services']['ai-service']['networks'])
                     for name in ('gateway', 'web'):
                         self.assertNotIn('scanner-network', config['services'][name]['networks'])
                 else:
+                    self.assertNotIn('ai-service', config['services'])
                     self.assertNotIn('gateway', config['services'])
                     self.assertNotIn('web', config['services'])
 
