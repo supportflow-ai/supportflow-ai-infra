@@ -269,6 +269,7 @@ jobs:
           if [[ -z "$R2_ENDPOINT" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" || -z "$R2_BUCKET" ]]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::warning::R2 live smoke skipped: CI credentials are not configured"
+            echo "R2 live smoke: SKIPPED (CI credentials are not configured)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
