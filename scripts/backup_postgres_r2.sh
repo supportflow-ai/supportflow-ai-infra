@@ -30,7 +30,7 @@ umask 077
   exit 2
 }
 
-for command in docker aws age python3 sha256sum; do
+for command in docker aws age python3 sha256sum awk wc cmp; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "Required command not found: $command" >&2
     exit 127
