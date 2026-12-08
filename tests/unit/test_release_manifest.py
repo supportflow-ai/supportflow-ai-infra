@@ -281,9 +281,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('echo "R2 live smoke: SKIPPED (CI credentials are not configured)." >> "$GITHUB_STEP_SUMMARY"', gate)
         self.assertIn("R2 live smoke skipped: CI credentials are not configured", gate)
         self.assertIn("exit 0", gate)
+        lines = gate.splitlines()
         for step in ("Install AWS CLI", "Validate R2 credential formatting", "Verify R2 put, head, get and delete"):
-            section = gate.split(f"- name: {step}", 1)[1]
-            self.assertIn("if: steps.gate.outputs.configured == 'true'", section.split("\\n      - name:", 1)[0])
+            index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step}")
+            self.assertEqual(lines[index + 1].strip(), "if: steps.gate.outputs.configured == 'true'")
 
 
 
