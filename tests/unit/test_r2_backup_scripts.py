@@ -22,7 +22,7 @@ class R2BackupScriptTests(unittest.TestCase):
             "AGE_RECIPIENT",
         ):
             with self.subTest(setting=setting):
-                self.assertIn(f'"\${{{setting}:?', self.backup)
+                self.assertIn('"' + '$' + '{' + setting + ':?', self.backup)
         self.assertIn('[[ "$R2_ENDPOINT" == https://* ]]', self.backup)
         self.assertIn('age --recipient "$AGE_RECIPIENT"', self.backup)
         self.assertIn("pg_restore --list", self.backup)
