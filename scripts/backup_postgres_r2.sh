@@ -107,9 +107,9 @@ with open(path, "w", encoding="utf-8") as output:
 PY
 
 echo "Uploading encrypted archive to dedicated R2 backup bucket"
-aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto \
-  --bucket "$R2_BACKUP_BUCKET" --key "$ARCHIVE_KEY" \
-  --body "$ENCRYPTED_FILE" --content-type application/octet-stream >/dev/null
+aws s3 cp "$ENCRYPTED_FILE" "s3://$R2_BACKUP_BUCKET/$ARCHIVE_KEY" \
+  --endpoint-url "$R2_ENDPOINT" --region auto \
+  --content-type application/octet-stream --only-show-errors
 
 echo "Downloading archive back and verifying its SHA-256"
 aws s3api get-object --endpoint-url "$R2_ENDPOINT" --region auto \
@@ -121,9 +121,9 @@ REMOTE_SHA256="$(sha256sum "$REMOTE_FILE" | awk '{print $1}')"
 }
 
 # Publish the manifest last. Consumers must ignore archives without this marker.
-aws s3api put-object --endpoint-url "$R2_ENDPOINT" --region auto \
-  --bucket "$R2_BACKUP_BUCKET" --key "$MANIFEST_KEY" \
-  --body "$MANIFEST_FILE" --content-type application/json >/dev/null
+aws s3 cp "$MANIFEST_FILE" "s3://$R2_BACKUP_BUCKET/$MANIFEST_KEY" \
+  --endpoint-url "$R2_ENDPOINT" --region auto \
+  --content-type application/json --only-show-errors
 aws s3api get-object --endpoint-url "$R2_ENDPOINT" --region auto \
   --bucket "$R2_BACKUP_BUCKET" --key "$MANIFEST_KEY" "$REMOTE_MANIFEST" >/dev/null
 cmp --silent "$MANIFEST_FILE" "$REMOTE_MANIFEST"
