@@ -142,8 +142,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     r2_bucket = require_environment("R2_BUCKET")
     backup_bucket = require_environment("AWS_BACKUP_BUCKET")
     aws_region = os.environ.get("AWS_REGION", "ap-southeast-2")
-    if backup_bucket == r2_bucket:
-        raise RuntimeError("AWS backup bucket must be different from the source R2 bucket")
+    if not r2_endpoint.startswith("https://"):
+        raise ValueError("R2_ENDPOINT must use HTTPS")
 
     try:
         import boto3
@@ -157,7 +157,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("AWS_BACKUP_ROLE_ARN must be an IAM role ARN in the standard AWS partition")
 
     source_session = boto3.Session()
-    source_account = source_session.client("sts").get_caller_identity()["Account"]
+    source_account = source_session.client("sts", region_name=aws_region).get_caller_identity()["Account"]
     target_account = match.group(1)
     if source_account == target_account:
         raise RuntimeError("AWS backup role must belong to a different AWS account than the source host")
