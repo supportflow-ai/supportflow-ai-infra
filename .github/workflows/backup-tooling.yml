@@ -1,0 +1,33 @@
+name: Backup Tooling CI
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - 'scripts/backup_recovery_point.py'
+      - 'tests/unit/test_backup_recovery_point.py'
+      - 'requirements-backup.txt'
+      - '.github/workflows/backup-tooling.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/backup_recovery_point.py'
+      - 'tests/unit/test_backup_recovery_point.py'
+      - 'requirements-backup.txt'
+      - '.github/workflows/backup-tooling.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile backup utility
+        run: python -m py_compile scripts/backup_recovery_point.py
+      - name: Run backup utility unit tests
+        run: python -m unittest tests.unit.test_backup_recovery_point -v
