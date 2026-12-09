@@ -30,4 +30,4 @@ jobs:
       - name: Compile backup utility
         run: python -m py_compile scripts/backup_recovery_point.py
       - name: Run backup utility unit tests
-        run: python -m unittest tests.unit.test_backup_recovery_point -v
+        run: python -m unittest discover -s tests/unit -p 'test_backup_recovery_point.py' -v
