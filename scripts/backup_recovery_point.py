@@ -139,7 +139,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("Install boto3 and botocore from requirements-backup.txt") from exc
 
     backup_role_arn = require_environment("AWS_BACKUP_ROLE_ARN")
-    match = re.fullmatch(r"arn:aws:iam::(\\d{12}):role/.+", backup_role_arn)
+    match = re.fullmatch(r"arn:aws:iam::(\d{12}):role/.+", backup_role_arn)
     if not match:
         raise ValueError("AWS_BACKUP_ROLE_ARN must be an IAM role ARN in the standard AWS partition")
 
