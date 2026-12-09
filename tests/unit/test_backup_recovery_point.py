@@ -1,4 +1,5 @@
 import io
+import hashlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,23 +40,40 @@ class BackupRecoveryPointTests(unittest.TestCase):
 
     def test_verifies_s3_size_and_sha_metadata(self):
         client = Mock()
+        payload = b"hello world!"
+        digest = hashlib.sha256(payload).hexdigest()
         client.head_object.return_value = {
-            "ContentLength": 12,
-            "Metadata": {"sha256": "a" * 64},
+            "ContentLength": len(payload),
+            "Metadata": {"sha256": digest},
         }
-        verify_uploaded_object(client, "backup-bucket", "path/object", 12, "a" * 64)
+        client.get_object.return_value = {"Body": io.BytesIO(payload)}
+        verify_uploaded_object(client, "backup-bucket", "path/object", len(payload), digest)
 
     def test_rejects_s3_size_mismatch(self):
         client = Mock()
-        client.head_object.return_value = {"ContentLength": 11, "Metadata": {"sha256": "a" * 64}}
+        payload = b"hello world!"
+        digest = hashlib.sha256(payload).hexdigest()
+        client.head_object.return_value = {"ContentLength": len(payload) - 1, "Metadata": {"sha256": digest}}
         with self.assertRaises(RuntimeError):
-            verify_uploaded_object(client, "backup-bucket", "path/object", 12, "a" * 64)
+            verify_uploaded_object(client, "backup-bucket", "path/object", len(payload), digest)
 
     def test_rejects_s3_checksum_metadata_mismatch(self):
         client = Mock()
-        client.head_object.return_value = {"ContentLength": 12, "Metadata": {"sha256": "b" * 64}}
+        payload = b"hello world!"
+        digest = hashlib.sha256(payload).hexdigest()
+        client.head_object.return_value = {"ContentLength": len(payload), "Metadata": {"sha256": "b" * 64}}
         with self.assertRaises(RuntimeError):
-            verify_uploaded_object(client, "backup-bucket", "path/object", 12, "a" * 64)
+            verify_uploaded_object(client, "backup-bucket", "path/object", len(payload), digest)
+
+    def test_rejects_s3_readback_content_mismatch(self):
+        client = Mock()
+        expected = b"hello world!"
+        different = b"hello world?"
+        digest = hashlib.sha256(expected).hexdigest()
+        client.head_object.return_value = {"ContentLength": len(expected), "Metadata": {"sha256": digest}}
+        client.get_object.return_value = {"Body": io.BytesIO(different)}
+        with self.assertRaises(RuntimeError):
+            verify_uploaded_object(client, "backup-bucket", "path/object", len(expected), digest)
 
 
 if __name__ == "__main__":
