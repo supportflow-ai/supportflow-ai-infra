@@ -33,6 +33,11 @@ jobs:
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
 
+      - name: Validate AWS S3 backup utility
+        run: |
+          python3 -m py_compile scripts/backup_recovery_point.py
+          python3 -m unittest discover -s tests/unit -p 'test_backup_recovery_point.py' -v
+
       - name: Create ephemeral TLS certificate for NGINX syntax validation
         run: |
           mkdir -p "$RUNNER_TEMP/nginx-tls"
