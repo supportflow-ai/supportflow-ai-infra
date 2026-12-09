@@ -27,7 +27,7 @@ Recommended bucket controls:
 - Versioning enabled.
 - Default encryption enabled (prefer SSE-KMS with a dedicated key and restricted key policy).
 - Bucket policy denies requests without TLS and grants access only to the dedicated backup role.
-- Do not configure lifecycle expiration until the project owner approves a retention period. The utility never deletes backups.
+- Apply the 30-day retention policy in `docs/infra/aws-s3-lifecycle-30-days.json` after provisioning and validating the destination bucket. Current backup objects expire after 30 days; noncurrent versions are purged 1 day after becoming noncurrent, and expired delete markers are cleaned up. The backup utility itself never deletes backups.
 - Consider S3 Object Lock only if the bucket is created with the required Object Lock capability and the retention/legal-hold policy has been explicitly approved.
 
 The source host's instance role needs only sts:AssumeRole on the destination backup role. The destination role trust policy must name the exact source instance role ARN. The destination role's permissions should be restricted to the backup bucket and supportflow/* prefix:
@@ -36,7 +36,7 @@ The source host's instance role needs only sts:AssumeRole on the destination bac
 - s3:PutObject and s3:GetObject on arn:aws:s3:::BUCKET/supportflow/*.
 - If SSE-KMS is used, grant only the required KMS data-key/encrypt/decrypt permissions on the dedicated key.
 
-The backup utility checks that the assumed destination role belongs to a different AWS account from the source host. It does not create buckets, roles, policies, KMS keys, lifecycle rules, or Object Lock configuration.
+The backup utility checks that the assumed destination role belongs to a different AWS account from the source host. It does not create buckets, roles, policies, KMS keys, lifecycle rules, or Object Lock configuration. Apply the lifecycle JSON only after confirming the bucket name/prefix and the retention policy in the AWS account; this PR does not apply it to a live bucket.
 
 ## Runtime dependencies and environment
 
