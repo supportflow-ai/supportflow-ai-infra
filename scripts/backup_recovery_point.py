@@ -89,6 +89,8 @@ def copy_r2_objects(source: Any, destination: Any, source_bucket: str, destinati
     for page in paginator.paginate(Bucket=source_bucket):
         for item in page.get("Contents", []):
             source_key = str(item["Key"])
+            if source_key.startswith("uploads/pending/"):
+                continue
             object_key = f"{destination_prefix}/objects/{source_key}"
             with tempfile.TemporaryFile(dir=work_dir) as temporary:
                 response = source.get_object(Bucket=source_bucket, Key=source_key)
@@ -136,7 +138,29 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     except ImportError as exc:
         raise RuntimeError("Install boto3 and botocore from requirements-backup.txt") from exc
 
-    aws = boto3.client("s3", region_name=aws_region, config=Config(signature_version="s3v4"))
+    backup_role_arn = require_environment("AWS_BACKUP_ROLE_ARN")
+    match = re.fullmatch(r"arn:aws:iam::(\\d{12}):role/.+", backup_role_arn)
+    if not match:
+        raise ValueError("AWS_BACKUP_ROLE_ARN must be an IAM role ARN in the standard AWS partition")
+
+    source_session = boto3.Session()
+    source_account = source_session.client("sts").get_caller_identity()["Account"]
+    target_account = match.group(1)
+    if source_account == target_account:
+        raise RuntimeError("AWS backup role must belong to a different AWS account than the source host")
+
+    assumed = source_session.client("sts").assume_role(
+        RoleArn=backup_role_arn,
+        RoleSessionName="supportflow-offsite-backup",
+        DurationSeconds=3600,
+    )["Credentials"]
+    backup_session = boto3.Session(
+        aws_access_key_id=assumed["AccessKeyId"],
+        aws_secret_access_key=assumed["SecretAccessKey"],
+        aws_session_token=assumed["SessionToken"],
+        region_name=aws_region,
+    )
+    aws = backup_session.client("s3", config=Config(signature_version="s3v4"))
     r2 = boto3.client(
         "s3",
         endpoint_url=r2_endpoint,
@@ -178,6 +202,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "writes_frozen_by_operator": True,
                 "operator_confirmation_required": True,
                 "source_r2_bucket": r2_bucket,
+                "excluded_r2_prefixes": ["uploads/pending/"],
                 "source_database": postgres_db,
                 "source_postgres_container": container,
             },
