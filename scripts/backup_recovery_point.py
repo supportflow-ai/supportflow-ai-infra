@@ -61,6 +61,19 @@ def verify_uploaded_object(s3_client: Any, bucket: str, key: str, expected_size:
     if metadata.get("sha256") != expected_sha256:
         raise RuntimeError(f"S3 SHA-256 metadata verification failed for {key}")
 
+    response = s3_client.get_object(Bucket=bucket, Key=key)
+    digest = hashlib.sha256()
+    actual_size = 0
+    body = response["Body"]
+    try:
+        for chunk in iter(lambda: body.read(1024 * 1024), b""):
+            digest.update(chunk)
+            actual_size += len(chunk)
+    finally:
+        body.close()
+    if actual_size != expected_size or digest.hexdigest() != expected_sha256:
+        raise RuntimeError(f"S3 read-back content verification failed for {key}")
+
 
 def require_environment(name: str) -> str:
     value = os.environ.get(name, "").strip()
