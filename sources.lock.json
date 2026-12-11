@@ -1,12 +1,12 @@
 {
-  "backend": "c000dd70dc3b1681b336cdc3357e227ff73166d5",
+  "backend": "0d3c85f91fa92fde1eb2ea56040a1f9569feac83",
   "web": "e5f68f4fd6319ed10d3ede965fa5fbb5bb8307c5",
-  "aiService": "51e1e527330a6508a692524d9fb705bb8a16e3c8",
+  "aiService": "70e2b15c2ce0b8b25c4ff368d1f9ee60ef3ab247",
   "digests": {
-    "servicedesk-api": "sha256:02a5055ddae7a285713e2cad24f1e8756d5dcffa5419846cdb165903c4f189ea",
-    "servicedesk-worker": "sha256:0461c8b7728cc9f10dd37704242882bf4965a61e3ad3232515a7ea4dd78804c3",
-    "servicedesk-database": "sha256:4e09be75c1c189f29576b8355257ba0cd5f3680faae7f8dd627ff75fd39141ce",
+    "servicedesk-api": "sha256:b3f912fecbbea4f0dafa95055e654796cfb7b03d03b2242ffdcd0e2be1ac5db7",
+    "servicedesk-worker": "sha256:f0d43bc1071d24a992b3dcb078d8e860825a9699cfc78c5da6780eec83a2689b",
+    "servicedesk-database": "sha256:bfc6587e3a4e57d9f26d19955f1f8bdc1d26001b6a01039ffeb4a3695b4c2b48",
     "servicedesk-web": "sha256:0de0decf22cd4f3829674e543939131eea8408e27c4e5146e5dbbacfb0177f68",
-    "ai-service": "sha256:bbbb8c0f333bea4ee620d1b275928ced68e0a832827a728dfde32cbae7231d6f"
+    "ai-service": "sha256:d32b7c1c86cfc9fa16acadebba90cbfdaf2068731bee209af8d09a41cb37b429"
   }
 }
