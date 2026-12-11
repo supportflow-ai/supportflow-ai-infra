@@ -18,7 +18,7 @@ Compose system giữ Knowledge Index bật để phục vụ smoke liên kho; Co
 | Mốc | Dùng để trả lời | Đối chiếu ở đâu |
 | --- | --- | --- |
 | Checkout | Bản system build lấy file nào | SHA và thay đổi trong working tree của mỗi kho. Đây là nguồn ứng dụng được build trên máy |
-| Source lock | CI smoke thử mốc nguồn nào | Matrix `locked` đọc Backend `51b16fb` và Web `3c7d31b` từ `sources.lock.json`. Matrix `migrator` dùng Backend `97ab047` để kiểm đường build Migrator và giữ Web theo lock. Workflow này dùng hai SHA để build. Lock còn có mốc AI và digest năm image dành để truy vết, ngoài phạm vi lượt smoke rebuild |
+| Source lock | CI smoke thử mốc nguồn nào | Hai matrix `locked` và `migrator` đều đọc Backend và Web từ `sources.lock.json`, tránh kiểm thử release bằng một commit Backend cũ đã hết hạn hỗ trợ bảo mật. Matrix `migrator` bổ sung lượt build Migrator, migration/seed/Worker và kiểm tra migration lỗi phải chặn API/Worker trên cùng source lock. Workflow dùng hai SHA Backend/Web để build. Lock còn có mốc AI và digest năm image dành để truy vết, ngoài phạm vi lượt smoke rebuild. |
 | Ứng viên release | Chính xác container nào được kéo và chạy | `release.json` và `images.env` từ năm artifact GHCR, cùng SHA Infra dùng cấu hình, ID migration của image Database và bằng chứng riêng của môi trường |
 
 Khi nghiệm thu, ghi riêng cả ba loại mốc nếu đã dùng. System build có thể chứa thay đổi chưa commit. CI smoke đạt tại SHA ghim chỉ bao phủ mốc đó. Release Compose đọc `images.env` và không tự đọc lock. Chỉ đổi lock khi đã có quyết định phát hành tương ứng. [Source lock](../sources.lock.json) · [Compose release](../deploy/compose.release.yml)
