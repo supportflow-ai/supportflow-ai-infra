@@ -81,7 +81,7 @@ jobs:
           - profile: locked
             backend: ''
           - profile: migrator
-            backend: 97ab0477350c309ca9f578304e56ce530d7c9899
+            backend: ''
 
     env:
       BACKEND_PATH: ./_sources/backend
