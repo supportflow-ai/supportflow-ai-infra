@@ -63,6 +63,7 @@ class ReleaseComposeTests(unittest.TestCase):
             env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
             env.pop(variable, None)
+        env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
@@ -74,7 +75,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
     def test_application_services_have_no_sibling_build_context(self):
         config = self.config("staging")
-        for name in ("api-1", "api-2", "worker", "migration", "seed-roles", "ai-service"):
+        for name in ("api-1", "api-2", "worker", "migration", "seed-roles"):
             with self.subTest(service=name):
                 service = config["services"][name]
                 self.assertNotIn("build", service)
@@ -199,8 +200,12 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertFalse(any(key.startswith("Minio__") for key in env))
         self.assertNotIn("minio", services)
         self.assertNotIn("minio-init", services)
-        self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
-        self.assertEqual(services["ai-service"]["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
+        self.assertNotIn("ai-service", services)
+        for name in ("api-1", "api-2", "worker"):
+            self.assertEqual(
+                services[name]["environment"]["Ai__Endpoint"],
+                "http://ai.internal.example:8000",
+            )
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
         services = self.config(
@@ -226,6 +231,38 @@ class ReleaseComposeTests(unittest.TestCase):
                 services["api-1"]["environment"]["Database__ConnectionString"],
             )
         self.assertNotIn("servicedesk_app", migration)
+
+    def test_release_requires_private_healthy_clamav_for_api_and_worker(self):
+        config = self.config("staging")
+        services = config["services"]
+        scanner = services["clamav"]
+        self.assertEqual(scanner["image"], "clamav/clamav@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614")
+        self.assertNotIn("ports", scanner)
+        self.assertEqual(set(scanner["networks"]), {"scanner-network", "scanner-updates"})
+        self.assertTrue(config["networks"]["scanner-network"]["internal"])
+        self.assertEqual(scanner["volumes"][0]["target"], "/var/lib/clamav")
+        self.assertEqual(scanner["volumes"][1]["target"], "/etc/clamav/clamd.conf")
+        self.assertTrue(scanner["volumes"][1]["read_only"])
+        for name in ("api-1", "api-2", "worker"):
+            service = services[name]
+            self.assertIn("scanner-network", service["networks"])
+            self.assertEqual(service["environment"]["Attachments__MalwareScanning__Host"], "clamav")
+            self.assertEqual(service["environment"]["Attachments__MalwareScanning__Port"], "3310")
+            self.assertEqual(service["depends_on"]["clamav"]["condition"], "service_healthy")
+        self.assertNotIn("scanner-network", services["postgres"]["networks"])
+        self.assertNotIn("scanner-updates", services["api-1"]["networks"])
+        self.assertNotIn("scanner-updates", services["worker"]["networks"])
+
+    def test_release_fails_compose_validation_without_clamav_config_path(self):
+        env = dict(os.environ, DEPLOY_ENV="staging", CLAMAV_CONFIG_PATH="")
+        for image, (variable, _) in release.IMAGES.items():
+            env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/example.env",
+             "-f", "deploy/compose.release.yml", "config", "--quiet"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLAMAV_CONFIG_PATH", result.stderr)
 
     def test_release_keeps_ai_capabilities_disabled(self):
         services = self.config("staging")["services"]
@@ -255,19 +292,28 @@ class ReleaseComposeTests(unittest.TestCase):
                 if gateway:
                     self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
-    def test_release_keeps_knowledge_index_off_and_ai_private_with_cpu_embeddings(self):
+    def test_release_uses_remote_ai_endpoint_and_keeps_ai_features_disabled(self):
         services = self.config("staging")["services"]
         self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
-        ai = services["ai-service"]
-        self.assertNotIn("ports", ai)
-        self.assertEqual(ai["environment"]["SUPPORTFLOW_AI_EMBEDDING_PROVIDER"], "local-e5")
+        self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
+            self.assertEqual(config["Ai__Endpoint"], "http://ai.internal.example:8000")
             self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
+            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai.internal.example:8000")
             self.assertEqual(config["Ai__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__BearerToken"],
-                             ai["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"])
+            self.assertTrue(config["Ai__BearerToken"])
+            self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
+
+
+class WorkflowContractTests(unittest.TestCase):
+    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        gate = workflow.split("  r2-live-smoke:", 1)[1]
+        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
+        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
+        self.assertIn("exit 1", gate)
+        self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
 
 
 if __name__ == "__main__":

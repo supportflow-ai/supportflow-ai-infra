@@ -3,7 +3,8 @@
 name: supportflow-gateway
 services:
   gateway:
-    image: nginx:stable-alpine
+    # Docker Official Image multi-platform index digest verified 2026-12-11.
+    image: nginx:stable-alpine3.24@sha256:839a46320b970364a4b36235bc6460ebd59ef390e04aee23c55ade270301fc5c
     restart: unless-stopped
     mem_limit: 256m
     cpus: "1.0"

@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: [main, master, dev]
+    branches: [main, master, dev, 'feature/**']
   pull_request:
     branches: [main, master, dev]
 
@@ -32,6 +32,9 @@ jobs:
 
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
+
+      - name: Validate separate AI VM Compose syntax
+        run: docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
 
       - name: Validate AWS S3 backup utility
         run: |
@@ -69,6 +72,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
+          bash -n scripts/check_admin_count.sh
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
