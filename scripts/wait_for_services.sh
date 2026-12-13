@@ -37,7 +37,7 @@ wait_for_http() {
     echo ">>> Đang chờ HTTP endpoint $SERVICE_NAME ($URL)..."
     ATTEMPT=1
     while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-        if curl -f -s -o /dev/null "$URL"; then
+        if curl --connect-timeout 5 --max-time 10 -f -s -o /dev/null "$URL"; then
             echo ">>> $SERVICE_NAME đã sẵn sàng (HTTP 200)!"
             return 0
         fi

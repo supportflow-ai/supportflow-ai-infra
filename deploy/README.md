@@ -4,7 +4,7 @@
 
 `deploy/compose.release.yml` nhận hai chuỗi kết nối riêng: `MIGRATOR_DATABASE_CONNECTION_STRING` cho migrate/seed roles và `APP_DATABASE_CONNECTION_STRING` cho API/Worker. `POSTGRES_USER` cùng `POSTGRES_PASSWORD` chỉ dùng để khởi tạo tài khoản quản trị của container PostgreSQL. Tạo trước hai role riêng bằng quy trình quản trị database đã duyệt; role ứng dụng không được sở hữu schema hoặc có quyền DDL. Cấp quyền mặc định để migration tạo bảng/sequence mới mà ứng dụng vẫn dùng được. Đặt các chuỗi kết nối và mật khẩu trong secret manager hoặc env file được bảo vệ, không dùng placeholder trong môi trường triển khai.
 
-Release giữ classification AI và Knowledge Index tắt (`Ai__Enabled=false`, `KnowledgeIndex__Enabled=false`) cho lần ra mắt cơ bản. Bật chúng chỉ khi có nghiệm thu chức năng AI riêng.
+Release Backend không chạy AI Service container. API và Worker gọi AI VM riêng qua `AI_SERVICE_BASE_URL`, địa chỉ chỉ truy cập được từ private network/WireGuard; giữ `AI_ENABLED=false` và `KnowledgeIndex__Enabled=false` cho đến khi có nghiệm thu chức năng AI riêng. `AI_S2S_BEARER_TOKEN` phải đồng nhất với token của AI Service. Không mở port 8000 ra Internet.
 
 ## Cấu hình danh tính và hàng đợi OTP
 
@@ -46,16 +46,17 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 
 Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
 
-### 1. Tạo mạng ingress dùng chung (chỉ thực hiện một lần trên EC2)
+### 1. Tạo hai mạng ingress tách biệt cho Production và Staging (chỉ thực hiện một lần trên EC2)
 
-Chọn subnet không trùng các mạng Docker, VPN hoặc LAN trên host. Ví dụ dưới đây dùng gateway `172.29.240.2`; kiểm tra xung đột trước khi chạy:
+Chọn hai subnet riêng không trùng các mạng Docker, VPN hoặc LAN trên host để Production API và Staging API không thể nhìn thấy nhau ở tầng mạng. Ví dụ dưới đây dùng gateway `172.29.240.2` (production) và `172.29.241.2` (staging); kiểm tra xung đột trước khi chạy:
 
 ```bash
-docker network create --driver bridge --subnet 172.29.240.0/28 --ip-range 172.29.240.8/29 supportflow-proxy-ingress
-docker network inspect supportflow-proxy-ingress
+docker network create --driver bridge --subnet 172.29.240.0/28 --ip-range 172.29.240.8/29 supportflow-production-ingress
+docker network create --driver bridge --subnet 172.29.241.0/28 --ip-range 172.29.241.8/29 supportflow-staging-ingress
+docker network inspect supportflow-production-ingress supportflow-staging-ingress
 ```
 
-Mạng này là external network, không thuộc quyền sở hữu của bất kỳ release project nào. Gateway có IPv4 cố định `172.29.240.2`; API Staging và Production gắn alias DNS lần lượt `staging-api` và `production-api` trên cùng mạng. Chỉ API và gateway tham gia ingress. PostgreSQL, Worker và AI Service chỉ nằm trên mạng nội bộ của môi trường tương ứng.
+Hai mạng này là external network, không thuộc quyền sở hữu của bất kỳ release project nào. Gateway tham gia cả hai mạng để định tuyến HTTPS theo tên miền, còn API của mỗi môi trường chỉ tham gia mạng ingress tương ứng (`supportflow-${DEPLOY_ENV}-ingress`). Cần khai báo `ALLOWED_ORIGIN` trong `.env` của từng môi trường để Backend mở CORS đúng origin Vercel; rate-limit ingress được nạp từ `nginx/rate-limit/{http,server,api}/` và sao lưu PostgreSQL định kỳ dùng `scripts/backup_postgres.sh`.
 
 ### 2. Chuẩn bị TLS cho gateway
 
@@ -73,13 +74,13 @@ Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không �
 
 ### 3. Chuẩn bị từng release
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Bộ release cần năm image bất biến. API, Worker và Database/Migrator cùng SHA Backend. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; `AI_IMAGE` được triển khai riêng trên AI VM, không nằm trong Compose Backend EC2. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
-- `REVERSE_PROXY_GATEWAY_IPV4=172.29.240.2`, trùng địa chỉ gateway cố định.
-- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường.
+- `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_SERVICE_BASE_URL` phải là IP/DNS riêng tư của AI VM qua WireGuard; không dùng hostname public hoặc loopback.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
 Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; do đó NGINX phân phối request qua Docker DNS. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
@@ -106,10 +107,10 @@ docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
 ```
 
-Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker/AI:
+Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker trên Backend EC2. Triển khai `AI_IMAGE` trên AI VM bằng quy trình riêng; hiện tại release workflow chưa tự động deploy AI VM:
 
 ```bash
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d api-1 api-2 worker
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a
 ```
 
@@ -129,13 +130,41 @@ docker compose --env-file deploy/.env.production --env-file releases/RELEASE_ID/
 
 Dừng nếu `check-production` lỗi. Thực hiện cấp quản trị viên đầu tiên khi cần bằng lệnh riêng theo runbook Backend. CI smoke cấp dữ liệu demo trên stack dùng một lần. Trình tự release chỉ seed vai trò. [Các lệnh Migrator](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md#các-lệnh-tài-khoản-và-check-production)
 
+`check-production` hiện kiểm tra mật khẩu demo mặc định; nó không xác nhận số lượng tài khoản Admin. Sau khi bootstrap Admin trên **từng database** (Staging và Production độc lập), chạy gate sau từ gốc repository Infra. Gate truy vấn database container và dừng release nếu số tài khoản có role Admin khác đúng một:
+
+```bash
+COMPOSE_ENV_FILE=deploy/.env.production \
+RELEASE_IMAGES_ENV_FILE=releases/RELEASE_ID/images.env \
+bash scripts/check_admin_count.sh
+```
+
+Thay `.env.production` bằng env file Staging khi kiểm tra Staging. Không dùng chung database, bootstrap credentials hoặc kết quả kiểm tra giữa hai môi trường.
+
 R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chỉ route API; frontend production/staging tiếp tục được phân phối bởi Vercel qua các domain frontend riêng. Storage được truy cập trực tiếp từ trình duyệt theo presigned URL. [Compose release](compose.release.yml)
 
-## Scanner ClamAV tùy chọn cho ứng viên R2
+## Triển khai AI Service trên VM riêng
 
-Overlay [compose.scanner.yml](compose.scanner.yml) dùng chung cho `compose.system.yml` và `compose.release.yml`; bật bằng `--profile scanner`. Image scanner được ghim digest riêng, không thay năm image trong manifest phát hành. Scanner không publish cổng 3310; chỉ API và Worker cùng tham gia mạng `scanner-network` internal. Bridge `scanner-updates` chỉ dành cho scanner tải chữ ký. Volume `clamav-signatures` tách theo project, giữ chữ ký qua lần khởi động lại.
+Dùng [compose.ai-vm.yml](compose.ai-vm.yml) trên AI VM, không dùng Backend release Compose. Tạo env file ngoài Git từ [ai-vm.env.example](ai-vm.env.example), đặt `AI_DEPLOY_ENV`, `AI_BIND_ADDRESS` là địa chỉ interface WireGuard của AI VM và `AI_S2S_BEARER_TOKEN` riêng cho môi trường. Lấy `AI_IMAGE` từ `releases/RELEASE_ID/images.env` đã được duyệt; không dùng tag hoặc digest tự đoán.
 
-Đặt `CLAMAV_CONFIG_PATH` trong tệp env ngoài Git thành **đường dẫn tuyệt đối tới tệp** `config/clamav/clamd.conf` của đúng checkout backend ứng viên. Release không cần checkout để chạy image ứng dụng nhưng cần cung cấp tệp cấu hình này từ đúng SHA đã chọn; đối chiếu nội dung/hash trước khi chạy. Không lấy nhầm checkout anh em mặc định. Bind mount chỉ đọc và `create_host_path: false` ngăn Docker tự tạo thư mục khi thiếu tệp. Overlay tự nối cả hai API và Worker tới `clamav:3310`, giữ các dependency migration/seed sẵn có.
+Backend env của cùng môi trường phải đặt `AI_SERVICE_BASE_URL=http://<AI_BIND_ADDRESS>:8000` và cùng service token. Chỉ mở firewall từ địa chỉ WireGuard của Backend tới AI VM trên TCP 8000; không mở cổng này trên public interface hoặc Security Group Internet. AI VM không nhận database connection string, không truy cập PostgreSQL và không sở hữu nghiệp vụ/phân quyền.
+
+Nếu Staging và Production dùng chung một VM vật lý, phải tách thành hai Compose project, hai địa chỉ/port bind riêng trên WireGuard và hai service token độc lập. Không dùng chung một AI process/token giữa hai môi trường. Cấu hình ví dụ dùng `rule` chỉ cho smoke hiện tại; không được coi là mô hình ML đã đạt AI-02/AI-07.
+
+```bash
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml config --quiet
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml pull
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml up -d
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml ps
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml exec -T ai-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=3)'
+docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml exec -T ai-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/embedding", timeout=3)'
+```
+
+Kiểm tra lần lượt service readiness, embedding readiness, truy cập từ Backend qua WireGuard và Bearer authentication. Ghi image digest, AI source SHA, model/provider, token secret reference (không ghi giá trị), địa chỉ private và kết quả smoke vào release evidence. Hiện workflow release chưa tự động provision/deploy AI VM; các lệnh trên là bước vận hành riêng và phải được xác minh trước khi bật `AI_ENABLED`.
+## Scanner ClamAV cho ứng viên R2
+
+Release stack đã tích hợp ClamAV bắt buộc trực tiếp trong [compose.release.yml](compose.release.yml); không dùng profile/overlay cho Staging hoặc Production. API-1, API-2 và Worker chỉ được khởi động sau khi ClamAV healthy. Scanner không publish cổng 3310; chỉ API/Worker và scanner tham gia mạng `scanner-network` internal. Riêng scanner có thêm bridge `scanner-updates` để tải chữ ký. Volume chữ ký tách theo môi trường. Overlay [compose.scanner.yml](compose.scanner.yml) chỉ còn dành cho `compose.system.yml` khi phát triển từ source.
+
+Đặt `CLAMAV_CONFIG_PATH` trong tệp env ngoài Git thành **đường dẫn tuyệt đối tới tệp** `config/clamav/clamd.conf` của đúng checkout backend ứng viên. Release không cần checkout để chạy image ứng dụng nhưng cần cung cấp tệp cấu hình này từ đúng SHA đã chọn; đối chiếu nội dung/hash trước khi chạy. Không lấy nhầm checkout anh em mặc định. Bind mount chỉ đọc và `create_host_path: false` ngăn Docker tự tạo thư mục khi thiếu tệp. Overlay system nối hai API và Worker tới `clamav:3310`; release stack đã khai báo sẵn scanner và dependency health.
 
 Từ gốc repo, kiểm cấu hình mà không in bí mật. Các lệnh khởi động chỉ dùng sau khi xác minh Docker context, project và đích đã được giao:
 
@@ -146,9 +175,9 @@ docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/com
 docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner ps clamav
 docker compose --env-file deploy/.env -f deploy/compose.system.yml -f deploy/compose.scanner.yml --profile scanner logs --tail 100 clamav
 
-# Stack release: giữ cùng env, manifest, project và overlay trong mọi lệnh tiếp theo
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner config --quiet
-docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml -f deploy/compose.scanner.yml --profile scanner up -d --no-deps clamav
+# Stack release: ClamAV là dependency bắt buộc, không thêm overlay/profile
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
+docker compose --env-file deploy/.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d clamav
 ```
 
 Gate scanner gồm hai bước riêng: (1) freshclam tải/cập nhật chữ ký thành công trên đích hiện tại, có phiên bản và thời gian cập nhật; (2) clamd nạp bộ chữ ký đó và trả `PONG` qua IPv4 `127.0.0.1:3310`. Healthcheck kiểm bước daemon bằng `nPING`/`PONG`, tránh probe `localhost` có thể chọn IPv6. Tải chữ ký xong chưa chứng minh daemon sẵn sàng; `PONG` riêng lẻ cũng chưa chứng minh chữ ký còn mới. Image có sẵn chữ ký; nếu freshclam cập nhật lúc daemon đang khởi động và báo không notify được socket, daemon có thể đang nạp bản cũ. Gửi `nVERSION` qua cùng TCP và đối chiếu phiên bản daily với log freshclam; nếu lệch, gửi `nRELOAD`, đợi log reload hoàn tất rồi kiểm `nVERSION` lại. `RELOADING` chỉ là chấp nhận yêu cầu, chưa phải hoàn tất. Lần đầu tải có thể lâu hơn `start_period: 10m`; nếu tải lỗi, bị giới hạn hoặc hết thời gian thì dừng gate, xử lý rồi kiểm lại, không dùng kết quả cũ làm ready. Ghi image digest, hash cấu hình, project, thời điểm, chữ ký và trạng thái health của chính lần chạy này.

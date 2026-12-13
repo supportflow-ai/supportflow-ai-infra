@@ -1,0 +1,18 @@
+{
+  "Rules": [
+    {
+      "ID": "supportflow-offsite-backup-retention-30-days",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "supportflow/"
+      },
+      "Expiration": {
+        "Days": 30
+      },
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 1
+      },
+      "ExpiredObjectDeleteMarker": true
+    }
+  ]
+}

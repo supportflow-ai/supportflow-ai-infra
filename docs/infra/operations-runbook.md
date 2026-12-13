@@ -1,6 +1,6 @@
 # Sổ tay vận hành hạ tầng
 
-Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33` và AI Service `b35f08b`. Quy trình dưới đây dùng để kiểm tra đích, sao lưu, diễn tập phục hồi và chẩn đoán. Kết quả vận hành gắn với môi trường và ứng viên cụ thể. [Tạo ứng viên phát hành](../release-and-storage.md) · [Chạy hệ thống](../../deploy/README.md)
+Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33` và AI Service `b35f08b`. Quy trình dưới đây dùng để kiểm tra đích, sao lưu, diễn tập phục hồi và chẩn đoán. Kết quả vận hành gắn với môi trường và ứng viên cụ thể. [Tạo ứng viên phát hành](../release-and-storage.md) · [Chạy hệ thống](../../deploy/README.md) · [AWS S3 offsite backup](aws-s3-offsite-backup.md)
 
 ## Chọn đúng stack
 
@@ -64,6 +64,10 @@ sha256sum "$backup"
 ```
 
 Chỉ ghi archive vào hồ sơ sau khi toàn bộ chuỗi thành công. Ghi thời điểm, SHA-256, phiên bản PostgreSQL, mốc migration và ứng viên. `pg_dump` bao phủ một database. Bản phục hồi còn cần quy trình role/quyền cấp ở cấp cụm, cùng bản sao object storage tương ứng với metadata đính kèm. Nếu hệ thống vẫn ghi phiếu hoặc tệp trong lúc sao lưu, ghi cách đảm bảo cùng mốc phục hồi, hoặc lập cửa sổ ngừng ghi theo kế hoạch đã duyệt. [Tài liệu PostgreSQL 17 về pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html)
+
+### Backup offsite lên Cloudflare R2
+
+Quy trình mã hóa PostgreSQL custom archive, upload vào bucket backup riêng, tải lại kiểm SHA-256 và restore vào database disposable được mô tả tại [R2 backup/restore runbook](r2-backup-restore.md). Đây hiện chỉ là backup database; chưa bao gồm attachment objects. Không coi là recovery point đầy đủ cho tới khi có inventory và bản sao object R2 cùng điểm phục hồi.
 
 ### Diễn tập phục hồi
 

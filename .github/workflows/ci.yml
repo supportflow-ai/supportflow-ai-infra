@@ -6,9 +6,9 @@ permissions:
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev, 'feature/**']
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dev]
 
 jobs:
   validate-configs:
@@ -33,6 +33,14 @@ jobs:
       - name: Kiem thu cau hinh Compose
         run: python3 -m unittest discover -s tests/unit -v
 
+      - name: Validate separate AI VM Compose syntax
+        run: docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
+
+      - name: Validate AWS S3 backup utility
+        run: |
+          python3 -m py_compile scripts/backup_recovery_point.py
+          python3 -m unittest discover -s tests/unit -p 'test_backup_recovery_point.py' -v
+
       - name: Create ephemeral TLS certificate for NGINX syntax validation
         run: |
           mkdir -p "$RUNNER_TEMP/nginx-tls"
@@ -49,6 +57,7 @@ jobs:
             -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
+            -v ${{ github.workspace }}/nginx/rate-limit:/etc/nginx/rate-limit:ro \
             nginx:stable-alpine nginx -t
 
       - name: Preload NGINX and Python images for T-04 fixture
@@ -63,6 +72,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
+          bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
@@ -75,7 +85,7 @@ jobs:
           - profile: locked
             backend: ''
           - profile: migrator
-            backend: 97ab0477350c309ca9f578304e56ce530d7c9899
+            backend: ''
 
     env:
       BACKEND_PATH: ./_sources/backend

@@ -5,9 +5,9 @@ import test_release_manifest as manifests
 
 
 class ScannerComposeTests(unittest.TestCase):
-    def test_overlay_is_private_persistent_and_wired_for_both_stacks(self):
+    def test_overlay_is_private_persistent_and_wired_for_source_stack(self):
         checker = manifests.ReleaseComposeTests()
-        for stack in ('system', 'release'):
+        for stack in ('system',):
             with self.subTest(stack=stack):
                 config = checker.config(
                     'staging', f'deploy/compose.{stack}.yml', 'deploy/compose.scanner.yml',
@@ -37,17 +37,18 @@ class ScannerComposeTests(unittest.TestCase):
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Host'], 'clamav')
                     self.assertEqual(service['environment']['Attachments__MalwareScanning__Port'], '3310')
                     self.assertEqual(service['environment']['Attachments__OrphanRetentionHours'], '')
-                for name in ('ai-service', 'postgres'):
-                    self.assertNotIn('scanner-network', config['services'][name]['networks'])
+                self.assertNotIn('scanner-network', config['services']['postgres']['networks'])
                 if stack == 'system':
+                    self.assertNotIn('scanner-network', config['services']['ai-service']['networks'])
                     for name in ('gateway', 'web'):
                         self.assertNotIn('scanner-network', config['services'][name]['networks'])
                 else:
+                    self.assertNotIn('ai-service', config['services'])
                     self.assertNotIn('gateway', config['services'])
                     self.assertNotIn('web', config['services'])
 
     def test_overlay_rejects_missing_candidate_config_path(self):
-        for stack in ('system', 'release'):
+        for stack in ('system',):
             with self.subTest(stack=stack):
                 env = dict(os.environ, CLAMAV_CONFIG_PATH='', DEPLOY_ENV='staging')
                 for image, (variable, _) in manifests.release.IMAGES.items():

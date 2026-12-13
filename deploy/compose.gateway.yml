@@ -1,10 +1,16 @@
-# One shared NGINX ingress for Production and Staging API stacks.
-# Create supportflow-proxy-ingress before starting this project.
+# One shared NGINX ingress for Production and Staging API stacks with isolated ingress networks.
+# Create supportflow-production-ingress and supportflow-staging-ingress before starting this project.
 name: supportflow-gateway
 services:
   gateway:
-    image: nginx:stable-alpine
+    # Docker Official Image multi-platform index digest verified 2026-12-11.
+    image: nginx:stable-alpine3.24@sha256:839a46320b970364a4b36235bc6460ebd59ef390e04aee23c55ade270301fc5c
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: "1.0"
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${GATEWAY_HTTP_PORT:-80}:80"
       - "${GATEWAY_HTTPS_PORT:-443}:443"
@@ -14,14 +20,25 @@ services:
       - ../nginx/rate-limit:/etc/nginx/rate-limit:ro
       - ${TLS_CERT_DIR:?Set TLS_CERT_DIR to a host directory containing fullchain.pem and privkey.pem}:/etc/nginx/tls:ro
     networks:
-      proxy-ingress:
-        ipv4_address: ${GATEWAY_IPV4:?Set the fixed gateway IPv4 address on the shared ingress network}
+      production-ingress:
+        ipv4_address: ${GATEWAY_PROD_IPV4:-${GATEWAY_IPV4:?Set GATEWAY_PROD_IPV4 or GATEWAY_IPV4}}
+      staging-ingress:
+        ipv4_address: ${GATEWAY_STAGING_IPV4:-172.29.241.2}
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
 networks:
-  proxy-ingress:
+  production-ingress:
     external: true
-    name: supportflow-proxy-ingress
+    name: supportflow-production-ingress
+  staging-ingress:
+    external: true
+    name: supportflow-staging-ingress

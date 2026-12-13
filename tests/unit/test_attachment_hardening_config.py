@@ -25,10 +25,11 @@ class AttachmentHardeningComposeTests(unittest.TestCase):
 
     def test_each_backend_receives_candidate_storage_scanner_and_disabled_retention(self):
         checker = manifests.ReleaseComposeTests()
-        profiles = [(['compose.yaml', 'compose.local.yaml'], '.env.local.example'),
-                    (['deploy/compose.system.yml'], 'deploy/example.env'),
-                    (['deploy/compose.release.yml'], 'deploy/example.env')]
-        for files, sample in profiles:
+        profiles = [(['compose.yaml', 'compose.local.yaml'], '.env.local.example', 'private-scanner'),
+                    (['deploy/compose.system.yml'], 'deploy/example.env', 'private-scanner'),
+                    # The immutable release stack uses its dedicated private ClamAV service.
+                    (['deploy/compose.release.yml'], 'deploy/example.env', 'clamav')]
+        for files, sample, expected_scanner_host in profiles:
             config = checker.config('staging', *files, env_file=sample,
                                     R2_ENDPOINT='https://storage.test.invalid', R2_BUCKET='private-test',
                                     R2_ACCESS_KEY_ID='synthetic-id', R2_SECRET_ACCESS_KEY='synthetic-secret',
@@ -40,6 +41,6 @@ class AttachmentHardeningComposeTests(unittest.TestCase):
                     self.assertEqual(env['R2__Bucket'], 'private-test')
                     self.assertEqual(env['R2__UploadExpirySeconds'], '900')
                     self.assertEqual(env['R2__DownloadExpirySeconds'], '300')
-                    self.assertEqual(env['Attachments__MalwareScanning__Host'], 'private-scanner')
+                    self.assertEqual(env['Attachments__MalwareScanning__Host'], expected_scanner_host)
                     self.assertEqual(env['Attachments__MalwareScanning__Port'], '3310')
                     self.assertEqual(env['Attachments__OrphanRetentionHours'], '')

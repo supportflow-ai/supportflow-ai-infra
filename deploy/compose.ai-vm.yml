@@ -1,0 +1,37 @@
+# AI Service runs on a separate VM and binds only to its WireGuard interface.
+name: supportflow-ai-${AI_DEPLOY_ENV:?Set AI_DEPLOY_ENV}
+services:
+  ai-service:
+    image: ${AI_IMAGE:?Set immutable AI_IMAGE from the approved release manifest}
+    pull_policy: missing
+    restart: unless-stopped
+    mem_limit: 4g
+    cpus: "4.0"
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${AI_BIND_ADDRESS:?Set the AI VM WireGuard interface IP}:8000:8000"
+    environment:
+      SUPPORTFLOW_AI_ENVIRONMENT: ${SUPPORTFLOW_AI_ENVIRONMENT:-production}
+      SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${SUPPORTFLOW_AI_CLASSIFIER_PROVIDER:-rule}
+      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${SUPPORTFLOW_AI_EMBEDDING_PROVIDER:-local-e5}
+      SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
+      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set environment-specific AI service token}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
