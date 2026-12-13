@@ -72,7 +72,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
-          bash -n scripts/check_admin_count.sh
+          bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})

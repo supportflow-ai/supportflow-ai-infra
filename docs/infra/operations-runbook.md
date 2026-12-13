@@ -65,6 +65,10 @@ sha256sum "$backup"
 
 Chỉ ghi archive vào hồ sơ sau khi toàn bộ chuỗi thành công. Ghi thời điểm, SHA-256, phiên bản PostgreSQL, mốc migration và ứng viên. `pg_dump` bao phủ một database. Bản phục hồi còn cần quy trình role/quyền cấp ở cấp cụm, cùng bản sao object storage tương ứng với metadata đính kèm. Nếu hệ thống vẫn ghi phiếu hoặc tệp trong lúc sao lưu, ghi cách đảm bảo cùng mốc phục hồi, hoặc lập cửa sổ ngừng ghi theo kế hoạch đã duyệt. [Tài liệu PostgreSQL 17 về pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html)
 
+### Backup offsite lên Cloudflare R2
+
+Quy trình mã hóa PostgreSQL custom archive, upload vào bucket backup riêng, tải lại kiểm SHA-256 và restore vào database disposable được mô tả tại [R2 backup/restore runbook](r2-backup-restore.md). Đây hiện chỉ là backup database; chưa bao gồm attachment objects. Không coi là recovery point đầy đủ cho tới khi có inventory và bản sao object R2 cùng điểm phục hồi.
+
 ### Diễn tập phục hồi
 
 Dùng một cụm PostgreSQL cách ly mới, volume riêng, bản tương thích có extension cần dùng và database rỗng. Cấu hình đích không có API, Worker hay tác vụ nền đang ghi. Dùng biến `restore_context`, `restore_env`, `restore_file` và `restore_project` của đích diễn tập đã chuẩn bị. Hai đường dẫn env và Compose là đường dẫn tuyệt đối. Kiểm project và volume theo cấu hình của cụm đó, rồi đối chiếu tên DB, role và phiên bản từ kết quả truy vấn trước khi phục hồi.
