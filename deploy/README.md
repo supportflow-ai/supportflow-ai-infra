@@ -102,9 +102,15 @@ Với mỗi môi trường, thay `ENV_FILE` và `RELEASE_ID` bằng đúng file/
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --images
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml pull
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d postgres
+# Chờ postgres healthy rồi chạy provision_postgres_roles.sql bằng admin (POSTGRES_USER)
+# Tiếp theo chạy migration bằng servicedesk_migrator, chạy lockdown_post_migrate.sql rồi seed-roles:
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm migration migrate
+# Chạy scripts/sql/lockdown_post_migrate.sql bằng servicedesk_migrator
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d seed-roles
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a migration seed-roles
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
+# Xác minh bằng scripts/sql/verify_postgres_roles.sql (servicedesk_migrator) và verify_app_runtime_boundaries.sql (servicedesk_app)
 ```
 
 Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker trên Backend EC2. Triển khai `AI_IMAGE` trên AI VM bằng quy trình riêng; hiện tại release workflow chưa tự động deploy AI VM:
