@@ -1,6 +1,6 @@
 # Sổ tay vận hành hạ tầng
 
-Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33` và AI Service `b35f08b`. Quy trình dưới đây dùng để kiểm tra đích, sao lưu, diễn tập phục hồi và chẩn đoán. Kết quả vận hành gắn với môi trường và ứng viên cụ thể. [Tạo ứng viên phát hành](../release-and-storage.md) · [Chạy hệ thống](../../deploy/README.md)
+Đối chiếu ngày 21/11/2026 với Infra `df08561`, Backend `3640c33` và AI Service `b35f08b`. Quy trình dưới đây dùng để kiểm tra đích, sao lưu, diễn tập phục hồi và chẩn đoán. Kết quả vận hành gắn với môi trường và ứng viên cụ thể. [Tạo ứng viên phát hành](../release-and-storage.md) · [Chạy hệ thống](../../deploy/README.md) · [AWS S3 offsite backup](aws-s3-offsite-backup.md)
 
 ## Chọn đúng stack
 

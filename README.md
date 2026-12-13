@@ -91,7 +91,7 @@ Smoke gateway trên stack đã chạy:
 python scripts/run_smoke_tests.py --target-url http://localhost
 ```
 
-CI xanh không thay thế kiểm tra presigned PUT → confirm → presigned GET trên bucket R2 thật, CORS trên browser, backup/restore hay nghiệm thu DEC-08.
+CI xanh không thay thế kiểm tra presigned PUT → confirm → presigned GET trên bucket R2 thật, CORS trên browser, backup/restore hay nghiệm thu DEC-08. Backup offsite dùng AWS S3 ở AWS account riêng; R2 vẫn là object storage runtime. Xem [AWS S3 offsite backup](docs/infra/aws-s3-offsite-backup.md).
 
 ## 5. Cấu trúc chính
 
@@ -113,4 +113,5 @@ CI xanh không thay thế kiểm tra presigned PUT → confirm → presigned GET
 - [Triển khai system/release](deploy/README.md)
 - [Release, storage và rollback](docs/release-and-storage.md)
 - [Kế hoạch R2](docs/infra/r2-storage-plan.md)
+- [AWS S3 offsite backup và restore cách ly](docs/infra/aws-s3-offsite-backup.md)
 - [AGENTS.md](AGENTS.md)

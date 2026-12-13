@@ -307,19 +307,13 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_r2_live_smoke_skips_only_when_ci_credentials_are_absent(self):
+    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
         self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
-        self.assertIn('echo "R2 live smoke: SKIPPED (CI credentials are not configured)." >> "$GITHUB_STEP_SUMMARY"', gate)
-        self.assertIn("R2 live smoke skipped: CI credentials are not configured", gate)
-        self.assertIn("exit 0", gate)
-        lines = gate.splitlines()
-        for step in ("Install AWS CLI", "Validate R2 credential formatting", "Verify R2 put, head, get and delete"):
-            index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step}")
-            self.assertEqual(lines[index + 1].strip(), "if: steps.gate.outputs.configured == 'true'")
-
-
+        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
+        self.assertIn("exit 1", gate)
+        self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
 
 
 if __name__ == "__main__":

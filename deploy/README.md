@@ -130,6 +130,16 @@ docker compose --env-file deploy/.env.production --env-file releases/RELEASE_ID/
 
 Dừng nếu `check-production` lỗi. Thực hiện cấp quản trị viên đầu tiên khi cần bằng lệnh riêng theo runbook Backend. CI smoke cấp dữ liệu demo trên stack dùng một lần. Trình tự release chỉ seed vai trò. [Các lệnh Migrator](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/environment-runbook.md#các-lệnh-tài-khoản-và-check-production)
 
+`check-production` hiện kiểm tra mật khẩu demo mặc định; nó không xác nhận số lượng tài khoản Admin. Sau khi bootstrap Admin trên **từng database** (Staging và Production độc lập), chạy gate sau từ gốc repository Infra. Gate truy vấn database container và dừng release nếu số tài khoản có role Admin khác đúng một:
+
+```bash
+COMPOSE_ENV_FILE=deploy/.env.production \
+RELEASE_IMAGES_ENV_FILE=releases/RELEASE_ID/images.env \
+bash scripts/check_admin_count.sh
+```
+
+Thay `.env.production` bằng env file Staging khi kiểm tra Staging. Không dùng chung database, bootstrap credentials hoặc kết quả kiểm tra giữa hai môi trường.
+
 R2 không phải service trong Compose và phải được provision sẵn ngoài hệ thống. Gateway chỉ route API; frontend production/staging tiếp tục được phân phối bởi Vercel qua các domain frontend riêng. Storage được truy cập trực tiếp từ trình duyệt theo presigned URL. [Compose release](compose.release.yml)
 
 ## Triển khai AI Service trên VM riêng
