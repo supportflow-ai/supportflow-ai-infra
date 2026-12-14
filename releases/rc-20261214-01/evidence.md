@@ -2,28 +2,38 @@
 
 ## Source commits
 
-- Backend: `4574fbd8585422f71b19ab43691474df8b4bf8fd` (`main`)
+- Backend: `5bea6b9433109e4511d804402effeeca2c46a94c` (`main`)
 - Web: `a3fe9128187062238f9213c0b06fec85bfaf85f4` (`main`)
 - AI Service: `70e2b15c2ce0b8b25c4ff368d1f9ee60ef3ab247` (`main`)
 
 ## GitHub Actions evidence
 
-- Backend: https://github.com/supportflow-ai/ai-it-service-desk/actions/runs/49142034245
-  - Workflow `Backend quality gates`, run #262, branch `main`, conclusion `success`.
-  - Backend quality gates, PostgreSQL integration, AI contract validation, API/Worker/Database image builds: `success`.
-  - Cloudflare R2 live compatibility tests: `success`.
-  - Publish jobs for API, Worker and Database: all `success`.
-  - All three digest artifacts identify Backend source SHA `4574fbd8585422f71b19ab43691474df8b4bf8fd`.
+- Backend: https://github.com/supportflow-ai/ai-it-service-desk/actions/runs/49231623488
+  - Workflow `Backend quality gates`, run #265, event `workflow_dispatch`, branch `main`, conclusion `success`.
+  - Source SHA: `5bea6b9433109e4511d804402effeeca2c46a94c`.
+  - Backend build, unit tests, architecture tests, offline compatibility tests, PostgreSQL integration tests, AI contract validation, and API/Worker/Database image builds: `success`.
+  - Cloudflare R2 live compatibility tests against the dedicated R2 test bucket: `success`; TRX verification and sensitive-value scrubbing: `success`.
+  - Immutable image publish jobs for API, Worker and Database: all `success`.
+  - Digest artifacts:
+    - API artifact `16725571161`: `ghcr.io/supportflow-ai/servicedesk-api@sha256:8da93b394f9666ab71790061e728ff44f16cca6d1fa9d23a60fc373e25a2c510`.
+    - Worker artifact `16725162184`: `ghcr.io/supportflow-ai/servicedesk-worker@sha256:8443efb92ba65bec9a169dfa6f43ae1f6d2bdc5292742396c6cd910c464861fa`.
+    - Database artifact `16724972705`: `ghcr.io/supportflow-ai/servicedesk-database@sha256:c4856619e487d4d658945dd769808b5e16fc9e04552b793e6ea7122fad7ee154`.
+  - Each digest artifact JSON identifies Backend source SHA `5bea6b9433109e4511d804402effeeca2c46a94c`.
+- Previous Backend run #262 and #264 are superseded for this Backend source/image set by run #265.
+
 - Web: https://github.com/supportflow-ai/ai-it-service-desk-web/actions/runs/49056553182
   - Workflow `Frontend CI`, branch `main`, source SHA `a3fe9128187062238f9213c0b06fec85bfaf85f4`, conclusion `success`.
-  - Published Web digest artifact is included below.
+  - Published Web digest artifact is retained below.
 - AI Service: https://github.com/supportflow-ai/ai-service/actions/runs/48725389073
   - Workflow `AI Service CI`, branch `main`, source SHA `70e2b15c2ce0b8b25c4ff368d1f9ee60ef3ab247`, conclusion `success`.
-  - Published AI Service digest artifact is included below.
+  - Published AI Service digest artifact is retained below.
 
 ## Immutable image references
 
-See [images.env](images.env) and [release.json](release.json). API, Worker and Database are all built from the same Backend SHA. Web and AI Service retain the previously validated source SHAs and their matching published digests.
+See [images.env](images.env) and [release.json](release.json).
+
+- API, Worker and Database use immutable digests published by Backend run #265 from the same Backend source SHA.
+- Web and AI Service retain their previously validated source SHAs and matching published digests.
 
 ## Migration and AI contract
 
