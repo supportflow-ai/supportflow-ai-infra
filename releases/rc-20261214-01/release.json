@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "releaseId": "rc-20261214-01",
   "sources": {
-    "ai-it-service-desk": "4574fbd8585422f71b19ab43691474df8b4bf8fd",
+    "ai-it-service-desk": "5bea6b9433109e4511d804402effeeca2c46a94c",
     "ai-it-service-desk-web": "a3fe9128187062238f9213c0b06fec85bfaf85f4",
     "ai-service": "70e2b15c2ce0b8b25c4ff368d1f9ee60ef3ab247"
   },
@@ -10,9 +10,9 @@
   "aiContractVersion": "v1",
   "aiContractSha256": "ad1d93230158b9ee66c6e3d0843edafcadde97b01bd2adef62265e4cf7f16428",
   "images": {
-    "servicedesk-api": "ghcr.io/supportflow-ai/servicedesk-api@sha256:aa33038afa5f6bed4e48fa5f89a0a4d5c74c1d8b9dbb0a715d362c5651421c76",
-    "servicedesk-worker": "ghcr.io/supportflow-ai/servicedesk-worker@sha256:79aece0dc31075538385fe7818753c219fb62effd50a7fc790560ee57856e948",
-    "servicedesk-database": "ghcr.io/supportflow-ai/servicedesk-database@sha256:c6eb5cb01a19fd577936bb8af9904161469eb259553f1617ecd495f218f4c20c",
+    "servicedesk-api": "ghcr.io/supportflow-ai/servicedesk-api@sha256:8da93b394f9666ab71790061e728ff44f16cca6d1fa9d23a60fc373e25a2c510",
+    "servicedesk-worker": "ghcr.io/supportflow-ai/servicedesk-worker@sha256:8443efb92ba65bec9a169dfa6f43ae1f6d2bdc5292742396c6cd910c464861fa",
+    "servicedesk-database": "ghcr.io/supportflow-ai/servicedesk-database@sha256:c4856619e487d4d658945dd769808b5e16fc9e04552b793e6ea7122fad7ee154",
     "servicedesk-web": "ghcr.io/supportflow-ai/servicedesk-web@sha256:c3244923f6115cf0e58420480a419b5ae19c03c48056556a52f048f16ae87a1c",
     "ai-service": "ghcr.io/supportflow-ai/ai-service@sha256:d32b7c1c86cfc9fa16acadebba90cbfdaf2068731bee209af8d09a41cb37b429"
   }
