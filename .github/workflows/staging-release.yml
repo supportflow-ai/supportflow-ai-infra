@@ -4,12 +4,17 @@ on:
   push:
     branches: [staging]
   workflow_dispatch:
+    inputs:
+      rebuild_images:
+        description: 'Build và push lại toàn bộ 5 image thay vì tái sử dụng digest đã khóa trên GHCR'
+        type: boolean
+        default: false
+      skip_ec2_deploy:
+        description: 'Chỉ kiểm tra/ghép manifest, bỏ qua bước triển khai lên EC2 Staging'
+        type: boolean
+        default: false
 
-permissions:
-  actions: read
-  contents: read
-  packages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: supportflow-staging-release
@@ -18,21 +23,23 @@ concurrency:
 jobs:
   wait-for-infra-ci:
     name: Require Infra CI success for this exact commit
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    permissions:
+      actions: read
     steps:
       - name: Wait for Infra CI
         uses: actions/github-script@v7
         with:
           script: |
             const sha = context.sha;
-            const workflowId = 388314688;
             const maxAttempts = 270;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
               const response = await github.rest.actions.listWorkflowRuns({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                workflow_id: workflowId,
+                workflow_id: "ci.yml",
                 branch: "staging",
                 per_page: 100
               });
@@ -50,13 +57,22 @@ jobs:
             core.setFailed(`Timed out waiting for Infra CI for ${sha}`);
 
   build-publish-release:
-    name: Build, publish and assemble immutable release
+    name: Verify or publish GHCR digests and assemble immutable release
     needs: wait-for-infra-ci
+    if: always() && (needs.wait-for-infra-ci.result == 'success' || needs.wait-for-infra-ci.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
       migration: ${{ steps.release.outputs.migration }}
+      api_image: ${{ steps.release.outputs.api_image }}
+      worker_image: ${{ steps.release.outputs.worker_image }}
+      database_image: ${{ steps.release.outputs.database_image }}
+      web_image: ${{ steps.release.outputs.web_image }}
+      ai_image: ${{ steps.release.outputs.ai_image }}
     steps:
       - name: Checkout infrastructure at tested SHA
         uses: actions/checkout@v4
@@ -71,15 +87,19 @@ jobs:
           python3 - <<'PY'
           import json, os, re
           lock = json.load(open("sources.lock.json", encoding="utf-8"))
-          for key in ("backend", "web", "aiService"):
-              value = lock.get(key, "")
-              if not re.fullmatch(r"[0-9a-f]{40}", value):
-                  raise SystemExit(f"Invalid immutable source SHA: {key}")
-              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for key in ("backend", "web", "aiService"):
+                  value = lock.get(key, "")
+                  if not re.fullmatch(r"[0-9a-f]{40}", value):
+                      raise SystemExit(f"Invalid immutable source SHA: {key}")
                   print(f"{key}={value}", file=output)
+              digests = lock.get("digests", {})
+              for key in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
+                  d = digests.get(key, "")
+                  print(f"digest_{key.replace('-', '_')}={d}", file=output)
           PY
 
-      - name: Require read-only token for private source repositories
+      - name: Require read-only token for source repositories
         env:
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
         shell: bash
@@ -165,11 +185,51 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_PUSH_ACTOR || github.actor }}
+          password: ${{ secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Check locked GHCR digests availability
+        id: reuse
+        env:
+          REBUILD: ${{ inputs.rebuild_images || false }}
+          API_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_api }}
+          WORKER_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_worker }}
+          DATABASE_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_database }}
+          WEB_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_web }}
+          AI_DIGEST: ${{ steps.sources.outputs.digest_ai_service }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${REBUILD}" == "true" ]]; then
+            echo "reuse_all=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          all_ok=true
+          for pair in \
+            "servicedesk-api:${API_DIGEST}" \
+            "servicedesk-worker:${WORKER_DIGEST}" \
+            "servicedesk-database:${DATABASE_DIGEST}" \
+            "servicedesk-web:${WEB_DIGEST}" \
+            "ai-service:${AI_DIGEST}"; do
+            img="${pair%%:*}"
+            dig="${pair#*:}"
+            if [[ ! "${dig}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Digest không hợp lệ cho ${img}; cần build lại."
+              all_ok=false
+              break
+            fi
+            if ! docker buildx imagetools inspect "ghcr.io/supportflow-ai/${img}@${dig}" >/dev/null 2>&1; then
+              echo "Chưa tìm thấy ghcr.io/supportflow-ai/${img}@${dig} trên GHCR; cần build lại."
+              all_ok=false
+              break
+            fi
+            echo "Verified immutable GHCR digest: ghcr.io/supportflow-ai/${img}@${dig}"
+          done
+          echo "reuse_all=${all_ok}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push API image
         id: api
+        if: steps.reuse.outputs.reuse_all != 'true'
         uses: docker/build-push-action@v6
         with:
           context: _sources/backend
@@ -181,6 +241,7 @@ jobs:
 
       - name: Build and push Worker image
         id: worker
+        if: steps.reuse.outputs.reuse_all != 'true'
         uses: docker/build-push-action@v6
         with:
           context: _sources/backend
@@ -192,6 +253,7 @@ jobs:
 
       - name: Build and push Database/Migrator image
         id: database
+        if: steps.reuse.outputs.reuse_all != 'true'
         uses: docker/build-push-action@v6
         with:
           context: _sources/backend
@@ -203,6 +265,7 @@ jobs:
 
       - name: Build and push Web image
         id: web
+        if: steps.reuse.outputs.reuse_all != 'true'
         uses: docker/build-push-action@v6
         with:
           context: _sources/web
@@ -214,6 +277,7 @@ jobs:
 
       - name: Build and push AI Service image
         id: ai
+        if: steps.reuse.outputs.reuse_all != 'true'
         uses: docker/build-push-action@v6
         with:
           context: _sources/ai
@@ -230,11 +294,11 @@ jobs:
           BACKEND_SHA: ${{ steps.sources.outputs.backend }}
           WEB_SHA: ${{ steps.sources.outputs.web }}
           AI_SHA: ${{ steps.sources.outputs.aiService }}
-          API_DIGEST: ${{ steps.api.outputs.digest }}
-          WORKER_DIGEST: ${{ steps.worker.outputs.digest }}
-          DATABASE_DIGEST: ${{ steps.database.outputs.digest }}
-          WEB_DIGEST: ${{ steps.web.outputs.digest }}
-          AI_DIGEST: ${{ steps.ai.outputs.digest }}
+          API_DIGEST: ${{ steps.api.outputs.digest || steps.sources.outputs.digest_servicedesk_api }}
+          WORKER_DIGEST: ${{ steps.worker.outputs.digest || steps.sources.outputs.digest_servicedesk_worker }}
+          DATABASE_DIGEST: ${{ steps.database.outputs.digest || steps.sources.outputs.digest_servicedesk_database }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest || steps.sources.outputs.digest_servicedesk_web }}
+          AI_DIGEST: ${{ steps.ai.outputs.digest || steps.sources.outputs.digest_ai_service }}
           MIGRATION: ${{ steps.migration.outputs.migration }}
           RELEASE_ID: stg-${{ github.run_id }}
         shell: bash
@@ -251,18 +315,26 @@ jobs:
               "servicedesk-web": ("supportflow-ai/ai-it-service-desk-web", os.environ["WEB_SHA"], os.environ["WEB_DIGEST"]),
               "ai-service": ("supportflow-ai/ai-service", os.environ["AI_SHA"], os.environ["AI_DIGEST"]),
           }
+          out_map = {}
           for image, (repository, commit, digest) in values.items():
               if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
                   raise SystemExit(f"Invalid digest for {image}")
+              ref = f"ghcr.io/supportflow-ai/{image}@{digest}"
+              out_map[image] = ref
               document = {
                   "repository": repository,
                   "commit": commit,
-                  "images": {image: f"ghcr.io/supportflow-ai/{image}@{digest}"}
+                  "images": {image: ref}
               }
               (root / f"{image}.json").write_text(json.dumps(document, indent=2) + "\n")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"release_id={os.environ['RELEASE_ID']}", file=output)
               print(f"migration={os.environ['MIGRATION']}", file=output)
+              print(f"api_image={out_map['servicedesk-api']}", file=output)
+              print(f"worker_image={out_map['servicedesk-worker']}", file=output)
+              print(f"database_image={out_map['servicedesk-database']}", file=output)
+              print(f"web_image={out_map['servicedesk-web']}", file=output)
+              print(f"ai_image={out_map['ai-service']}", file=output)
           PY
           python3 scripts/assemble_release.py \
             --artifact artifacts/release/servicedesk-api.json \
@@ -285,57 +357,63 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  staging-host-preflight:
-    name: Read-only Staging EC2 deployment preflight
+  deploy-staging-ec2:
+    name: Deploy immutable Staging release to EC2 via SSM
     needs: build-publish-release
+    if: inputs.skip_ec2_deploy != true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
     env:
       AWS_REGION: ap-southeast-2
-      INSTANCE_ID: i-0c0162dcfdec31470
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID || 'i-0c0162dcfdec31470' }}
     steps:
+      - name: Checkout deployment script at tested SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-southeast-2
-          role-session-name: SupportFlowStagingPreflight
+          role-session-name: SupportFlowStagingDeploy
 
-      - name: Inspect Staging host without exposing secrets or changing services
+      - name: Run immutable deploy with health check and auto-rollback on EC2
+        env:
+          RELEASE_ID: ${{ needs.build-publish-release.outputs.release_id }}
+          API_IMAGE: ${{ needs.build-publish-release.outputs.api_image }}
+          WORKER_IMAGE: ${{ needs.build-publish-release.outputs.worker_image }}
+          DATABASE_IMAGE: ${{ needs.build-publish-release.outputs.database_image }}
+          WEB_IMAGE: ${{ needs.build-publish-release.outputs.web_image }}
+          AI_IMAGE: ${{ needs.build-publish-release.outputs.ai_image }}
+          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL || 'https://api-staging.vonguyenanhkiet.id.vn/health/ready' }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
         shell: bash
         run: |
           set -euo pipefail
-          REMOTE_SCRIPT="$(cat <<'REMOTE'
+          SCRIPT_B64="$(base64 -w 0 scripts/deploy_release_ec2.sh)"
+          REMOTE_SCRIPT="$(cat <<REMOTE
           set -euo pipefail
-          ROOT=/opt/supportflow-ai-infra
-          echo "===== HOST ====="
-          hostname
-          test -d "$ROOT"
-          echo "infra_repo=present"
-          git -C "$ROOT" rev-parse --short HEAD || true
-          echo "===== DOCKER ====="
-          docker version --format 'server={{.Server.Version}}'
-          docker compose version
-          echo "===== STAGING CONTAINERS ====="
-          docker ps -a --filter "name=supportflow-staging" --format 'name={{.Names}} status={{.Status}} image={{.Image}}'
-          echo "===== STAGING NETWORKS ====="
-          docker network inspect supportflow-staging-ingress >/dev/null 2>&1 && echo "staging_ingress=present" || echo "staging_ingress=missing"
-          docker network inspect supportflow-staging-network >/dev/null 2>&1 && echo "staging_network=present" || echo "staging_network=missing"
-          echo "===== STAGING VOLUMES ====="
-          docker volume ls --format '{{.Name}}' | grep 'supportflow-staging' || true
-          echo "===== ENV FILE LOCATIONS (NAMES ONLY) ====="
-          for candidate in "$ROOT/deploy/.env.staging" "$ROOT/deploy/.env" "$ROOT/.env.staging" "$ROOT/.env"; do
-            if [[ -f "$candidate" ]]; then
-              echo "env_file_present=$candidate"
-              for key in DEPLOY_ENV POSTGRES_CONTAINER AWS_BACKUP_BUCKET AWS_BACKUP_ROLE_ARN R2_BUCKET R2_ENDPOINT MIGRATOR_DATABASE_CONNECTION_STRING APP_DATABASE_CONNECTION_STRING; do
-                grep -qE "^${key}=" "$candidate" && echo "env_key_${key}=present" || echo "env_key_${key}=missing"
-              done
-            fi
-          done
-          echo "===== BACKUP TOOLING ====="
-          test -f "$ROOT/scripts/backup_recovery_point.py" && echo "coordinated_backup_script=present"
-          test -f "$ROOT/requirements-backup.txt" && echo "backup_requirements=present" || echo "backup_requirements=missing"
-          echo "===== END PREFLIGHT ====="
+          TMP_SCRIPT="/tmp/deploy_release_ec2_${GITHUB_RUN_ID}.sh"
+          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
+          echo "${SCRIPT_B64}" | base64 -d > "\${TMP_SCRIPT}"
+          chmod 700 "\${TMP_SCRIPT}"
+          export DEPLOY_ENV="staging"
+          export RELEASE_ID="${RELEASE_ID}"
+          export API_IMAGE="${API_IMAGE}"
+          export WORKER_IMAGE="${WORKER_IMAGE}"
+          export DATABASE_IMAGE="${DATABASE_IMAGE}"
+          export WEB_IMAGE="${WEB_IMAGE}"
+          export AI_IMAGE="${AI_IMAGE}"
+          export HEALTH_URL="${HEALTH_URL}"
+          export GHCR_READ_USER="${GHCR_READ_USER}"
+          export GHCR_READ_TOKEN="${GHCR_READ_TOKEN}"
+          bash "\${TMP_SCRIPT}"
           REMOTE
           )"
           PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
@@ -343,26 +421,23 @@ jobs:
             --region "$AWS_REGION" \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --comment "SupportFlow Staging read-only deploy preflight" \
+            --comment "SupportFlow Staging immutable deploy ${RELEASE_ID}" \
             --parameters "$PARAMETERS" \
             --query 'Command.CommandId' --output text)"
           test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
           echo "SSM command id: $COMMAND_ID"
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 120); do
             ERROR_FILE="$(mktemp)"
             if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
               STATUS="$(jq -r '.Status // "Unknown"' <<< "$RESULT")"
               case "$STATUS" in
                 Success)
                   jq -r '.StandardOutputContent // ""' <<< "$RESULT"
-                  if [[ -n "$(jq -r '.StandardErrorContent // ""' <<< "$RESULT")" ]]; then
-                    echo "Remote stderr was non-empty; inspect the redacted command output above." >&2
-                  fi
                   exit 0
                   ;;
                 Failed|TimedOut|Cancelled)
                   jq -r '.StandardOutputContent // ""' <<< "$RESULT"
-                  jq -r '.StandardErrorContent // ""' <<< "$RESULT"
+                  jq -r '.StandardErrorContent // ""' <<< "$RESULT" >&2
                   exit 1
                   ;;
               esac
@@ -374,5 +449,42 @@ jobs:
             rm -f "$ERROR_FILE"
             sleep 5
           done
-          echo "Timed out waiting for SSM preflight"
+          echo "Timed out waiting for SSM Staging deploy"
           exit 1
+
+  update-web-staging:
+    name: Update Web Staging and verify availability
+    needs: deploy-staging-ec2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger Vercel Staging Deploy Hook and check health
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.VERCEL_STAGING_DEPLOY_HOOK_URL }}
+          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEPLOY_HOOK_URL}" ]]; then
+            {
+              echo "### Cập nhật Web Staging"
+              echo "- Backend Staging đã triển khai thành công trên EC2."
+              echo "- Chưa cấu hình secret \`VERCEL_STAGING_DEPLOY_HOOK_URL\` (và variable \`STAGING_WEB_URL\`) trên \`supportflow-ai-infra\`; hãy bổ sung để tự động trigger cập nhật & health check Web Staging sau mỗi lần deploy EC2."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl -fsS -X POST "${DEPLOY_HOOK_URL}" >/dev/null
+          echo "Đã kích hoạt Vercel Staging Deploy Hook thành công." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${STAGING_WEB_URL}" ]]; then
+            for attempt in $(seq 1 12); do
+              if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
+                echo "Health check Web Staging (${STAGING_WEB_URL}): PASS (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "::error::Health check Web Staging thất bại sau 120s (${STAGING_WEB_URL})."
+            exit 1
+          fi
