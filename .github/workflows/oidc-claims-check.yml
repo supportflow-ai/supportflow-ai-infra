@@ -11,7 +11,6 @@ permissions:
 jobs:
   inspect-claims:
     runs-on: ubuntu-latest
-    environment: production
 
     steps:
       - name: Read GitHub OIDC claims
