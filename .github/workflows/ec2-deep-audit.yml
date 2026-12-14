@@ -48,7 +48,18 @@ jobs:
 
           echo "===== DOCKER CONTAINERS ====="
           docker ps -a --no-trunc
+          echo "===== STAGING MIGRATION CONTAINER STATE ====="
+          docker inspect supportflow-staging-migration-1 \
+            --format '{{json .State}}' || true
 
+          echo "===== STAGING MIGRATION LOGS ====="
+          docker logs --timestamps --tail 300 \
+            supportflow-staging-migration-1 2>&1 || true
+          
+          echo "===== STAGING RELATED CONTAINERS ====="
+          docker ps -a \
+            --filter "name=supportflow-staging" \
+            --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
           echo "===== POSTGRESQL VOLUMES ====="
           docker volume ls --format '{{.Name}}' | grep -i postgres || true
 
