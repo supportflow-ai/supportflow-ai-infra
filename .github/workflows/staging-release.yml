@@ -1,0 +1,361 @@
+name: Staging Release Candidate
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+  id-token: write
+
+concurrency:
+  group: supportflow-staging-release
+  cancel-in-progress: false
+
+jobs:
+  wait-for-infra-ci:
+    name: Require Infra CI success for this exact commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Wait for Infra CI
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = context.sha;
+            const workflowId = 388314688;
+            const maxAttempts = 270;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              const response = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: workflowId,
+                branch: "staging",
+                per_page: 100
+              });
+              const run = response.data.workflow_runs.find(item => item.head_sha === sha);
+              if (run && run.status === "completed") {
+                core.info(`Infra CI run ${run.id}: ${run.conclusion}`);
+                if (run.conclusion !== "success") {
+                  core.setFailed(`Infra CI did not pass for ${sha}: ${run.conclusion}`);
+                }
+                return;
+              }
+              core.info(`Waiting for Infra CI for ${sha} (attempt ${attempt}/${maxAttempts})`);
+              await new Promise(resolve => setTimeout(resolve, 10000));
+            }
+            core.setFailed(`Timed out waiting for Infra CI for ${sha}`);
+
+  build-publish-release:
+    name: Build, publish and assemble immutable release
+    needs: wait-for-infra-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      migration: ${{ steps.release.outputs.migration }}
+    steps:
+      - name: Checkout infrastructure at tested SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Read immutable source lock
+        id: sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          lock = json.load(open("sources.lock.json", encoding="utf-8"))
+          for key in ("backend", "web", "aiService"):
+              value = lock.get(key, "")
+              if not re.fullmatch(r"[0-9a-f]{40}", value):
+                  raise SystemExit(f"Invalid immutable source SHA: {key}")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"{key}={value}", file=output)
+          PY
+
+      - name: Checkout Backend source
+        uses: actions/checkout@v4
+        with:
+          repository: supportflow-ai/ai-it-service-desk
+          ref: ${{ steps.sources.outputs.backend }}
+          path: _sources/backend
+
+      - name: Checkout Web source
+        uses: actions/checkout@v4
+        with:
+          repository: supportflow-ai/ai-it-service-desk-web
+          ref: ${{ steps.sources.outputs.web }}
+          path: _sources/web
+
+      - name: Checkout AI source
+        uses: actions/checkout@v4
+        with:
+          repository: supportflow-ai/ai-service
+          ref: ${{ steps.sources.outputs.aiService }}
+          path: _sources/ai
+
+      - name: Verify AI contract against locked AI source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          lock = json.loads(pathlib.Path("_sources/ai/contract.lock.json").read_text())
+          contract = pathlib.Path("_sources/backend/contracts/ai/v1/openapi.yaml").read_bytes()
+          actual = hashlib.sha256(contract).hexdigest()
+          if lock.get("sourceRepository") != "supportflow-ai/ai-it-service-desk":
+              raise SystemExit("AI contract source repository mismatch")
+          if lock.get("path") != "contracts/ai/v1/openapi.yaml":
+              raise SystemExit("AI contract path mismatch")
+          if lock.get("sha256") != actual:
+              raise SystemExit(f"AI contract digest mismatch: expected {lock.get('sha256')}, got {actual}")
+          print(f"AI contract SHA-256 verified: {actual}")
+          PY
+
+      - name: Resolve latest EF migration from locked Backend source
+        id: migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+          root = pathlib.Path("_sources/backend/src/backend/Platform/Persistence/Migrations")
+          candidates = []
+          for path in root.glob("*.cs"):
+              if path.name.endswith(".Designer.cs") or path.name == "ApplicationDbContextModelSnapshot.cs":
+                  continue
+              match = re.fullmatch(r"(\d{14}_[A-Za-z0-9_]+)\.cs", path.name)
+              if match:
+                  candidates.append(match.group(1))
+          if not candidates:
+              raise SystemExit("No timestamped EF migration found")
+          latest = max(candidates)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"migration={latest}", file=output)
+          print(f"Resolved migration: {latest}")
+          PY
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push API image
+        id: api
+        uses: docker/build-push-action@v6
+        with:
+          context: _sources/backend
+          file: _sources/backend/src/backend/Hosts/Api/Dockerfile
+          push: true
+          tags: ghcr.io/supportflow-ai/servicedesk-api:staging-${{ github.run_id }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push Worker image
+        id: worker
+        uses: docker/build-push-action@v6
+        with:
+          context: _sources/backend
+          file: _sources/backend/src/backend/Hosts/Worker/Dockerfile
+          push: true
+          tags: ghcr.io/supportflow-ai/servicedesk-worker:staging-${{ github.run_id }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push Database/Migrator image
+        id: database
+        uses: docker/build-push-action@v6
+        with:
+          context: _sources/backend
+          file: _sources/backend/src/backend/Hosts/Migrator/Dockerfile
+          push: true
+          tags: ghcr.io/supportflow-ai/servicedesk-database:staging-${{ github.run_id }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push Web image
+        id: web
+        uses: docker/build-push-action@v6
+        with:
+          context: _sources/web
+          file: _sources/web/Dockerfile
+          push: true
+          tags: ghcr.io/supportflow-ai/servicedesk-web:staging-${{ github.run_id }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push AI Service image
+        id: ai
+        uses: docker/build-push-action@v6
+        with:
+          context: _sources/ai
+          file: _sources/ai/Dockerfile
+          target: embeddings
+          push: true
+          tags: ghcr.io/supportflow-ai/ai-service:staging-${{ github.run_id }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Assemble digest evidence and immutable release manifest
+        id: release
+        env:
+          BACKEND_SHA: ${{ steps.sources.outputs.backend }}
+          WEB_SHA: ${{ steps.sources.outputs.web }}
+          AI_SHA: ${{ steps.sources.outputs.aiService }}
+          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WORKER_DIGEST: ${{ steps.worker.outputs.digest }}
+          DATABASE_DIGEST: ${{ steps.database.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          AI_DIGEST: ${{ steps.ai.outputs.digest }}
+          MIGRATION: ${{ steps.migration.outputs.migration }}
+          RELEASE_ID: stg-${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          root = pathlib.Path("artifacts/release")
+          root.mkdir(parents=True, exist_ok=True)
+          values = {
+              "servicedesk-api": ("supportflow-ai/ai-it-service-desk", os.environ["BACKEND_SHA"], os.environ["API_DIGEST"]),
+              "servicedesk-worker": ("supportflow-ai/ai-it-service-desk", os.environ["BACKEND_SHA"], os.environ["WORKER_DIGEST"]),
+              "servicedesk-database": ("supportflow-ai/ai-it-service-desk", os.environ["BACKEND_SHA"], os.environ["DATABASE_DIGEST"]),
+              "servicedesk-web": ("supportflow-ai/ai-it-service-desk-web", os.environ["WEB_SHA"], os.environ["WEB_DIGEST"]),
+              "ai-service": ("supportflow-ai/ai-service", os.environ["AI_SHA"], os.environ["AI_DIGEST"]),
+          }
+          for image, (repository, commit, digest) in values.items():
+              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"Invalid digest for {image}")
+              document = {
+                  "repository": repository,
+                  "commit": commit,
+                  "images": {image: f"ghcr.io/supportflow-ai/{image}@{digest}"}
+              }
+              (root / f"{image}.json").write_text(json.dumps(document, indent=2) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"release_id={os.environ['RELEASE_ID']}", file=output)
+              print(f"migration={os.environ['MIGRATION']}", file=output)
+          PY
+          python3 scripts/assemble_release.py \
+            --artifact artifacts/release/servicedesk-api.json \
+            --artifact artifacts/release/servicedesk-worker.json \
+            --artifact artifacts/release/servicedesk-database.json \
+            --artifact artifacts/release/servicedesk-web.json \
+            --artifact artifacts/release/ai-service.json \
+            --release-id "$RELEASE_ID" \
+            --migration "$MIGRATION" \
+            --contract _sources/backend/contracts/ai/v1/openapi.yaml \
+            --output "artifacts/release/$RELEASE_ID"
+          cp sources.lock.json "artifacts/release/$RELEASE_ID/sources.lock.json"
+          cp _sources/ai/contract.lock.json "artifacts/release/$RELEASE_ID/contract.lock.json"
+
+      - name: Upload immutable release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-release-${{ steps.release.outputs.release_id }}
+          path: artifacts/release/${{ steps.release.outputs.release_id }}/
+          if-no-files-found: error
+          retention-days: 90
+
+  staging-host-preflight:
+    name: Read-only Staging EC2 deployment preflight
+    needs: build-publish-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AWS_REGION: ap-southeast-2
+      INSTANCE_ID: i-0c0162dcfdec31470
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: SupportFlowStagingPreflight
+
+      - name: Inspect Staging host without exposing secrets or changing services
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMOTE_SCRIPT="$(cat <<'REMOTE'
+          set -euo pipefail
+          ROOT=/opt/supportflow-ai-infra
+          echo "===== HOST ====="
+          hostname
+          test -d "$ROOT"
+          echo "infra_repo=present"
+          git -C "$ROOT" rev-parse --short HEAD || true
+          echo "===== DOCKER ====="
+          docker version --format 'server={{.Server.Version}}'
+          docker compose version
+          echo "===== STAGING CONTAINERS ====="
+          docker ps -a --filter "name=supportflow-staging" --format 'name={{.Names}} status={{.Status}} image={{.Image}}'
+          echo "===== STAGING NETWORKS ====="
+          docker network inspect supportflow-staging-ingress >/dev/null 2>&1 && echo "staging_ingress=present" || echo "staging_ingress=missing"
+          docker network inspect supportflow-staging-network >/dev/null 2>&1 && echo "staging_network=present" || echo "staging_network=missing"
+          echo "===== STAGING VOLUMES ====="
+          docker volume ls --format '{{.Name}}' | grep 'supportflow-staging' || true
+          echo "===== ENV FILE LOCATIONS (NAMES ONLY) ====="
+          for candidate in "$ROOT/deploy/.env.staging" "$ROOT/deploy/.env" "$ROOT/.env.staging" "$ROOT/.env"; do
+            if [[ -f "$candidate" ]]; then
+              echo "env_file_present=$candidate"
+              for key in DEPLOY_ENV POSTGRES_CONTAINER AWS_BACKUP_BUCKET AWS_BACKUP_ROLE_ARN R2_BUCKET R2_ENDPOINT MIGRATOR_DATABASE_CONNECTION_STRING APP_DATABASE_CONNECTION_STRING; do
+                grep -qE "^${key}=" "$candidate" && echo "env_key_${key}=present" || echo "env_key_${key}=missing"
+              done
+            fi
+          done
+          echo "===== BACKUP TOOLING ====="
+          test -f "$ROOT/scripts/backup_recovery_point.py" && echo "coordinated_backup_script=present"
+          test -f "$ROOT/requirements-backup.txt" && echo "backup_requirements=present" || echo "backup_requirements=missing"
+          echo "===== END PREFLIGHT ====="
+          REMOTE
+          )"
+          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
+          COMMAND_ID="$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "SupportFlow Staging read-only deploy preflight" \
+            --parameters "$PARAMETERS" \
+            --query 'Command.CommandId' --output text)"
+          test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
+          echo "SSM command id: $COMMAND_ID"
+          for attempt in $(seq 1 60); do
+            ERROR_FILE="$(mktemp)"
+            if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
+              STATUS="$(jq -r '.Status // "Unknown"' <<< "$RESULT")"
+              case "$STATUS" in
+                Success)
+                  jq -r '.StandardOutputContent // ""' <<< "$RESULT"
+                  if [[ -n "$(jq -r '.StandardErrorContent // ""' <<< "$RESULT")" ]]; then
+                    echo "Remote stderr was non-empty; inspect the redacted command output above." >&2
+                  fi
+                  exit 0
+                  ;;
+                Failed|TimedOut|Cancelled)
+                  jq -r '.StandardOutputContent // ""' <<< "$RESULT"
+                  jq -r '.StandardErrorContent // ""' <<< "$RESULT"
+                  exit 1
+                  ;;
+              esac
+            elif ! grep -q "InvocationDoesNotExist" "$ERROR_FILE"; then
+              cat "$ERROR_FILE"
+              rm -f "$ERROR_FILE"
+              exit 1
+            fi
+            rm -f "$ERROR_FILE"
+            sleep 5
+          done
+          echo "Timed out waiting for SSM preflight"
+          exit 1
