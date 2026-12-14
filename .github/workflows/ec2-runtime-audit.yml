@@ -12,7 +12,6 @@ jobs:
   runtime-audit:
     name: Read-only EC2 Runtime Audit
     runs-on: ubuntu-latest
-    environment: production
     timeout-minutes: 10
 
     env:
