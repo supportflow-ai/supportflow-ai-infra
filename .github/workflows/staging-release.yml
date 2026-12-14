@@ -311,7 +311,7 @@ jobs:
             if [[ -f "$candidate" ]]; then
               echo "env_file_present=$candidate"
               for key in DEPLOY_ENV POSTGRES_CONTAINER AWS_BACKUP_BUCKET AWS_BACKUP_ROLE_ARN R2_BUCKET R2_ENDPOINT MIGRATOR_DATABASE_CONNECTION_STRING APP_DATABASE_CONNECTION_STRING; do
-                grep -qE "^\${key}=" "$candidate" && echo "env_key_\${key}=present" || echo "env_key_\${key}=missing"
+                grep -qE "^${key}=" "$candidate" && echo "env_key_${key}=present" || echo "env_key_${key}=missing"
               done
             fi
           done
