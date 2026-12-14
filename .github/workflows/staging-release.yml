@@ -79,11 +79,24 @@ jobs:
                   print(f"{key}={value}", file=output)
           PY
 
+      - name: Require read-only token for private source repositories
+        env:
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${SOURCE_REPO_READ_TOKEN}" ]]; then
+            echo "::error::Configure repository secret SOURCE_REPO_READ_TOKEN with read-only Contents access to the Backend, Web and AI repositories."
+            exit 1
+          fi
+
       - name: Checkout Backend source
         uses: actions/checkout@v4
         with:
           repository: supportflow-ai/ai-it-service-desk
           ref: ${{ steps.sources.outputs.backend }}
+          token: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          persist-credentials: false
           path: _sources/backend
 
       - name: Checkout Web source
@@ -91,6 +104,8 @@ jobs:
         with:
           repository: supportflow-ai/ai-it-service-desk-web
           ref: ${{ steps.sources.outputs.web }}
+          token: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          persist-credentials: false
           path: _sources/web
 
       - name: Checkout AI source
@@ -98,6 +113,8 @@ jobs:
         with:
           repository: supportflow-ai/ai-service
           ref: ${{ steps.sources.outputs.aiService }}
+          token: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          persist-credentials: false
           path: _sources/ai
 
       - name: Verify AI contract against locked AI source
