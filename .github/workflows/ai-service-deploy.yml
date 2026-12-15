@@ -52,7 +52,7 @@ jobs:
           if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
               raise SystemExit("Manifest thiếu AI source SHA hợp lệ.")
           image = manifest.get("images", {}).get("ai-service", "")
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
               raise SystemExit("Manifest thiếu AI image digest bất biến.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               print(f"release_id={rid}", file=out)
