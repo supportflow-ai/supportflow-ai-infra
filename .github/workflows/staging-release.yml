@@ -145,7 +145,7 @@ jobs:
                       ["docker", "buildx", "imagetools", "inspect", tag],
                       check=False, capture_output=True, text=True,
                   )
-                  match = re.search(r"^Digest:\\s*(sha256:[0-9a-f]{64})\\s*$", result.stdout, re.MULTILINE)
+                  match = re.search(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", result.stdout, re.MULTILINE)
                   if result.returncode == 0 and match:
                       digest = match.group(1)
                       break
@@ -414,7 +414,7 @@ jobs:
               },
           }
           pathlib.Path("artifacts/release", os.environ["RELEASE_ID"], "sources.lock.json").write_text(
-              json.dumps(lock, indent=2) + "\\n", encoding="utf-8"
+              json.dumps(lock, indent=2) + "\n", encoding="utf-8"
           )
           PY
           cp _sources/ai/contract.lock.json "artifacts/release/$RELEASE_ID/contract.lock.json"
