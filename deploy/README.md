@@ -42,6 +42,16 @@ python scripts/run_smoke_tests.py --target-url http://localhost
 
 Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ bị từ chối theo thiết kế. AI Service trong stack dùng `rule` cho phân loại và cấu hình `local-e5` cho embedding. Kiểm `/health/ready` và `/health/embedding` từ mạng nội bộ khi cần xác nhận hai năng lực riêng. Dùng dữ liệu giả lập cho kiểm thử. [Phạm vi kiểm chứng](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
 
+## Chính sách triển khai theo môi trường
+
+| Thành phần | Luồng deploy | Approval |
+|---|---|---|
+| Backend Staging | Tự động sau khi CI/publish của ứng viên Staging thành công; Infra xác minh digest rồi deploy qua SSM. | Không cần phê duyệt thủ công. |
+| Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
+| AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
+
+Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+
 ## Staging và production theo digest
 
 Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
