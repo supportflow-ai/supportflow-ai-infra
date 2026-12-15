@@ -147,22 +147,25 @@ jobs:
               "ai-service": sources["aiService"],
           }
           digests = {}
+          deadline = time.monotonic() + 40 * 60
           for image, sha in images.items():
               tag = f"ghcr.io/supportflow-ai/{image}:sha-{sha}"
               digest = ""
-              for attempt in range(1, 61):
+              attempt = 0
+              while time.monotonic() < deadline:
+                  attempt += 1
                   result = subprocess.run(
                       ["docker", "buildx", "imagetools", "inspect", tag],
                       check=False, capture_output=True, text=True,
                   )
-                  match = re.search(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", result.stdout, re.MULTILINE)
+                  match = re.search(r"^Digest:\\s*(sha256:[0-9a-f]{64})\\s*$", result.stdout, re.MULTILINE)
                   if result.returncode == 0 and match:
                       digest = match.group(1)
                       break
-                  print(f"Waiting for tested image {tag} ({attempt}/60)")
-                  time.sleep(30)
+                  print(f"Waiting for tested image {tag} (attempt {attempt}; shared 40-minute deadline)")
+                  time.sleep(15)
               if not digest:
-                  raise SystemExit(f"No published SHA-tagged image for {tag}; app CI/publish must pass first")
+                  raise SystemExit(f"No published SHA-tagged image before the shared deadline: {tag}; app CI/publish must pass first")
               digests[image] = digest
               print(f"Verified {tag} -> {digest}")
 
