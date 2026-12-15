@@ -542,7 +542,7 @@ jobs:
           for attempt in $(seq 1 30); do
             if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
               echo "Vercel Staging availability: PASS (HTTP 200, ${STAGING_WEB_URL})."
-              echo "- Vercel Git Integration deploys the `staging` branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
+              echo "- Vercel Git Integration deploys the staging branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "Waiting for Vercel Staging availability (${attempt}/30)"
