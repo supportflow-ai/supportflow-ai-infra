@@ -3,8 +3,6 @@ set -euo pipefail
 ROOT="${AI_INFRA_ROOT:-/opt/supportflow-ai-infra}"
 ENV_FILE="${AI_ENV_FILE:-deploy/ai-vm.env}"
 AI_IMAGE="${AI_IMAGE:?AI_IMAGE is required}"
-GHCR_READ_USER="${GHCR_READ_USER:-supportflow-ci}"
-GHCR_READ_TOKEN="${GHCR_READ_TOKEN:-}"
 [[ "${AI_IMAGE}" =~ ^ghcr\.io/supportflow-ai/ai-service@sha256:[a-f0-9]{64}$ ]] || { echo "Invalid immutable AI_IMAGE" >&2; exit 1; }
 [[ -d "${ROOT}" && -f "${ROOT}/deploy/compose.ai-vm.yml" ]] || { echo "AI infra checkout missing at ${ROOT}" >&2; exit 1; }
 [[ -f "${ROOT}/${ENV_FILE}" ]] || { echo "AI VM env missing: ${ROOT}/${ENV_FILE}" >&2; exit 1; }
@@ -15,7 +13,6 @@ mkdir -p "${STATE_DIR}"; chmod 700 "${STATE_DIR}"
 CURRENT_FILE="${STATE_DIR}/current-image.env"; PREVIOUS_FILE="${STATE_DIR}/previous-image.env"; TARGET_FILE="${STATE_DIR}/target-image.env"
 umask 077; printf 'AI_IMAGE=%s\n' "${AI_IMAGE}" > "${TARGET_FILE}"
 compose_cmd() { local image_file="$1"; shift; docker compose --env-file "${ENV_FILE}" --env-file "${image_file}" -f deploy/compose.ai-vm.yml "$@"; }
-if [[ -n "${GHCR_READ_TOKEN}" ]]; then printf '%s' "${GHCR_READ_TOKEN}" | docker login ghcr.io -u "${GHCR_READ_USER}" --password-stdin >/dev/null; fi
 PREVIOUS_IMAGE=""
 if [[ -f "${CURRENT_FILE}" ]]; then PREVIOUS_IMAGE="$(sed -n 's/^AI_IMAGE=//p' "${CURRENT_FILE}" | head -n 1)"; fi
 if [[ -z "${PREVIOUS_IMAGE}" ]]; then CONTAINER_ID="$(compose_cmd "${TARGET_FILE}" ps -q ai-service 2>/dev/null || true)"; [[ -z "${CONTAINER_ID}" ]] || PREVIOUS_IMAGE="$(docker inspect --format '{{.Config.Image}}' "${CONTAINER_ID}" 2>/dev/null || true)"; fi
