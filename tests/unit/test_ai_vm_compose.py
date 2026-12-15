@@ -25,6 +25,7 @@ class AiVmComposeTests(unittest.TestCase):
         self.assertEqual(port["host_ip"], "10.100.0.2")
         self.assertEqual(port["published"], "8000")
         self.assertEqual(port["target"], 8000)
+        self.assertEqual(config["name"], "supportflow-ai-shared")
         self.assertNotIn("0.0.0.0", str(service["ports"]))
         environment = service["environment"]
         self.assertIn("SUPPORTFLOW_AI_SERVICE_TOKEN", environment)
