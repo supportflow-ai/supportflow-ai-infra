@@ -433,7 +433,7 @@ jobs:
   deploy-staging-ec2:
     name: Deploy immutable Staging release to EC2 via SSM
     needs: build-publish-release
-    if: inputs.skip_ec2_deploy != true
+    if: ${{ !inputs.skip_ec2_deploy }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
