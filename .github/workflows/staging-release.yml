@@ -526,38 +526,27 @@ jobs:
           exit 1
 
   update-web-staging:
-    name: Update Web Staging and verify availability
+    name: Verify Vercel Staging availability
     needs: deploy-staging-ec2
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Trigger Vercel Staging Deploy Hook and check health
+      - name: Verify Vercel Git Integration deployment and HTTP availability
         env:
-          DEPLOY_HOOK_URL: ${{ secrets.VERCEL_STAGING_DEPLOY_HOOK_URL }}
-          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
+          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL || 'https://staging.vonguyenanhkiet.id.vn' }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${DEPLOY_HOOK_URL}" ]]; then
-            {
-              echo "### Cập nhật Web Staging"
-              echo "- Backend Staging đã triển khai thành công trên EC2."
-              echo "- Chưa cấu hình secret \`VERCEL_STAGING_DEPLOY_HOOK_URL\` (và variable \`STAGING_WEB_URL\`) trên \`supportflow-ai-infra\`; hãy bổ sung để tự động trigger cập nhật & health check Web Staging sau mỗi lần deploy EC2."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          curl -fsS -X POST "${DEPLOY_HOOK_URL}" >/dev/null
-          echo "Đã kích hoạt Vercel Staging Deploy Hook thành công." >> "$GITHUB_STEP_SUMMARY"
-          if [[ -n "${STAGING_WEB_URL}" ]]; then
-            for attempt in $(seq 1 12); do
-              if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
-                echo "Health check Web Staging (${STAGING_WEB_URL}): PASS (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              sleep 10
-            done
-            echo "::error::Health check Web Staging thất bại sau 120s (${STAGING_WEB_URL})."
-            exit 1
-          fi
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
+              echo "Vercel Staging availability: PASS (HTTP 200, ${STAGING_WEB_URL})."
+              echo "- Vercel Git Integration deploys the `staging` branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Waiting for Vercel Staging availability (${attempt}/30)"
+            sleep 10
+          done
+          echo "::error::Vercel Staging did not return HTTP 200 within 5 minutes: ${STAGING_WEB_URL}"
+          exit 1
