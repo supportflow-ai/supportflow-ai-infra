@@ -131,7 +131,7 @@ jobs:
           REMOTE_SCRIPT="$(cat <<REMOTE
           set -euo pipefail
           TMP_SCRIPT="/tmp/deploy_shared_ai_${GITHUB_RUN_ID}.sh"
-          trap 'rm -f "${TMP_SCRIPT}"' EXIT
+          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
           echo "${SCRIPT_B64}" | base64 -d > "${TMP_SCRIPT}"
           chmod 700 "${TMP_SCRIPT}"
           export AI_IMAGE="${AI_IMAGE}"
