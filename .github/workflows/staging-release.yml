@@ -79,26 +79,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - name: Read immutable source lock
-        id: sources
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, re
-          lock = json.load(open("sources.lock.json", encoding="utf-8"))
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              for key in ("backend", "web", "aiService"):
-                  value = lock.get(key, "")
-                  if not re.fullmatch(r"[0-9a-f]{40}", value):
-                      raise SystemExit(f"Invalid immutable source SHA: {key}")
-                  print(f"{key}={value}", file=output)
-              digests = lock.get("digests", {})
-              for key in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
-                  d = digests.get(key, "")
-                  print(f"digest_{key.replace('-', '_')}={d}", file=output)
-          PY
-
       - name: Require read-only token for source repositories
         env:
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
@@ -109,6 +89,92 @@ jobs:
             echo "::error::Configure repository secret SOURCE_REPO_READ_TOKEN with read-only Contents access to the Backend, Web and AI repositories."
             exit 1
           fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ vars.GHCR_PUSH_ACTOR || github.actor }}
+          password: ${{ secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Resolve latest Staging source commits and published GHCR digests
+        id: sources
+        env:
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+          import urllib.request
+
+          token = os.environ["SOURCE_REPO_READ_TOKEN"]
+          repositories = {
+              "backend": "supportflow-ai/ai-it-service-desk",
+              "web": "supportflow-ai/ai-it-service-desk-web",
+              "aiService": "supportflow-ai/ai-service",
+          }
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "supportflow-staging-release",
+          }
+          sources = {}
+          for key, repository in repositories.items():
+              url = f"https://api.github.com/repos/{repository}/git/ref/heads/staging"
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  value = json.load(response)
+              sha = value.get("object", {}).get("sha", "")
+              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                  raise SystemExit(f"Invalid staging source SHA for {repository}")
+              sources[key] = sha
+              print(f"Resolved {repository}@staging -> {sha}")
+
+          images = {
+              "servicedesk-api": sources["backend"],
+              "servicedesk-worker": sources["backend"],
+              "servicedesk-database": sources["backend"],
+              "servicedesk-web": sources["web"],
+              "ai-service": sources["aiService"],
+          }
+          digests = {}
+          deadline = time.monotonic() + 40 * 60
+          for image, sha in images.items():
+              tag = f"ghcr.io/supportflow-ai/{image}:sha-{sha}"
+              digest = ""
+              attempt = 0
+              while time.monotonic() < deadline:
+                  attempt += 1
+                  result = subprocess.run(
+                      ["docker", "buildx", "imagetools", "inspect", tag],
+                      check=False, capture_output=True, text=True,
+                  )
+                  match = re.search(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", result.stdout, re.MULTILINE)
+                  if result.returncode == 0 and match:
+                      digest = match.group(1)
+                      break
+                  print(f"Waiting for tested image {tag} (attempt {attempt}; shared 40-minute deadline)")
+                  time.sleep(15)
+              if not digest:
+                  raise SystemExit(f"No published SHA-tagged image before the shared deadline: {tag}; app CI/publish must pass first")
+              digests[image] = digest
+              print(f"Verified {tag} -> {digest}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for key, value in sources.items():
+                  print(f"{key}={value}", file=output)
+              for key, value in digests.items():
+                  print(f"digest_{key.replace('-', '_')}={value}", file=output)
+          PY
 
       - name: Checkout Backend source
         uses: actions/checkout@v4
@@ -137,7 +203,7 @@ jobs:
           persist-credentials: false
           path: _sources/ai
 
-      - name: Verify AI contract against locked AI source
+      - name: Verify AI contract against current AI Staging source
         shell: bash
         run: |
           set -euo pipefail
@@ -155,7 +221,7 @@ jobs:
           print(f"AI contract SHA-256 verified: {actual}")
           PY
 
-      - name: Resolve latest EF migration from locked Backend source
+      - name: Resolve latest EF migration from current Backend Staging source
         id: migration
         shell: bash
         run: |
@@ -178,17 +244,7 @@ jobs:
           print(f"Resolved migration: {latest}")
           PY
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ vars.GHCR_PUSH_ACTOR || github.actor }}
-          password: ${{ secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Check locked GHCR digests availability
+      - name: Verify resolved immutable GHCR digests
         id: reuse
         env:
           REBUILD: ${{ inputs.rebuild_images || false }}
@@ -346,7 +402,24 @@ jobs:
             --migration "$MIGRATION" \
             --contract _sources/backend/contracts/ai/v1/openapi.yaml \
             --output "artifacts/release/$RELEASE_ID"
-          cp sources.lock.json "artifacts/release/$RELEASE_ID/sources.lock.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          lock = {
+              "backend": os.environ["BACKEND_SHA"],
+              "web": os.environ["WEB_SHA"],
+              "aiService": os.environ["AI_SHA"],
+              "digests": {
+                  "servicedesk-api": os.environ["API_DIGEST"],
+                  "servicedesk-worker": os.environ["WORKER_DIGEST"],
+                  "servicedesk-database": os.environ["DATABASE_DIGEST"],
+                  "servicedesk-web": os.environ["WEB_DIGEST"],
+                  "ai-service": os.environ["AI_DIGEST"],
+              },
+          }
+          pathlib.Path("artifacts/release", os.environ["RELEASE_ID"], "sources.lock.json").write_text(
+              json.dumps(lock, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
           cp _sources/ai/contract.lock.json "artifacts/release/$RELEASE_ID/contract.lock.json"
 
       - name: Upload immutable release candidate
@@ -453,38 +526,28 @@ jobs:
           exit 1
 
   update-web-staging:
-    name: Update Web Staging and verify availability
+    name: Verify Vercel Staging availability
     needs: deploy-staging-ec2
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Trigger Vercel Staging Deploy Hook and check health
+      - name: Verify Vercel Git Integration deployment and HTTP availability
         env:
-          DEPLOY_HOOK_URL: ${{ secrets.VERCEL_STAGING_DEPLOY_HOOK_URL }}
-          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
+          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL || 'https://staging.vonguyenanhkiet.id.vn' }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${DEPLOY_HOOK_URL}" ]]; then
-            {
-              echo "### Cập nhật Web Staging"
-              echo "- Backend Staging đã triển khai thành công trên EC2."
-              echo "- Chưa cấu hình secret \`VERCEL_STAGING_DEPLOY_HOOK_URL\` (và variable \`STAGING_WEB_URL\`) trên \`supportflow-ai-infra\`; hãy bổ sung để tự động trigger cập nhật & health check Web Staging sau mỗi lần deploy EC2."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          curl -fsS -X POST "${DEPLOY_HOOK_URL}" >/dev/null
-          echo "Đã kích hoạt Vercel Staging Deploy Hook thành công." >> "$GITHUB_STEP_SUMMARY"
-          if [[ -n "${STAGING_WEB_URL}" ]]; then
-            for attempt in $(seq 1 12); do
-              if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
-                echo "Health check Web Staging (${STAGING_WEB_URL}): PASS (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              sleep 10
-            done
-            echo "::error::Health check Web Staging thất bại sau 120s (${STAGING_WEB_URL})."
-            exit 1
-          fi
+          for attempt in $(seq 1 30); do
+            status="$(curl -sS -L --max-time 10 -o /dev/null -w '%{http_code}' "${STAGING_WEB_URL}" || true)"
+            if [[ "${status}" == "200" ]]; then
+              echo "Vercel Staging availability: PASS (HTTP 200, ${STAGING_WEB_URL})."
+              echo "- Vercel Git Integration deploys the staging branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Waiting for Vercel Staging availability (${attempt}/30; HTTP ${status:-no response})"
+            sleep 10
+          done
+          echo "::error::Vercel Staging did not return HTTP 200 within 5 minutes: ${STAGING_WEB_URL}"
+          exit 1
