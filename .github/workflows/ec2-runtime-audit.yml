@@ -16,9 +16,13 @@ jobs:
 
     env:
       AWS_REGION: ap-southeast-2
-      INSTANCE_ID: i-0c0162dcfdec31470
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
 
     steps:
+      - name: Validate EC2 target configuration
+        shell: bash
+        run: test -n "$INSTANCE_ID" || { echo "::error::Set repository variable EC2_INSTANCE_ID"; exit 1; }
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
