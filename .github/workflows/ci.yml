@@ -6,11 +6,24 @@ permissions:
 
 on:
   push:
-    branches: [main, master, dev, staging, 'feature/**']
+    branches: [dev, staging, main]
   pull_request:
-    branches: [main, master, dev, staging]
+    branches: [dev, staging, main]
 
 jobs:
+  branch-flow:
+    name: Validate Branch Promotion Direction
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Enforce work branch -> dev -> staging -> main
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.ref }}
+        run: python3 scripts/validate_branch_flow.py --base "$PR_BASE" --head "$PR_HEAD"
+
   validate-configs:
     name: Validate Compose & NGINX Configs
     runs-on: ubuntu-latest
@@ -71,6 +84,7 @@ jobs:
       - name: Check Python scripts syntax
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
+          python3 -m py_compile scripts/validate_branch_flow.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
