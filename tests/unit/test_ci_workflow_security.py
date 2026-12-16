@@ -23,9 +23,11 @@ class CIWorkflowSecurityTests(unittest.TestCase):
                 self.assertIn(setting, env)
 
     def test_disposable_otp_key_is_masked_before_export(self):
-        start = self.workflow.index("- name: Tạo khóa OTP riêng cho stack kiểm thử dùng một lần")
+        start = self.workflow.index("- name: Generate disposable CI credentials and env file")
         step = self.workflow[start:].split("\n      - name:", 1)[0]
 
+        self.assertIn("openssl rand -base64 32", step)
+        self.assertIn("demo_password", step)
         self.assertIn("::add-mask::", step)
         self.assertLess(step.index("::add-mask::"), step.index("GITHUB_ENV"))
 
