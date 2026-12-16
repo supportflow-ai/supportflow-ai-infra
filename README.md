@@ -9,6 +9,7 @@ Kho hạ tầng của SupportFlow AI. Repo này sở hữu Docker Compose, NGINX
 - Backend, Web và AI Service được build từ checkout liên kho trong system profile hoặc lấy image bất biến theo digest trong release profile.
 - **Cloudflare R2 là object storage duy nhất** theo ADR-017: local, test, CI, staging và production. Không có object-storage container hoặc storage proxy trong Compose/NGINX.
 - AI Service ở mạng nội bộ. AI chỉ trả gợi ý; quyết định nghiệp vụ vẫn thuộc Backend và người có quyền.
+- Một AI Service deployment dùng chung cho Backend Staging và Production qua WireGuard; cấu hình và runbook tại [Shared AI Service](docs/infra/shared-ai-service.md).
 
 ## 2. Các profile Compose
 
@@ -107,6 +108,7 @@ CI xanh không thay thế kiểm tra presigned PUT → confirm → presigned GET
 
 - [Tài liệu chung và phạm vi MVP](docs/project/README.md)
 - [Ranh giới các repository](docs/infra/repository-boundaries.md)
+- [Shared AI Service cho Staging và Production](docs/infra/shared-ai-service.md)
 - [Hướng dẫn phát triển local](docs/infra/local-development.md)
 - [Sổ tay vận hành](docs/infra/operations-runbook.md)
 - [Backup PostgreSQL mã hóa lên R2 và restore cô lập](docs/infra/r2-backup-restore.md)
