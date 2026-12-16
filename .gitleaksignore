@@ -1,0 +1,2 @@
+# Exact historical false positive: synthetic Base64 OTP fixture, removed from current tree.
+d74b8e3d3899f7591eabd23af42b97844705ecc6:tests/unit/test_release_manifest.py:generic-api-key:74
