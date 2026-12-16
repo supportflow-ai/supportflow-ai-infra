@@ -52,11 +52,13 @@ python -m unittest discover -s tests/unit -v
 python scripts/run_smoke_tests.py --target-url http://localhost
 ```
 
-CI chạy trên push/PR vào `main` hoặc `master`: validate Compose/NGINX, unit tests, disposable stack smoke và R2 S3 API smoke nếu secrets được cấp.
+CI chạy trên push/PR vào `dev`. Staging CI xác thực promotion vào `staging`; Production chỉ được promote từ `staging` sau CI và review.
 
 ## 6. Quy tắc thay đổi
 
-- Tạo branch từ `main`, mở PR vào `main`; không push thẳng vào main.
+- Tạo branch từ `dev`, chỉ mở PR vào `dev`; không mở PR trực tiếp vào `staging` hoặc `main`.
+- Chỉ promote `dev → staging` khi Infra CI trên dev pass. Chỉ promote `staging → main` khi Staging CI pass và PR có người duyệt.
+- Backend Staging/Production có EC2, DB, R2 bucket, JWT, secrets và release digest độc lập. AI Service chỉ có một deployment/digest trên shared EC2, private/WireGuard endpoint được dùng chung bởi hai backend.
 - Thay Compose/env phải cập nhật unit test và runbook liên quan trong cùng PR.
 - Không chỉnh business logic hoặc migration ở repo này.
 - Không làm CI xanh bằng cách bỏ test, `|| true`, hoặc cho phép lỗi.
