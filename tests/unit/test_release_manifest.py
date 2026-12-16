@@ -328,6 +328,11 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
+    def test_disposable_demo_password_avoids_compose_interpolation(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn('              "!@#%^&*()-_=+",', workflow)
+        self.assertNotIn('              "!@#$%^&*()-_=+",', workflow)
+
     def test_r2_live_smoke_skips_when_optional_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
