@@ -1,0 +1,44 @@
+name: Staging CI
+
+on:
+  pull_request:
+    branches: [staging]
+  push:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate promoted Staging candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose, NGINX and unit tests
+        run: |
+          set -euo pipefail
+          docker compose --env-file example.env -f docker-compose.yml config --quiet
+          docker compose --env-file deploy/example.env -f deploy/compose.system.yml config --quiet
+          docker compose --env-file deploy/gateway.env.example -f deploy/compose.gateway.yml config --quiet
+          docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
+          python3 -m unittest discover -s tests/unit -v
+          python3 -m py_compile scripts/run_smoke_tests.py scripts/backup_recovery_point.py
+          bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_release_ec2.sh
+      - name: Validate NGINX syntax
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nginx-tls"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout "$RUNNER_TEMP/nginx-tls/privkey.pem" \
+            -out "$RUNNER_TEMP/nginx-tls/fullchain.pem" \
+            -subj "/CN=ci.invalid"
+          docker run --rm \
+            --add-host production-api:127.0.0.1 \
+            --add-host staging-api:127.0.0.1 \
+            -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
+            -v "$GITHUB_WORKSPACE/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$GITHUB_WORKSPACE/nginx/conf.d:/etc/nginx/conf.d:ro" \
+            -v "$GITHUB_WORKSPACE/nginx/rate-limit:/etc/nginx/rate-limit:ro" \
+            nginx:stable-alpine nginx -t
