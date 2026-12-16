@@ -185,7 +185,7 @@ jobs:
               string.ascii_lowercase,
               string.ascii_uppercase,
               string.digits,
-              "!@#$%^&*()-_=+",
+              "!@#%^&*()-_=+",
           )
           characters = [secrets.choice(group) for group in groups]
           alphabet = "".join(groups)
