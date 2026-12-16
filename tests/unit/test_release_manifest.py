@@ -328,13 +328,23 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
+    def test_r2_live_smoke_skips_when_optional_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
-        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
-        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
-        self.assertIn("exit 1", gate)
+        missing_credentials = gate.split('echo "configured=true"', 1)[0]
+
+        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', missing_credentials)
+        self.assertIn(
+            'echo "::warning::R2 CI credentials are not configured; live R2 smoke is skipped"',
+            missing_credentials,
+        )
+        self.assertIn("exit 0", missing_credentials)
+        self.assertNotIn("exit 1", missing_credentials)
         self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
+        self.assertEqual(
+            gate.count("if: steps.gate.outputs.configured == 'true'"),
+            3,
+        )
 
 
 if __name__ == "__main__":
