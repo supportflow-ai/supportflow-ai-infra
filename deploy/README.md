@@ -42,6 +42,16 @@ python scripts/run_smoke_tests.py --target-url http://localhost
 
 Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ bị từ chối theo thiết kế. AI Service trong stack dùng `rule` cho phân loại và cấu hình `local-e5` cho embedding. Kiểm `/health/ready` và `/health/embedding` từ mạng nội bộ khi cần xác nhận hai năng lực riêng. Dùng dữ liệu giả lập cho kiểm thử. [Phạm vi kiểm chứng](../docs/release-and-storage.md#kiểm-chứng-và-điều-kiện-dừng)
 
+## Chính sách triển khai theo môi trường
+
+| Thành phần | Luồng deploy | Approval |
+|---|---|---|
+| Backend Staging | Tự động sau khi CI/publish của ứng viên Staging thành công; Infra xác minh digest rồi deploy qua SSM. | Không cần phê duyệt thủ công. |
+| Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
+| AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
+
+Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+
 ## Staging và production theo digest
 
 Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
@@ -150,11 +160,11 @@ R2 không phải service trong Compose và phải được provision sẵn ngoà
 
 ## Triển khai AI Service trên VM riêng
 
-Dùng [compose.ai-vm.yml](compose.ai-vm.yml) trên AI VM, không dùng Backend release Compose. Tạo env file ngoài Git từ [ai-vm.env.example](ai-vm.env.example), đặt `AI_DEPLOY_ENV`, `AI_BIND_ADDRESS` là địa chỉ interface WireGuard của AI VM và `AI_S2S_BEARER_TOKEN` riêng cho môi trường. Lấy `AI_IMAGE` từ `releases/RELEASE_ID/images.env` đã được duyệt; không dùng tag hoặc digest tự đoán.
+Dùng [compose.ai-vm.yml](compose.ai-vm.yml) trên AI VM, không dùng Backend release Compose. Tạo một env file duy nhất ngoài Git từ [ai-vm.env.example](ai-vm.env.example), đặt `AI_DEPLOY_ENV=shared`, `AI_BIND_ADDRESS` là địa chỉ interface WireGuard của AI VM và `AI_S2S_BEARER_TOKEN` là token dùng chung được lưu trong secret manager. Lấy `AI_IMAGE` từ `releases/RELEASE_ID/images.env` của release đã được duyệt; không dùng tag hoặc digest tự đoán.
 
-Backend env của cùng môi trường phải đặt `AI_SERVICE_BASE_URL=http://<AI_BIND_ADDRESS>:8000` và cùng service token. Chỉ mở firewall từ địa chỉ WireGuard của Backend tới AI VM trên TCP 8000; không mở cổng này trên public interface hoặc Security Group Internet. AI VM không nhận database connection string, không truy cập PostgreSQL và không sở hữu nghiệp vụ/phân quyền.
+Backend Staging và Backend Production đều phải đặt `AI_SERVICE_BASE_URL=http://<AI_BIND_ADDRESS>:8000` và cùng `AI_S2S_BEARER_TOKEN` (giá trị bí mật không đưa vào Git/log). Chỉ mở firewall từ địa chỉ WireGuard của Backend tới AI VM trên TCP 8000; không mở cổng này trên public interface hoặc Security Group Internet. AI VM không nhận database connection string, không truy cập PostgreSQL và không sở hữu nghiệp vụ/phân quyền.
 
-Nếu Staging và Production dùng chung một VM vật lý, phải tách thành hai Compose project, hai địa chỉ/port bind riêng trên WireGuard và hai service token độc lập. Không dùng chung một AI process/token giữa hai môi trường. Cấu hình ví dụ dùng `rule` chỉ cho smoke hiện tại; không được coi là mô hình ML đã đạt AI-02/AI-07.
+Staging và Production dùng chung **một AI Service process**, một Compose project (`AI_DEPLOY_ENV=shared`), một địa chỉ WireGuard và một service token. Hai Backend env file phải cấu hình cùng `AI_SERVICE_BASE_URL` và cùng `AI_S2S_BEARER_TOKEN`; không tạo hai AI container/process hoặc hai token tách biệt. Database, JWT, OTP, SMTP và R2 của Backend vẫn tách biệt theo môi trường. Cấu hình ví dụ dùng `rule` chỉ cho smoke hiện tại; không được coi là mô hình ML đã đạt AI-02/AI-07.
 
 ```bash
 docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml config --quiet
@@ -165,7 +175,9 @@ docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images
 docker compose --env-file deploy/ai-vm.env --env-file releases/RELEASE_ID/images.env -f deploy/compose.ai-vm.yml exec -T ai-service python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/embedding", timeout=3)'
 ```
 
-Kiểm tra lần lượt service readiness, embedding readiness, truy cập từ Backend qua WireGuard và Bearer authentication. Ghi image digest, AI source SHA, model/provider, token secret reference (không ghi giá trị), địa chỉ private và kết quả smoke vào release evidence. Hiện workflow release chưa tự động provision/deploy AI VM; các lệnh trên là bước vận hành riêng và phải được xác minh trước khi bật `AI_ENABLED`.
+Kiểm tra lần lượt service readiness, embedding readiness, truy cập từ Backend qua WireGuard và Bearer authentication. Ghi image digest, AI source SHA, model/provider, token secret reference (không ghi giá trị), địa chỉ private và kết quả smoke vào release evidence. AI VM chỉ được cập nhật bởi workflow thủ công [AI Service Shared Deploy](../.github/workflows/ai-service-deploy.yml). Workflow yêu cầu GitHub Environment `production` phê duyệt, release ID có digest AI hợp lệ và SSM tới AI VM. Không deploy AI từ Staging CI. Chỉ bật `AI_ENABLED` sau khi kiểm tra Backend Staging và Production cùng truy cập được endpoint dùng chung.
+
+**Thiết lập trước khi dùng workflow:** cấu hình GitHub Environment `production` với Required reviewers (bắt buộc, nếu không GitHub chỉ tạo environment deployment nhưng không chặn chờ duyệt); repository variables `AI_VM_INSTANCE_ID`, `AWS_DEPLOY_ROLE_ARN`, `AI_INFRA_ROOT` (mặc định `/opt/supportflow-ai-infra`) và `AI_ENV_FILE` (mặc định `deploy/ai-vm.env`); secret `GHCR_READ_TOKEN` nếu runner cần đọc package private; AI VM phải đăng nhập GHCR sẵn bằng credential được bảo vệ trên máy (không truyền GHCR token qua tham số SSM). AI VM phải là SSM Managed Instance ở `ap-southeast-2`, có Docker/Compose, checkout Infra tại `AI_INFRA_ROOT`, env file `AI_ENV_FILE` với `AI_DEPLOY_ENV=shared`, WireGuard bind IP và token dùng chung. IAM role OIDC phải được phép `ssm:SendCommand`/`ssm:GetCommandInvocation` trên đúng AI VM và instance role phải cho phép SSM. Trong lần cutover đầu tiên, kiểm kê AI containers cũ trên AI VM và dừng các Compose project Staging/Production cũ trước khi chạy workflow; script chủ động từ chối nếu phát hiện một AI project khác `supportflow-ai-shared` còn chạy để tránh tạo hai process/chiếm cổng. Xác minh cổng WireGuard 8000 đã sẵn sàng. Chưa cấu hình `AI_VM_INSTANCE_ID`/IAM thì workflow sẽ dừng trước khi gửi lệnh; không dùng Backend EC2 ID thay thế.
 ## Scanner ClamAV cho ứng viên R2
 
 Release stack đã tích hợp ClamAV bắt buộc trực tiếp trong [compose.release.yml](compose.release.yml); không dùng profile/overlay cho Staging hoặc Production. API-1, API-2 và Worker chỉ được khởi động sau khi ClamAV healthy. Scanner không publish cổng 3310; chỉ API/Worker và scanner tham gia mạng `scanner-network` internal. Riêng scanner có thêm bridge `scanner-updates` để tải chữ ký. Volume chữ ký tách theo môi trường. Overlay [compose.scanner.yml](compose.scanner.yml) chỉ còn dành cho `compose.system.yml` khi phát triển từ source.

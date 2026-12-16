@@ -1,5 +1,5 @@
-# AI Service runs on a separate VM and binds only to its WireGuard interface.
-name: supportflow-ai-${AI_DEPLOY_ENV:?Set AI_DEPLOY_ENV}
+# One shared AI Service process for Backend Staging and Production; bind only to WireGuard.
+name: supportflow-ai-${AI_DEPLOY_ENV:?Set AI_DEPLOY_ENV=shared}
 services:
   ai-service:
     image: ${AI_IMAGE:?Set immutable AI_IMAGE from the approved release manifest}
@@ -19,7 +19,7 @@ services:
       SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${SUPPORTFLOW_AI_CLASSIFIER_PROVIDER:-rule}
       SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${SUPPORTFLOW_AI_EMBEDDING_PROVIDER:-local-e5}
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
-      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set environment-specific AI service token}
+      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set the shared AI service token}
     healthcheck:
       test:
         - CMD

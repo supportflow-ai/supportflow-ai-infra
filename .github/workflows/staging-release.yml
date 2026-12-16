@@ -433,7 +433,7 @@ jobs:
   deploy-staging-ec2:
     name: Deploy immutable Staging release to EC2 via SSM
     needs: build-publish-release
-    if: inputs.skip_ec2_deploy != true
+    if: ${{ !inputs.skip_ec2_deploy }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -540,12 +540,13 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 30); do
-            if curl -fsS --max-time 10 "${STAGING_WEB_URL}" >/dev/null; then
+            status="$(curl -sS -L --max-time 10 -o /dev/null -w '%{http_code}' "${STAGING_WEB_URL}" || true)"
+            if [[ "${status}" == "200" ]]; then
               echo "Vercel Staging availability: PASS (HTTP 200, ${STAGING_WEB_URL})."
               echo "- Vercel Git Integration deploys the staging branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "Waiting for Vercel Staging availability (${attempt}/30)"
+            echo "Waiting for Vercel Staging availability (${attempt}/30; HTTP ${status:-no response})"
             sleep 10
           done
           echo "::error::Vercel Staging did not return HTTP 200 within 5 minutes: ${STAGING_WEB_URL}"
