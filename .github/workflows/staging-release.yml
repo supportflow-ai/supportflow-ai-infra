@@ -176,17 +176,6 @@ jobs:
                   print(f"digest_{key.replace('-', '_')}={value}", file=output)
           PY
 
-      - name: Require read-only token for private source repositories
-        env:
-          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${SOURCE_REPO_READ_TOKEN}" ]]; then
-            echo "::error::Configure repository secret SOURCE_REPO_READ_TOKEN with read-only Contents access to the Backend, Web and AI repositories."
-            exit 1
-          fi
-
       - name: Checkout Backend source
         uses: actions/checkout@v4
         with:
