@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $BaseUrl) { $BaseUrl = 'http://localhost' }
 if (-not $TestEmail) { $TestEmail = 'requester@test.com' }
-if (-not $TestPassword) { $TestPassword = 'Test@1234' }
+if (-not $TestPassword) { throw 'Set TEST_USER_PASSWORD before running the smoke test.' }
 try {
     $health = Invoke-RestMethod "$BaseUrl/health" -TimeoutSec 15
     if ($health.status -ne 'Healthy') { throw 'Health check failed' }

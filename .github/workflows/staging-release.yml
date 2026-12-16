@@ -441,7 +441,7 @@ jobs:
       id-token: write
     env:
       AWS_REGION: ap-southeast-2
-      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID || 'i-0c0162dcfdec31470' }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
     steps:
       - name: Checkout deployment script at tested SHA
         uses: actions/checkout@v4
@@ -463,7 +463,7 @@ jobs:
           DATABASE_IMAGE: ${{ needs.build-publish-release.outputs.database_image }}
           WEB_IMAGE: ${{ needs.build-publish-release.outputs.web_image }}
           AI_IMAGE: ${{ needs.build-publish-release.outputs.ai_image }}
-          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL || 'https://api-staging.vonguyenanhkiet.id.vn/health/ready' }}
+          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
         shell: bash
@@ -535,7 +535,7 @@ jobs:
     steps:
       - name: Verify Vercel Git Integration deployment and HTTP availability
         env:
-          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL || 'https://staging.vonguyenanhkiet.id.vn' }}
+          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
         shell: bash
         run: |
           set -euo pipefail

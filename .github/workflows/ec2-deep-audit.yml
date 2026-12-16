@@ -12,8 +12,15 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      AWS_REGION: ap-southeast-2
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
 
     steps:
+      - name: Validate EC2 target configuration
+        shell: bash
+        run: test -n "$INSTANCE_ID" || { echo "::error::Set repository variable EC2_INSTANCE_ID"; exit 1; }
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -84,8 +91,8 @@ jobs:
           )
 
           COMMAND_ID=$(aws ssm send-command \
-            --region ap-southeast-2 \
-            --instance-ids i-0c0162dcfdec31470 \
+            --region "$AWS_REGION" \
+            --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
             --comment "SupportFlow read-only deep runtime audit" \
             --parameters "$(jq -n --arg s "$SCRIPT" '{commands:[$s]}')" \
@@ -98,9 +105,9 @@ jobs:
             ERROR_FILE=$(mktemp)
 
             if RESULT=$(aws ssm get-command-invocation \
-              --region ap-southeast-2 \
+              --region "$AWS_REGION" \
               --command-id "$COMMAND_ID" \
-              --instance-id i-0c0162dcfdec31470 \
+              --instance-id "$INSTANCE_ID" \
               --output json 2>"$ERROR_FILE"); then
 
               STATUS=$(jq -r '.Status' <<< "$RESULT")

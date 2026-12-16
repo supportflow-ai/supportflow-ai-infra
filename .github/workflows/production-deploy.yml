@@ -189,12 +189,19 @@ jobs:
       id-token: write
     env:
       AWS_REGION: ap-southeast-2
-      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID || 'i-0c0162dcfdec31470' }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
     steps:
       - name: Checkout deployment script at tested SHA
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
+      - name: Validate Production target configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$INSTANCE_ID" || { echo "::error::Set repository variable EC2_INSTANCE_ID"; exit 1; }
+          test -n "${{ vars.PRODUCTION_API_HEALTH_URL }}" || { echo "::error::Set repository variable PRODUCTION_API_HEALTH_URL"; exit 1; }
 
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -211,7 +218,7 @@ jobs:
           DATABASE_IMAGE: ${{ needs.prepare-and-validate.outputs.database_image }}
           WEB_IMAGE: ${{ needs.prepare-and-validate.outputs.web_image }}
           AI_IMAGE: ${{ needs.prepare-and-validate.outputs.ai_image }}
-          HEALTH_URL: ${{ vars.PRODUCTION_API_HEALTH_URL || 'https://api.vonguyenanhkiet.id.vn/health/ready' }}
+          HEALTH_URL: ${{ vars.PRODUCTION_API_HEALTH_URL }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
         shell: bash

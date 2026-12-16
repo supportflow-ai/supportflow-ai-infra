@@ -25,6 +25,7 @@ Tất cả lệnh Compose chạy từ gốc repo. Luôn dùng cùng Docker conte
 
 ```bash
 cp example.env .env
+# Đặt POSTGRES_PASSWORD thành mật khẩu ngẫu nhiên riêng trước khi chạy Compose.
 docker compose --env-file .env -f docker-compose.yml -p supportflow-infra config --quiet
 docker compose --env-file .env -f docker-compose.yml -p supportflow-infra up -d
 docker compose --env-file .env -f docker-compose.yml -p supportflow-infra ps -a
