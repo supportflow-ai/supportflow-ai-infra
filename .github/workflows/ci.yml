@@ -177,7 +177,23 @@ jobs:
           env_file="$RUNNER_TEMP/supportflow-ci.env"
           db_password="$(openssl rand -hex 32)"
           jwt_secret="$(openssl rand -hex 32)"
-          demo_password="$(openssl rand -hex 24)"
+          demo_password="$(python3 - <<'PY'
+          import secrets
+          import string
+
+          groups = (
+              string.ascii_lowercase,
+              string.ascii_uppercase,
+              string.digits,
+              "!@#$%^&*()-_=+",
+          )
+          characters = [secrets.choice(group) for group in groups]
+          alphabet = "".join(groups)
+          characters.extend(secrets.choice(alphabet) for _ in range(20))
+          secrets.SystemRandom().shuffle(characters)
+          print("".join(characters))
+          PY
+          )"
           otp_key="$(openssl rand -base64 32)"
           for value in "$db_password" "$jwt_secret" "$demo_password" "$otp_key"; do
             echo "::add-mask::$value"
