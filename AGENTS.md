@@ -1,6 +1,6 @@
 # AGENTS.md — SupportFlow AI Infrastructure
 
-Áp dụng cho mọi thay đổi trong repository `supportflow-ai-infra`. Quy trình nhánh/PR chung nằm trong [team handbook](docs/team-handbook.md).
+Áp dụng cho mọi thay đổi trong repository `supportflow-ai-infra`. Quy trình nhánh/PR chung nằm trong [team handbook](docs/team-handbook.md); luồng riêng của Infra được quy định bên dưới và được CI kiểm tra.
 
 ## 1. Phạm vi sở hữu
 
@@ -52,11 +52,11 @@ python -m unittest discover -s tests/unit -v
 python scripts/run_smoke_tests.py --target-url http://localhost
 ```
 
-CI chạy trên push/PR vào `main` hoặc `master`: validate Compose/NGINX, unit tests, disposable stack smoke và R2 S3 API smoke nếu secrets được cấp.
+CI chạy trên push vào `dev`, `staging`, `main` và PR nhắm vào các nhánh này. Job `branch-flow` chặn sai hướng PR: working branch → `dev`, `dev` → `staging`, `staging` → `main`. CI validate Compose/NGINX, unit tests, disposable stack smoke và R2 S3 API smoke nếu secrets được cấp.
 
 ## 6. Quy tắc thay đổi
 
-- Tạo branch từ `main`, mở PR vào `main`; không push thẳng vào main.
+- Luồng bắt buộc: working branch (`feature/*`, `fix/*`, `bugfix/*`, `chore/*`, `refactor/*`, `hotfix/*`, `docs/*`, `test/*`) → PR vào `dev` → CI PASS trên commit PR mới nhất → PR `dev` vào `staging` → CI PASS trên PR và sau merge → PR `staging` vào `main` → ít nhất một người khác APPROVE và CI PASS trước khi merge.\n- Không tạo PR trực tiếp từ working branch vào `staging` hoặc `main`; không bỏ qua nhánh promotion.\n- Không push trực tiếp vào `dev`, `staging` hoặc `main`; promotion phải qua PR.
 - Thay Compose/env phải cập nhật unit test và runbook liên quan trong cùng PR.
 - Không chỉnh business logic hoặc migration ở repo này.
 - Không làm CI xanh bằng cách bỏ test, `|| true`, hoặc cho phép lỗi.
