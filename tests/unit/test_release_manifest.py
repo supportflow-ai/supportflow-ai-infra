@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,26 @@ class ReleaseManifestTests(unittest.TestCase):
             artifacts[0][key] = value
             with self.assertRaises(ValueError):
                 self.assemble(artifacts)
+
+
+_TEST_ENV_DIR = tempfile.TemporaryDirectory(prefix="supportflow-infra-tests-")
+TEST_ENV_FILE = Path(_TEST_ENV_DIR.name) / "compose.env"
+TEST_ENV_FILE.write_text(
+    "\n".join([
+        "APP_ENVIRONMENT=Development",
+        "API_IMAGE=servicedesk-api:local",
+        "WORKER_IMAGE=servicedesk-worker:local",
+        "DATABASE_IMAGE=servicedesk-database:local",
+        "WEB_IMAGE=servicedesk-web:local",
+        "POSTGRES_PASSWORD=synthetic-database-password",
+        "RUNTIME_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "JWT_SECRET_KEY=synthetic-jwt-signing-key",
+        "DEMO_PASSWORD=synthetic-disposable-demo-password",
+        "OTP_KEY=local-test-value",
+    ]) + "\n",
+    encoding="utf-8",
+)
 
 
 class ReleaseComposeTests(unittest.TestCase):
@@ -109,7 +130,7 @@ class ReleaseComposeTests(unittest.TestCase):
         legacy = "src/backend/ServiceDesk.Database/Dockerfile"
         for files, env_file, migrate in (
                 (["deploy/compose.system.yml"], "deploy/example.env", "migration"),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", "migrate")):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, "migrate")):
             for expected, overrides in ((current, {}), (previous, {"BACKEND_MIGRATOR_DOCKERFILE": previous}),
                                         (legacy, {"BACKEND_MIGRATOR_DOCKERFILE": legacy})):
                 with self.subTest(compose=files, dockerfile=expected):
@@ -125,7 +146,7 @@ class ReleaseComposeTests(unittest.TestCase):
               "BACKEND_WORKER_DOCKERFILE": "src/backend/ServiceDesk.Worker/Dockerfile"}))
         for files, env_file, apis in (
                 (["deploy/compose.system.yml"], "deploy/example.env", ("api-1", "api-2")),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", ("api-1", "api-2"))):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, ("api-1", "api-2"))):
             for api, worker, overrides in layouts:
                 with self.subTest(compose=files, dockerfile=api):
                     services = self.config("staging", *files, env_file=env_file, **overrides)["services"]
@@ -274,7 +295,7 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_active_compose_profiles_do_not_configure_minio(self):
         profiles = (
             ("docker-compose.yml", "example.env"),
-            ("compose.yaml", ".env.local.example"),
+            ("compose.yaml", TEST_ENV_FILE),
             ("deploy/compose.system.yml", "deploy/example.env"),
             ("deploy/compose.release.yml", "deploy/example.env"),
         )
@@ -307,13 +328,28 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
+    def test_disposable_demo_password_avoids_compose_interpolation(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn('              "!@#%^&*()-_=+",', workflow)
+        self.assertNotIn('              "!@#$%^&*()-_=+",', workflow)
+
+    def test_r2_live_smoke_skips_when_optional_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
-        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
-        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
-        self.assertIn("exit 1", gate)
+        missing_credentials = gate.split('echo "configured=true"', 1)[0]
+
+        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', missing_credentials)
+        self.assertIn(
+            'echo "::warning::R2 CI credentials are not configured; live R2 smoke is skipped"',
+            missing_credentials,
+        )
+        self.assertIn("exit 0", missing_credentials)
+        self.assertNotIn("exit 1", missing_credentials)
         self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
+        self.assertEqual(
+            gate.count("if: steps.gate.outputs.configured == 'true'"),
+            3,
+        )
 
 
 if __name__ == "__main__":
