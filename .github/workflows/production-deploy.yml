@@ -3,6 +3,8 @@ name: Production Deploy (Approval Required)
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       release_id:
@@ -49,7 +51,7 @@ jobs:
             exit 1
           fi
 
-      - name: Wait for Infra CI on main push
+      - name: Require successful main CI and staging CI before Production promotion
         if: github.event_name == 'push'
         uses: actions/github-script@v7
         with:
@@ -65,11 +67,25 @@ jobs:
                 per_page: 100
               });
               const run = response.data.workflow_runs.find(item => item.head_sha === sha);
+              const stagingResponse = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: "staging-ci.yml",
+                branch: "staging",
+                per_page: 100
+              });
+              const staged = stagingResponse.data.workflow_runs.find(item => item.status === "completed" && item.conclusion === "success");
               if (run && run.status === "completed") {
                 core.info(`Infra CI run ${run.id}: ${run.conclusion}`);
                 if (run.conclusion !== "success") {
                   core.setFailed(`Infra CI did not pass for ${sha}: ${run.conclusion}`);
+                  return;
                 }
+                if (!staged) {
+                  core.setFailed("No successful Staging CI run is available; block Production promotion.");
+                  return;
+                }
+                core.info(`Staging CI passed: ${staged.html_url}`);
                 return;
               }
               await new Promise(resolve => setTimeout(resolve, 10000));
@@ -85,6 +101,7 @@ jobs:
         id: resolve
         env:
           INPUT_RELEASE_ID: ${{ inputs.release_id }}
+          SHARED_AI_IMAGE: ${{ vars.SHARED_AI_IMAGE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -105,14 +122,18 @@ jobs:
               rid = f"prod-{os.environ['GITHUB_RUN_ID']}"
               lock = json.loads(pathlib.Path("sources.lock.json").read_text(encoding="utf-8"))
               digests = lock.get("digests", {})
-              for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
+              for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web"):
                   d = digests.get(image, "")
                   mapping[image] = f"ghcr.io/supportflow-ai/{image}@{d}"
+              mapping["ai-service"] = os.environ.get("SHARED_AI_IMAGE", "")
 
           for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
               ref = mapping.get(image, "")
               if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit(f"Digest bất biến không hợp lệ cho {image}: {ref}")
+
+          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", mapping.get("ai-service", "")):
+              raise SystemExit("SHARED_AI_IMAGE must be the approved immutable shared AI digest")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               print(f"release_id={rid}", file=out)
@@ -182,6 +203,7 @@ jobs:
   deploy-production-ec2:
     name: Deploy immutable Production release to EC2 via SSM
     needs: [prepare-and-validate, production-approval]
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_production == 'DEPLOY-PRODUCTION' && inputs.skip_ec2_deploy != true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
