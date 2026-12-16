@@ -25,7 +25,7 @@ class AttachmentHardeningComposeTests(unittest.TestCase):
 
     def test_each_backend_receives_candidate_storage_scanner_and_disabled_retention(self):
         checker = manifests.ReleaseComposeTests()
-        profiles = [(['compose.yaml', 'compose.local.yaml'], '.env.local.example', 'private-scanner'),
+        profiles = [(['compose.yaml', 'compose.local.yaml'], manifests.TEST_ENV_FILE, 'private-scanner'),
                     (['deploy/compose.system.yml'], 'deploy/example.env', 'private-scanner'),
                     # The immutable release stack uses its dedicated private ClamAV service.
                     (['deploy/compose.release.yml'], 'deploy/example.env', 'clamav')]

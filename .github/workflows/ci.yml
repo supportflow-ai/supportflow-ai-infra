@@ -169,31 +169,65 @@ jobs:
         with:
           node-version: 22
 
-      - name: Tạo khóa OTP riêng cho stack kiểm thử dùng một lần
+      - name: Generate disposable CI credentials and env file
+        shell: bash
         run: |
-          python - <<'PY'
-          import base64, os, secrets
-          key = base64.b64encode(secrets.token_bytes(32)).decode()
-          print(f"::add-mask::{key}")
-          with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("OTP_KEY=" + key + "\n")
-          PY
+          set -euo pipefail
+          umask 077
+          env_file="$RUNNER_TEMP/supportflow-ci.env"
+          db_password="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          demo_password="$(openssl rand -hex 24)"
+          otp_key="$(openssl rand -base64 32)"
+          for value in "$db_password" "$jwt_secret" "$demo_password" "$otp_key"; do
+            echo "::add-mask::$value"
+          done
+          cat > "$env_file" <<EOF
+          APP_ENVIRONMENT=Development
+          API_IMAGE=servicedesk-api:local
+          WORKER_IMAGE=servicedesk-worker:local
+          DATABASE_IMAGE=servicedesk-database:local
+          WEB_IMAGE=servicedesk-web:local
+          POSTGRES_PASSWORD=$db_password
+          RUNTIME_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=$db_password
+          MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=$db_password
+          JWT_SECRET_KEY=$jwt_secret
+          DEMO_PASSWORD=$demo_password
+          OTP_KEY=$otp_key
+          GATEWAY_PORT=80
+          R2_ENDPOINT=
+          R2_ACCESS_KEY_ID=
+          R2_SECRET_ACCESS_KEY=
+          R2_BUCKET=supportflow-ci
+          ATTACHMENT_UPLOAD_TTL_SECONDS=900
+          ATTACHMENT_DOWNLOAD_TTL_SECONDS=300
+          ATTACHMENT_SCANNER_HOST=
+          ATTACHMENT_SCANNER_PORT=3310
+          ATTACHMENT_ORPHAN_RETENTION_HOURS=
+          EOF
+          chmod 600 "$env_file"
+          {
+            echo "COMPOSE_ENV_FILE=$env_file"
+            echo "OTP_KEY=$otp_key"
+            echo "TEST_USER_PASSWORD=$demo_password"
+            echo "AGENT_USER_PASSWORD=$demo_password"
+          } >> "$GITHUB_ENV"
 
       - name: Validate configuration
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml config --quiet
 
       - name: Build and start disposable stack
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml \
             up --build -d --wait --wait-timeout 300
 
       - name: Verify Migrator, seed roles and Worker
         if: matrix.profile == 'migrator'
         run: |
-          compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
 
           for service in migrate seed-roles; do
             id=$("${compose[@]}" ps --all --quiet "$service")
@@ -205,7 +239,7 @@ jobs:
 
       - name: Explicit demo setup and requester smoke
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml run --rm migrate seed-demo
 
           bash deploy/smoke/smoke-test.sh
@@ -216,7 +250,7 @@ jobs:
       - name: Verify failed migration blocks API and Worker
         if: matrix.profile == 'migrator'
         run: |
-          compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
           "${compose[@]}" down -v
 
           override="$RUNNER_TEMP/fail-migration.yaml"
@@ -248,13 +282,13 @@ jobs:
       - name: Diagnostics
         if: always()
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml logs --no-color
 
       - name: Remove disposable CI stack
         if: always()
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml down -v
 
   r2-live-smoke:
@@ -278,8 +312,9 @@ jobs:
 
           if [[ -z "$R2_ENDPOINT" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" || -z "$R2_BUCKET" ]]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::R2 CI credentials are not configured; live R2 smoke is skipped"
-            exit 0
+            echo "::warning::R2 CI credentials are not configured"
+            echo "::error::R2 live smoke requires configured CI credentials"
+            exit 1
           fi
 
           echo "configured=true" >> "$GITHUB_OUTPUT"
