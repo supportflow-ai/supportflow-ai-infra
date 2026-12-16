@@ -307,13 +307,24 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
+    def test_r2_live_smoke_skips_when_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
         self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
-        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
-        self.assertIn("exit 1", gate)
+        self.assertIn('echo "::warning::R2 live smoke skipped: CI R2 credentials/bucket are not configured"', gate)
+        self.assertIn('echo "R2 live verification: SKIPPED (no CI credentials configured)." >> "$GITHUB_STEP_SUMMARY"', gate)
+        self.assertIn("exit 0", gate)
         self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
+        self.assertIn("if: steps.gate.outputs.configured == 'true'", gate)
+
+    def test_r2_live_smoke_keeps_configured_checks_fail_fast(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        gate = workflow.split("  r2-live-smoke:", 1)[1]
+        self.assertIn("run_s3 PutObject put-object", gate)
+        self.assertIn("run_s3 HeadObject head-object", gate)
+        self.assertIn("run_s3 GetObject get-object", gate)
+        self.assertIn("run_s3 DeleteObject delete-object", gate)
+        self.assertIn('return "$status"', gate)
 
 
 if __name__ == "__main__":
