@@ -177,7 +177,7 @@ jobs:
           db_password="$(openssl rand -hex 32)"
           jwt_secret="$(openssl rand -hex 32)"
           demo_password="$(openssl rand -hex 24)"
-          otp_key="$(openssl rand -base64 32 | tr -d '\\n')"
+          otp_key="$(openssl rand -base64 32 | tr -d '\n')"
 
           for value in "$db_password" "$jwt_secret" "$demo_password" "$otp_key"; do
             echo "::add-mask::$value"
