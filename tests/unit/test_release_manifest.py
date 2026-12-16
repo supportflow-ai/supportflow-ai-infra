@@ -78,9 +78,7 @@ TEST_ENV_FILE.write_text(
 
 
 class ReleaseComposeTests(unittest.TestCase):
-    def config(self, environment, *compose_files, env_file=None, **overrides):
-        if env_file is None:
-            env_file = TEST_ENV_FILE
+    def config(self, environment, *compose_files, env_file="deploy/example.env", **overrides):
         env = dict(os.environ, DEPLOY_ENV=environment)
         for image, (variable, _) in release.IMAGES.items():
             env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
