@@ -3,10 +3,12 @@ name: Staging Release Candidate
 on:
   push:
     branches: [staging]
+  pull_request:
+    branches: [staging]
   workflow_dispatch:
     inputs:
       rebuild_images:
-        description: 'Build và push lại toàn bộ 5 image thay vì tái sử dụng digest đã khóa trên GHCR'
+        description: 'Build lại 4 image Backend/Web; AI luôn tái sử dụng digest của shared AI Service'
         type: boolean
         default: false
       skip_ec2_deploy:
@@ -23,7 +25,7 @@ concurrency:
 jobs:
   wait-for-infra-ci:
     name: Require Infra CI success for this exact commit
-    if: github.event_name == 'push'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -59,7 +61,7 @@ jobs:
   build-publish-release:
     name: Verify or publish GHCR digests and assemble immutable release
     needs: wait-for-infra-ci
-    if: always() && (needs.wait-for-infra-ci.result == 'success' || needs.wait-for-infra-ci.result == 'skipped')
+    if: github.event_name == 'push' && needs.wait-for-infra-ci.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -104,6 +106,8 @@ jobs:
         id: sources
         env:
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          SHARED_AI_IMAGE: ${{ vars.SHARED_AI_IMAGE }}
+          SHARED_AI_SOURCE_SHA: ${{ vars.SHARED_AI_SOURCE_SHA }}
         shell: bash
         run: |
           set -euo pipefail
@@ -119,7 +123,6 @@ jobs:
           repositories = {
               "backend": "supportflow-ai/ai-it-service-desk",
               "web": "supportflow-ai/ai-it-service-desk-web",
-              "aiService": "supportflow-ai/ai-service",
           }
           headers = {
               "Accept": "application/vnd.github+json",
@@ -139,12 +142,15 @@ jobs:
               sources[key] = sha
               print(f"Resolved {repository}@staging -> {sha}")
 
+          ai_image = os.environ.get("SHARED_AI_IMAGE", "")
+          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", ai_image):
+              raise SystemExit("SHARED_AI_IMAGE must be an approved immutable shared AI digest")
+          sources["aiService"] = os.environ.get("SHARED_AI_SOURCE_SHA", "shared")
           images = {
               "servicedesk-api": sources["backend"],
               "servicedesk-worker": sources["backend"],
               "servicedesk-database": sources["backend"],
               "servicedesk-web": sources["web"],
-              "ai-service": sources["aiService"],
           }
           digests = {}
           deadline = time.monotonic() + 40 * 60
@@ -170,6 +176,7 @@ jobs:
               print(f"Verified {tag} -> {digest}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"aiImage={ai_image}", file=output)
               for key, value in sources.items():
                   print(f"{key}={value}", file=output)
               for key, value in digests.items():
@@ -194,14 +201,19 @@ jobs:
           persist-credentials: false
           path: _sources/web
 
-      - name: Checkout AI source
+      - name: Checkout shared AI contract source
         uses: actions/checkout@v4
         with:
           repository: supportflow-ai/ai-service
-          ref: ${{ steps.sources.outputs.aiService }}
+          ref: main
           token: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
           persist-credentials: false
           path: _sources/ai
+
+      - name: Verify approved shared AI image
+        env:
+          AI_IMAGE: ${{ steps.sources.outputs.aiImage }}
+        run: docker buildx imagetools inspect "$AI_IMAGE" >/dev/null
 
       - name: Verify AI contract against current AI Staging source
         shell: bash
@@ -331,19 +343,6 @@ jobs:
           provenance: mode=max
           sbom: true
 
-      - name: Build and push AI Service image
-        id: ai
-        if: steps.reuse.outputs.reuse_all != 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: _sources/ai
-          file: _sources/ai/Dockerfile
-          target: embeddings
-          push: true
-          tags: ghcr.io/supportflow-ai/ai-service:staging-${{ github.run_id }}
-          provenance: mode=max
-          sbom: true
-
       - name: Assemble digest evidence and immutable release manifest
         id: release
         env:
@@ -354,7 +353,7 @@ jobs:
           WORKER_DIGEST: ${{ steps.worker.outputs.digest || steps.sources.outputs.digest_servicedesk_worker }}
           DATABASE_DIGEST: ${{ steps.database.outputs.digest || steps.sources.outputs.digest_servicedesk_database }}
           WEB_DIGEST: ${{ steps.web.outputs.digest || steps.sources.outputs.digest_servicedesk_web }}
-          AI_DIGEST: ${{ steps.ai.outputs.digest || steps.sources.outputs.digest_ai_service }}
+          AI_DIGEST: ${{ steps.sources.outputs.digest_ai_service }}
           MIGRATION: ${{ steps.migration.outputs.migration }}
           RELEASE_ID: stg-${{ github.run_id }}
         shell: bash
@@ -433,7 +432,7 @@ jobs:
   deploy-staging-ec2:
     name: Deploy immutable Staging release to EC2 via SSM
     needs: build-publish-release
-    if: ${{ !inputs.skip_ec2_deploy }}
+    if: github.event_name == 'push' && !inputs.skip_ec2_deploy
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
