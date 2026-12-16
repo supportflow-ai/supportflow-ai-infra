@@ -18,7 +18,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-servicedesk}
       POSTGRES_USER: ${POSTGRES_USER:-servicedesk}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-servicedesk_dev_secret_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local env file}
     ports:
       - "${INFRA_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
