@@ -1,4 +1,4 @@
-# AI Service runs on a separate VM and binds only to its WireGuard interface.
+# Shared AI Service for Backend Staging and Production; bind only to its WireGuard interface.
 name: supportflow-ai-${AI_DEPLOY_ENV:?Set AI_DEPLOY_ENV}
 services:
   ai-service:
