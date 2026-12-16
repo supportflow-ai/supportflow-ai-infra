@@ -60,7 +60,7 @@ class ReleaseManifestTests(unittest.TestCase):
 _TEST_ENV_DIR = tempfile.TemporaryDirectory(prefix="supportflow-infra-tests-")
 TEST_ENV_FILE = Path(_TEST_ENV_DIR.name) / "compose.env"
 TEST_ENV_FILE.write_text(
-    "\\n".join([
+    "\n".join([
         "APP_ENVIRONMENT=Development",
         "API_IMAGE=servicedesk-api:local",
         "WORKER_IMAGE=servicedesk-worker:local",
@@ -72,14 +72,16 @@ TEST_ENV_FILE.write_text(
         "JWT_SECRET_KEY=synthetic-jwt-signing-key",
         "DEMO_PASSWORD=synthetic-disposable-demo-password",
         "OTP_KEY=c3ludGhldGljLXN5bnRoZXRpYy1vdHAta2V5",
-    ]) + "\\n",
+    ]) + "\n",
     encoding="utf-8",
 )
 
 
 class ReleaseComposeTests(unittest.TestCase):
     def config(self, environment, *compose_files, env_file=None, **overrides):
-        if env_file is None:\n            env_file = TEST_ENV_FILE\n        env = dict(os.environ, DEPLOY_ENV=environment)
+        if env_file is None:
+            env_file = TEST_ENV_FILE
+        env = dict(os.environ, DEPLOY_ENV=environment)
         for image, (variable, _) in release.IMAGES.items():
             env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
