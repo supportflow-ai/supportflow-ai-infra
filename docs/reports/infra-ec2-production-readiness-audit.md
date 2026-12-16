@@ -7,7 +7,7 @@
 | Branch | `dev` (up to date with `origin/dev` as of last local fetch; no fetch performed during audit) |
 | Commit | `7999f7c10a54be14279fc4b44880ac5607576872` |
 | Audit type | Read-only, static. No deployment, no EC2 access, no image publish, no source modification. |
-| Target | AWS EC2 Ubuntu x86_64, ap-southeast-2, domain `vonguyenanhkiet.id.vn`, images from GHCR |
+| Target | AWS EC2 Ubuntu x86_64, ap-southeast-2, domain `[REDACTED_DOMAIN]`, images from GHCR |
 
 Secrets policy for this report: no secret value is reproduced. Where secret-like values exist in Git, only file and line are given.
 
@@ -126,7 +126,7 @@ Cross-repo facts depend on the last local fetch. Anything newer on GitHub is **N
 **Closest to the target architecture:** `deploy/compose.release.yml`. It uses only images (no builds), requires digests, keeps PG16, has two identical API services, makes migration a hard dependency, and uses the hardened NGINX config. It should become the single production file after INF-02/03/04/05 are fixed.
 
 ### 3.2 Local architecture
-`docker-compose.yml` provides PG16, MinIO + idempotent init, and Mailpit, all bound to `127.0.0.1`. The apps run on the host. This is suitable for development. MinIO is correctly local-only here.
+`docker-compose.yml` provides PG16, MinIO + idempotent init, and Mailpit, all bound to `[REDACTED_IP]`. The apps run on the host. This is suitable for development. MinIO is correctly local-only here.
 
 ### 3.3 CI architecture
 - Infra `ci.yml` has three jobs: `validate-configs`, `minio-integration`, `smoke`. It runs only on `main`/`master`.
@@ -192,7 +192,7 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 - **Proposed change:**
   - **Backend (Developer):** Add a provider-neutral `Storage` options section, or extend `MinioOptions` with `Region`, `UseSsl` and `ForcePathStyle`. Replace `CreateUploadAsync` POST policy with **presigned PUT**: sign `Content-Type` and, where possible, `Content-Length`, enforce size and type again at commit time via `StatAsync` (already present), and keep the short expiry. Apply the region to both clients. Add an integration test that runs against MinIO with the same PUT contract.
   - **Infra:** Define production variables (`STORAGE_ENDPOINT=<account>.r2.cloudflarestorage.com`, `STORAGE_USE_SSL=true`, `STORAGE_REGION=auto`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, `STORAGE_PUBLIC_ENDPOINT=https://<account>.r2.cloudflarestorage.com`). Pass them **only** to api-1, api-2 and worker. Use an R2 API token scoped to **Object Read & Write on the single bucket**.
-  - **Cloudflare (Org/Account owner):** Create a private bucket (no public r2.dev URL, no custom public domain), set CORS for `https://vonguyenanhkiet.id.vn` (methods PUT and GET, headers `content-type`), and set a lifecycle rule expiring `uploads/pending/` after 1 day.
+  - **Cloudflare (Org/Account owner):** Create a private bucket (no public r2.dev URL, no custom public domain), set CORS for `https://[REDACTED_DOMAIN]` (methods PUT and GET, headers `content-type`), and set a lifecycle rule expiring `uploads/pending/` after 1 day.
 - **Impact:** Without this, attachment upload is broken in production.
 - **Required test:** A disposable R2 bucket test that, using the backend storage adapter, creates a presigned PUT, uploads, stats, copies with ETag, issues a presigned GET and deletes. Plus a negative test that an unauthorized user cannot obtain a URL (existing backend tests).
 
@@ -217,7 +217,7 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 - **Files:** `nginx/conf.d/default.conf:12-14`; `deploy/compose.release.yml:200-202`; `docs/infra/operations-runbook.md:45-54`
 - **Current behavior:** The gateway listens on `80` only, with `server_name localhost`. The runbook describes certbot manually and "open 443 in compose.system.yml", but nothing implements it.
 - **Technical problem:** Login credentials, JWTs (1440-minute lifetime) and presigned URLs would go over plain HTTP. `X-Forwarded-Proto $scheme` would always be `http`. Browsers will block mixed content when presigned R2 HTTPS URLs are used from an HTTP page (only partially, but the posture is unacceptable either way).
-- **Proposed change:** Add `listen 443 ssl; http2 on;` with `server_name vonguyenanhkiet.id.vn`, a `301` redirect from `:80` (keep `/.well-known/acme-challenge/` on 80), HSTS, and mounted cert paths (read-only) from `/etc/letsencrypt` or a certbot sidecar volume. Publish `443:443`. Alternative: Cloudflare proxy in front, with Full (strict) and an origin certificate. Either way the origin must speak TLS.
+- **Proposed change:** Add `listen 443 ssl; http2 on;` with `server_name [REDACTED_DOMAIN]`, a `301` redirect from `:80` (keep `/.well-known/acme-challenge/` on 80), HSTS, and mounted cert paths (read-only) from `/etc/letsencrypt` or a certbot sidecar volume. Publish `443:443`. Alternative: Cloudflare proxy in front, with Full (strict) and an origin certificate. Either way the origin must speak TLS.
 - **Impact:** Mandatory for a public production domain.
 - **Required test:** Run `nginx -t` with test certificates in CI. Post-deploy smoke: `curl -I http://… → 301`, `curl https://…/health/live → 200`, HSTS header present.
 
@@ -256,9 +256,9 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 
 #### INF-08 — P1 — Forwarded headers not trusted in release → shared auth rate-limit bucket
 - **Files:** `deploy/compose.release.yml:84-118` (no `ReverseProxy__*`), `:213-215` (no fixed subnet); backend `Program.cs:117-124`; `Modules/Identity/.../AuthRateLimiting.cs:46`
-- **Current behavior:** The backend trusts `X-Forwarded-For/Proto` only from configured `ReverseProxy:KnownProxies/KnownNetworks`. The release file sets neither, and its network has a random subnet. `compose.yaml:111` does set `172.30.20.0/24` with a fixed subnet.
+- **Current behavior:** The backend trusts `X-Forwarded-For/Proto` only from configured `ReverseProxy:KnownProxies/KnownNetworks`. The release file sets neither, and its network has a random subnet. `compose.yaml:111` does set `[REDACTED_IP]/24` with a fixed subnet.
 - **Technical problem:** In production, `RemoteIpAddress` is the gateway container IP. The auth rate limiter partitions by `RemoteIpAddress`, so **all users share one login rate-limit window**. One attacker or a busy office can lock everyone out of login (429), and audit logs record the gateway IP. `Request.Scheme` remains `http` behind TLS.
-- **Proposed change:** Give the production network a fixed subnet (e.g., `172.30.20.0/24`) and set `ReverseProxy__KnownNetworks__0` for api-1/api-2. In NGINX, set `X-Forwarded-For $remote_addr` (overwrite, not append) on the edge, or set `real_ip` handling if Cloudflare proxy is used.
+- **Proposed change:** Give the production network a fixed subnet (e.g., `[REDACTED_IP]/24`) and set `ReverseProxy__KnownNetworks__0` for api-1/api-2. In NGINX, set `X-Forwarded-For $remote_addr` (overwrite, not append) on the edge, or set `real_ip` handling if Cloudflare proxy is used.
 - **Impact:** Restores correct per-client rate limiting and client IP logging.
 - **Required test:** Smoke: run 2 logins from distinct `X-Forwarded-For` values through the gateway and confirm independent rate limits (or log inspection). Unit test asserting `ReverseProxy__KnownNetworks__0` equals the network subnet.
 
@@ -295,7 +295,7 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
   - No `read_only`, `cap_drop` or `security_opt: no-new-privileges`.
 - **Technical problem:** On a small EC2 instance, the .NET services, PG and AI (with torch) can OOM the host with no isolation. `--wait` deploys cannot detect a dead gateway or worker.
 - **Proposed change:**
-  - Add healthchecks: gateway `wget -qO- http://127.0.0.1/health/live`; web `wget -q --spider http://127.0.0.1/`; worker heartbeat file or process check; ai-service rely on the image healthcheck.
+  - Add healthchecks: gateway `wget -qO- http://[REDACTED_IP]/health/live`; web `wget -q --spider http://[REDACTED_IP]/`; worker heartbeat file or process check; ai-service rely on the image healthcheck.
   - Add memory limits sized to the instance type (NOT VERIFIED), `security_opt: [no-new-privileges:true]`, `cap_drop: [ALL]` where possible, and `restart: unless-stopped` (already present).
 - **Impact:** Safer `--wait` deployments and host stability.
 - **Required test:** `docker compose config` unit test asserting every long-running service has a healthcheck and memory limit.
@@ -375,7 +375,7 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 #### INF-22 — P2 — Detailed health report publicly reachable
 - **Files:** `nginx/conf.d/default.conf:59-68`; backend `Program.cs:162-181`
 - **Problem:** `/health` returns check names, descriptions and durations to the Internet. `location /health` is also a prefix match (`/healthanything`).
-- **Change:** Expose only `= /health/live` and `= /health/ready` publicly. Restrict `/health` to `allow 127.0.0.1; deny all;` or internal callers.
+- **Change:** Expose only `= /health/live` and `= /health/ready` publicly. Restrict `/health` to `allow [REDACTED_IP]; deny all;` or internal callers.
 - **Test:** The gateway routing test asserts `/health` returns 403 externally.
 
 #### INF-23 — P2 — Security headers incomplete
@@ -391,8 +391,8 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 
 #### INF-25 — P2 — Network exposure posture (host level unverified)
 - **Files:** `deploy/compose.release.yml:200-202`
-- **Current:** The gateway binds `0.0.0.0:80` (correct for public); storage `127.0.0.1:9000` (removed by INF-02); PG, AI, API and worker are not published ✅. No Docker socket mounts anywhere ✅. The EC2 Security Group and UFW state are NOT VERIFIED (historically the instance may have had SSH open to the world).
-- **Change:** SG inbound should be 80 and 443 from `0.0.0.0/0` (or Cloudflare IP ranges only if proxied), and 22 restricted to admin IPs, or closed entirely using SSM Session Manager.
+- **Current:** The gateway binds `[REDACTED_IP]:80` (correct for public); storage `[REDACTED_IP]:9000` (removed by INF-02); PG, AI, API and worker are not published ✅. No Docker socket mounts anywhere ✅. The EC2 Security Group and UFW state are NOT VERIFIED (historically the instance may have had SSH open to the world).
+- **Change:** SG inbound should be 80 and 443 from `[REDACTED_IP]/0` (or Cloudflare IP ranges only if proxied), and 22 restricted to admin IPs, or closed entirely using SSM Session Manager.
 - **Test:** AWS Admin reviews the SG; run `nmap` from outside after deploy (out of scope here).
 
 #### INF-26 — P2 — Duplicate templates and outdated documentation
@@ -452,7 +452,7 @@ A failed test cannot publish: `publish` jobs have `needs:` on the test job in al
   7. Take a pre-migration `pg_dump -Fc` and verify it.
   8. `docker compose run --rm migration`.
   9. `docker compose up -d --wait --no-deps api-1 api-2 worker ai-service web gateway`.
-  10. Health: `https://vonguyenanhkiet.id.vn/health/ready`.
+  10. Health: `https://[REDACTED_DOMAIN]/health/ready`.
   11. Smoke: a read-only smoke that never seeds demo data in production.
   12. On failure, roll back app images to `releases/previous` (no DB rollback) and alert.
   13. On success, update the `current`/`previous` pointers.
@@ -482,7 +482,7 @@ Application secrets (`POSTGRES_PASSWORD`, DB role passwords, `JWT_SECRET_KEY`, `
 
 ### 5.5 Variables
 
-`AWS_REGION=ap-southeast-2`, `EC2_INSTANCE_ID`, `DEPLOY_ENV=production`, `PUBLIC_ORIGIN=https://vonguyenanhkiet.id.vn`, `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_REGION=auto`, `GHCR_NAMESPACE=ghcr.io/supportflow-ai`, `DEPLOY_PATH=/opt/supportflow/deploy`.
+`AWS_REGION=ap-southeast-2`, `EC2_INSTANCE_ID`, `DEPLOY_ENV=production`, `PUBLIC_ORIGIN=https://[REDACTED_DOMAIN]`, `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_REGION=auto`, `GHCR_NAMESPACE=ghcr.io/supportflow-ai`, `DEPLOY_PATH=/opt/supportflow/deploy`.
 
 ### 5.6 Image naming and tagging
 
@@ -504,7 +504,7 @@ Tagging: `sha-<full 40-char commit>`, immutable, never overwritten, never `lates
 ### 6.1 Docker Compose compatibility
 - The release file uses `pull_policy`, `depends_on.condition: service_completed_successfully`, and a project name with interpolation, so it needs **Docker Compose v2 ≥ 2.20** (deploy README states the same). The EC2 Docker/Compose versions are NOT VERIFIED; check read-only with `docker compose version` once the instance is legitimately started.
 - Architecture: GitHub-hosted runners build `linux/amd64`, matching EC2 x86_64 ✅. Multi-arch is not needed.
-- `nginx -t` with the authoritative config succeeds only when upstream hostnames resolve (N3 below). This is fine under Compose because the gateway starts after the APIs are healthy. To avoid crash-loops if an API container is removed, consider `resolver 127.0.0.11` with variables.
+- `nginx -t` with the authoritative config succeeds only when upstream hostnames resolve (N3 below). This is fine under Compose because the gateway starts after the APIs are healthy. To avoid crash-loops if an API container is removed, consider `resolver [REDACTED_IP]` with variables.
 
 ### 6.2 PostgreSQL compatibility and safe strategy
 
@@ -554,7 +554,7 @@ Never mount the PG16 directory into PG17, and never switch alpine ↔ debian on 
 | `AI_S2S_BEARER_TOKEN` (≥32 chars), `Ai__Enabled=true` | api, worker, ai-service | secret (INF-09) |
 | `STORAGE_ENDPOINT`, `STORAGE_PUBLIC_ENDPOINT`, `STORAGE_REGION`, `STORAGE_BUCKET`, `STORAGE_USE_SSL=true`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` | **api-1, api-2, worker only** | R2 (INF-03). Never to ai-service, web or gateway. |
 | `ReverseProxy__KnownNetworks__0` | api-1, api-2 | INF-08 |
-| `AllowedOrigins__0=https://vonguyenanhkiet.id.vn` | api | same-origin today; set explicitly anyway |
+| `AllowedOrigins__0=https://[REDACTED_DOMAIN]` | api | same-origin today; set explicitly anyway |
 | `API_IMAGE`, `WORKER_IMAGE`, `DATABASE_IMAGE`, `WEB_IMAGE`, `AI_IMAGE` | compose | from `releases/<id>/images.env` (digests) |
 
 ### 6.5 Network and port requirements
@@ -570,7 +570,7 @@ See INF-17. Minimum before the first deploy: a full `pg_dump -Fc` of the existin
 2. Backend R2-compatible upload merged, then publish run executed (digests recorded).
 3. `releases/<id>/` PR merged in infra.
 4. R2 bucket, token, CORS and lifecycle created (Cloudflare account owner).
-5. DNS A/AAAA for `vonguyenanhkiet.id.vn` pointing at the EC2 Elastic IP (the historical public IP may change when a stopped instance is started without an EIP, NOT VERIFIED). TLS certificate is obtainable.
+5. DNS A/AAAA for `[REDACTED_DOMAIN]` pointing at the EC2 Elastic IP (the historical public IP may change when a stopped instance is started without an EIP, NOT VERIFIED). TLS certificate is obtainable.
 6. EC2: Docker + Compose ≥ 2.20, `/opt/supportflow/deploy/.env` populated (0600), existing PG volume identified, backup taken.
 7. GitHub `production` environment with reviewers. Package read access granted to infra. AWS OIDC role or SSH key configured.
 
@@ -581,8 +581,8 @@ See INF-17. Minimum before the first deploy: a full `pg_dump -Fc` of the existin
 | Area | Findings | Status |
 |---|---|---|
 | Secrets in Git | INF-15: random-looking values in `deploy/.env.example` / `deploy/example.env` L12, L16, L26, L35; local creds in runbook L33; hard-coded demo password in smoke scripts. **No `.env` files tracked** (`.gitignore:4-10` ✅). Never-committed `.pem`/`.key` files ✅. | FAIL, rotate if ever used |
-| Weak defaults | `docker-compose.yml:21,42-43` (local only, bound to 127.0.0.1) | Acceptable locally |
-| Network exposure | PG not published in release ✅; MinIO storage listener on 127.0.0.1:9000 (remove, INF-02); gateway 0.0.0.0:80 with no TLS (INF-05); SG NOT VERIFIED (INF-25) | FAIL (TLS) |
+| Weak defaults | `docker-compose.yml:21,42-43` (local only, bound to [REDACTED_IP]) | Acceptable locally |
+| Network exposure | PG not published in release ✅; MinIO storage listener on [REDACTED_IP]:9000 (remove, INF-02); gateway [REDACTED_IP]:80 with no TLS (INF-05); SG NOT VERIFIED (INF-25) | FAIL (TLS) |
 | NGINX | Authoritative config blocks `/internal` ✅, no Swagger ✅, `server_tokens off` ✅; missing HSTS/CSP (INF-23); `/health` details public (INF-22); CI uses a weaker config (INF-07) | PARTIAL |
 | Swagger | Disabled outside Development in backend `Program.cs:134-139` ✅; production env set to `Production` ✅; `deploy/nginx` routes `/swagger` (INF-07) | PASS in release |
 | Internal endpoints | No `/internal` routes exist in backend `origin/dev`; AI service only reachable on the internal network with a bearer token ✅ | PASS |
@@ -731,7 +731,7 @@ See INF-17. Minimum before the first deploy: a full `pg_dump -Fc` of the existin
 
 **Requires AWS Administrator:**
 - Start the EC2 instance (when authorized) and perform read-only inspection: PG image/version/volume name, Docker/Compose versions, existing `.env` JWT issuer.
-- Elastic IP and DNS for `vonguyenanhkiet.id.vn`; Security Group 80/443 (+22 restricted, or SSM).
+- Elastic IP and DNS for `[REDACTED_DOMAIN]`; Security Group 80/443 (+22 restricted, or SSM).
 - IAM role for GitHub OIDC → SSM Run Command (preferred over SSH keys).
 - EBS snapshot policy; S3 bucket (ap-southeast-2) for off-host DB dumps; SSM Parameter Store for secrets (optional).
 
@@ -755,7 +755,7 @@ See INF-17. Minimum before the first deploy: a full `pg_dump -Fc` of the existin
 | C5 | `DEPLOY_ENV=production` + synthetic digests, `-f deploy/compose.release.yml config --quiet` | PASS |
 | C6 | Release config without image variables (negative test) | Expected FAIL (exit 1: required `*_IMAGE` missing). Confirms digests are mandatory. |
 | C7 | `tests/integration/compose.minio.yml config --quiet` with synthetic vars | PASS |
-| C8 | Release `config --format json`: ports, healthchecks, limits inspection | Executed. Gateway 0.0.0.0:80 + 127.0.0.1:9000; no limits; no healthcheck on gateway/web/worker/ai-service/migration/minio-init. |
+| C8 | Release `config --format json`: ports, healthchecks, limits inspection | Executed. Gateway [REDACTED_IP]:80 + [REDACTED_IP]:9000; no limits; no healthcheck on gateway/web/worker/ai-service/migration/minio-init. |
 | N1 | `nginx -t` (nginx:1.27-alpine, `--network none`, `--add-host` for upstreams) on `nginx/nginx.conf` + `nginx/conf.d` | PASS |
 | N2 | `nginx -t` (nginx:alpine) on `deploy/nginx/nginx.conf` | PASS |
 | N3 | `nginx -t` on authoritative config without upstream hosts | FAIL as expected (`host not found in upstream "api-1:8080"`). Documents the startup DNS dependency. |
