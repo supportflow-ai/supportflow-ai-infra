@@ -32,6 +32,12 @@ class AiVmComposeTests(unittest.TestCase):
         self.assertNotIn("depends_on", service)
         self.assertEqual(service["restart"], "unless-stopped")
         self.assertEqual(service["healthcheck"]["test"][0], "CMD")
+        self.assertEqual(config["name"], "supportflow-ai-shared")
+        self.assertEqual(environment["SUPPORTFLOW_AI_ENVIRONMENT"], "shared")
+
+        ai_env = (ROOT / "deploy/ai-vm.env.example").read_text(encoding="utf-8")
+        self.assertIn("AI_DEPLOY_ENV=shared", ai_env)
+        self.assertIn("Shared service-to-service secret", ai_env)
 
 
 if __name__ == "__main__":
