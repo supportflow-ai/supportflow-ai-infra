@@ -6,9 +6,9 @@ permissions:
 
 on:
   push:
-    branches: [main, master, dev, staging, 'feature/**']
+    branches: [dev]
   pull_request:
-    branches: [main, master, dev, staging]
+    branches: [dev]
 
 jobs:
   validate-configs:
