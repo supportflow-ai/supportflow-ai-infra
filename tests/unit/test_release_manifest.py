@@ -71,7 +71,7 @@ TEST_ENV_FILE.write_text(
         "MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
         "JWT_SECRET_KEY=synthetic-jwt-signing-key",
         "DEMO_PASSWORD=synthetic-disposable-demo-password",
-        "OTP_KEY=synthetic-otp-key-placeholder",
+        "OTP_KEY=local-test-value",
     ]) + "\n",
     encoding="utf-8",
 )
