@@ -9,6 +9,13 @@ on:
         description: 'Build và push lại toàn bộ 5 image thay vì tái sử dụng digest đã khóa trên GHCR'
         type: boolean
         default: false
+      release_source:
+        description: 'Nguồn kích hoạt release; AI chỉ tạo candidate vì AI runtime đang dùng chung với Production'
+        type: choice
+        options:
+          - application
+          - ai
+        default: application
       skip_ec2_deploy:
         description: 'Chỉ kiểm tra/ghép manifest, bỏ qua bước triển khai lên EC2 Staging'
         type: boolean
@@ -433,7 +440,7 @@ jobs:
   deploy-staging-ec2:
     name: Deploy immutable Staging release to EC2 via SSM
     needs: build-publish-release
-    if: ${{ !inputs.skip_ec2_deploy }}
+    if: ${{ inputs.release_source != 'ai' && !inputs.skip_ec2_deploy }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
