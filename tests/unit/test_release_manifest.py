@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,9 +57,29 @@ class ReleaseManifestTests(unittest.TestCase):
                 self.assemble(artifacts)
 
 
+_TEST_ENV_DIR = tempfile.TemporaryDirectory(prefix="supportflow-infra-tests-")
+TEST_ENV_FILE = Path(_TEST_ENV_DIR.name) / "compose.env"
+TEST_ENV_FILE.write_text(
+    "\\n".join([
+        "APP_ENVIRONMENT=Development",
+        "API_IMAGE=servicedesk-api:local",
+        "WORKER_IMAGE=servicedesk-worker:local",
+        "DATABASE_IMAGE=servicedesk-database:local",
+        "WEB_IMAGE=servicedesk-web:local",
+        "POSTGRES_PASSWORD=synthetic-database-password",
+        "RUNTIME_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "JWT_SECRET_KEY=synthetic-jwt-signing-key",
+        "DEMO_PASSWORD=synthetic-disposable-demo-password",
+        "OTP_KEY=c3ludGhldGljLXN5bnRoZXRpYy1vdHAta2V5",
+    ]) + "\\n",
+    encoding="utf-8",
+)
+
+
 class ReleaseComposeTests(unittest.TestCase):
-    def config(self, environment, *compose_files, env_file="deploy/example.env", **overrides):
-        env = dict(os.environ, DEPLOY_ENV=environment)
+    def config(self, environment, *compose_files, env_file=None, **overrides):
+        if env_file is None:\n            env_file = TEST_ENV_FILE\n        env = dict(os.environ, DEPLOY_ENV=environment)
         for image, (variable, _) in release.IMAGES.items():
             env[variable] = "ghcr.io/supportflow-ai/" + image + "@sha256:" + "b" * 64
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
@@ -109,7 +130,7 @@ class ReleaseComposeTests(unittest.TestCase):
         legacy = "src/backend/ServiceDesk.Database/Dockerfile"
         for files, env_file, migrate in (
                 (["deploy/compose.system.yml"], "deploy/example.env", "migration"),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", "migrate")):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, "migrate")):
             for expected, overrides in ((current, {}), (previous, {"BACKEND_MIGRATOR_DOCKERFILE": previous}),
                                         (legacy, {"BACKEND_MIGRATOR_DOCKERFILE": legacy})):
                 with self.subTest(compose=files, dockerfile=expected):
@@ -125,7 +146,7 @@ class ReleaseComposeTests(unittest.TestCase):
               "BACKEND_WORKER_DOCKERFILE": "src/backend/ServiceDesk.Worker/Dockerfile"}))
         for files, env_file, apis in (
                 (["deploy/compose.system.yml"], "deploy/example.env", ("api-1", "api-2")),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", ("api-1", "api-2"))):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, ("api-1", "api-2"))):
             for api, worker, overrides in layouts:
                 with self.subTest(compose=files, dockerfile=api):
                     services = self.config("staging", *files, env_file=env_file, **overrides)["services"]
@@ -274,7 +295,7 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_active_compose_profiles_do_not_configure_minio(self):
         profiles = (
             ("docker-compose.yml", "example.env"),
-            ("compose.yaml", ".env.local.example"),
+            ("compose.yaml", TEST_ENV_FILE),
             ("deploy/compose.system.yml", "deploy/example.env"),
             ("deploy/compose.release.yml", "deploy/example.env"),
         )
