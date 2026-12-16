@@ -60,13 +60,13 @@ Hai mạng này là external network, không thuộc quyền sở hữu của b�
 
 ### 2. Chuẩn bị TLS cho gateway
 
-Cấp certificate bao phủ cả `api.vonguyenanhkiet.id.vn` và `api-staging.vonguyenanhkiet.id.vn`. Có thể dùng Cloudflare Origin CA khi các DNS record được proxy qua Cloudflare và SSL/TLS mode đặt Full (strict), hoặc certificate từ CA công khai nếu cần truy cập origin trực tiếp. Đặt hai tệp `fullchain.pem` và `privkey.pem` trong một thư mục host chỉ root đọc được; không commit certificate/private key vào Git.
+Cấp certificate bao phủ cả `api.example.invalid` và `api-staging.example.invalid`. Có thể dùng Cloudflare Origin CA khi các DNS record được proxy qua Cloudflare và SSL/TLS mode đặt Full (strict), hoặc certificate từ CA công khai nếu cần truy cập origin trực tiếp. Đặt hai tệp `fullchain.pem` và `privkey.pem` trong một thư mục host chỉ root đọc được; không commit certificate/private key vào Git.
 
 Tạo `deploy/.env.gateway` từ [gateway.env.example](gateway.env.example), đặt `TLS_CERT_DIR` là đường dẫn tuyệt đối tới thư mục certificate. Gateway lắng nghe 80/443; port 80 chỉ redirect sang HTTPS. Không khởi động gateway trước khi certificate và hai tệp đã tồn tại.
 
 ### DNS trên Cloudflare
 
-Sau khi zone `vonguyenanhkiet.id.vn` chuyển sang trạng thái Active, tạo hai bản ghi A trỏ cùng Elastic IP của EC2 Backend:
+Sau khi zone `example.invalid` chuyển sang trạng thái Active, tạo hai bản ghi A trỏ cùng Elastic IP của EC2 Backend:
 - `api` → IP Elastic của EC2.
 - `api-staging` → IP Elastic của EC2.
 
