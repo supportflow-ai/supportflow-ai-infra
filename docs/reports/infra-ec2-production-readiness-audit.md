@@ -375,7 +375,7 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 #### INF-22 — P2 — Detailed health report publicly reachable
 - **Files:** `nginx/conf.d/default.conf:59-68`; backend `Program.cs:162-181`
 - **Problem:** `/health` returns check names, descriptions and durations to the Internet. `location /health` is also a prefix match (`/healthanything`).
-- **Change:** Expose only `= /health/live` and `= /health/ready` publicly. Restrict `/health` to `allow 0.0.0.0; deny all;` or internal callers.
+- **Change:** Expose only `= /health/live` and `= /health/ready` publicly. Restrict `/health` to `allow 127.0.0.1; deny all;` or internal callers.
 - **Test:** The gateway routing test asserts `/health` returns 403 externally.
 
 #### INF-23 — P2 — Security headers incomplete
@@ -391,8 +391,8 @@ Format: **ID — Severity — Title**, followed by file, current behavior, probl
 
 #### INF-25 — P2 — Network exposure posture (host level unverified)
 - **Files:** `deploy/compose.release.yml:200-202`
-- **Current:** The gateway binds `127.0.0.1:80` (correct for public); storage `0.0.0.0/0:9000` (removed by INF-02); PG, AI, API and worker are not published ✅. No Docker socket mounts anywhere ✅. The EC2 Security Group and UFW state are NOT VERIFIED (historically the instance may have had SSH open to the world).
-- **Change:** SG inbound should be 80 and 443 from `127.0.0.11/0` (or Cloudflare IP ranges only if proxied), and 22 restricted to admin IPs, or closed entirely using SSM Session Manager.
+- **Current:** The gateway binds `0.0.0.0:80` (correct for public); storage `127.0.0.1:9000` (removed by INF-02); PG, AI, API and worker are not published ✅. No Docker socket mounts anywhere ✅. The EC2 Security Group and UFW state are NOT VERIFIED (historically the instance may have had SSH open to the world).
+- **Change:** SG inbound should be 80 and 443 from `0.0.0.0/0` (or Cloudflare IP ranges only if proxied), and 22 restricted to admin IPs, or closed entirely using SSM Session Manager.
 - **Test:** AWS Admin reviews the SG; run `nmap` from outside after deploy (out of scope here).
 
 #### INF-26 — P2 — Duplicate templates and outdated documentation
@@ -504,7 +504,7 @@ Tagging: `sha-<full 40-char commit>`, immutable, never overwritten, never `lates
 ### 6.1 Docker Compose compatibility
 - The release file uses `pull_policy`, `depends_on.condition: service_completed_successfully`, and a project name with interpolation, so it needs **Docker Compose v2 ≥ 2.20** (deploy README states the same). The EC2 Docker/Compose versions are NOT VERIFIED; check read-only with `docker compose version` once the instance is legitimately started.
 - Architecture: GitHub-hosted runners build `linux/amd64`, matching EC2 x86_64 ✅. Multi-arch is not needed.
-- `nginx -t` with the authoritative config succeeds only when upstream hostnames resolve (N3 below). This is fine under Compose because the gateway starts after the APIs are healthy. To avoid crash-loops if an API container is removed, consider `resolver 127.0.0.1` with variables.
+- `nginx -t` with the authoritative config succeeds only when upstream hostnames resolve (N3 below). This is fine under Compose because the gateway starts after the APIs are healthy. To avoid crash-loops if an API container is removed, consider `resolver 127.0.0.11` with variables.
 
 ### 6.2 PostgreSQL compatibility and safe strategy
 
@@ -755,7 +755,7 @@ See INF-17. Minimum before the first deploy: a full `pg_dump -Fc` of the existin
 | C5 | `DEPLOY_ENV=production` + synthetic digests, `-f deploy/compose.release.yml config --quiet` | PASS |
 | C6 | Release config without image variables (negative test) | Expected FAIL (exit 1: required `*_IMAGE` missing). Confirms digests are mandatory. |
 | C7 | `tests/integration/compose.minio.yml config --quiet` with synthetic vars | PASS |
-| C8 | Release `config --format json`: ports, healthchecks, limits inspection | Executed. Gateway 127.0.0.1:80 + 0.0.0.0:9000; no limits; no healthcheck on gateway/web/worker/ai-service/migration/minio-init. |
+| C8 | Release `config --format json`: ports, healthchecks, limits inspection | Executed. Gateway 0.0.0.0:80 + 127.0.0.1:9000; no limits; no healthcheck on gateway/web/worker/ai-service/migration/minio-init. |
 | N1 | `nginx -t` (nginx:1.27-alpine, `--network none`, `--add-host` for upstreams) on `nginx/nginx.conf` + `nginx/conf.d` | PASS |
 | N2 | `nginx -t` (nginx:alpine) on `deploy/nginx/nginx.conf` | PASS |
 | N3 | `nginx -t` on authoritative config without upstream hosts | FAIL as expected (`host not found in upstream "api-1:8080"`). Documents the startup DNS dependency. |
