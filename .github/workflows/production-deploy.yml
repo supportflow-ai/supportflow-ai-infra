@@ -132,7 +132,7 @@ jobs:
               if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit(f"Digest bất biến không hợp lệ cho {image}: {ref}")
 
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", mapping.get("ai-service", "")):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", mapping.get("ai-service", "")):
               raise SystemExit("SHARED_AI_IMAGE must be the approved immutable shared AI digest")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
