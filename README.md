@@ -30,7 +30,7 @@ docker compose --env-file .env -f docker-compose.yml -p supportflow-infra up -d
 docker compose --env-file .env -f docker-compose.yml -p supportflow-infra ps -a
 ```
 
-Chỉ cần PostgreSQL thì dùng `up -d postgres`. Infra local không dựng R2 giả lập; Backend kết nối bucket dev của Cloudflare.
+Chỉ cần PostgreSQL thì dùng `up -d postgres`. Infra local không dựng R2 giả lập; Backend kết nối bucket dev của Cloudflare. Trước khi chạy, thay `POSTGRES_PASSWORD` trong `.env` bằng mật khẩu ngẫu nhiên riêng; template Git chỉ chứa placeholder.
 
 ### System build
 
