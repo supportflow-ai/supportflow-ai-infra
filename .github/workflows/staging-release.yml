@@ -143,7 +143,7 @@ jobs:
               print(f"Resolved {repository}@staging -> {sha}")
 
           ai_image = os.environ.get("SHARED_AI_IMAGE", "")
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", ai_image):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", ai_image):
               raise SystemExit("SHARED_AI_IMAGE must be an approved immutable shared AI digest")
           sources["aiService"] = os.environ.get("SHARED_AI_SOURCE_SHA", "shared")
           images = {
@@ -264,7 +264,7 @@ jobs:
           WORKER_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_worker }}
           DATABASE_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_database }}
           WEB_DIGEST: ${{ steps.sources.outputs.digest_servicedesk_web }}
-          AI_DIGEST: ${{ steps.sources.outputs.digest_ai_service }}
+          AI_DIGEST: ${{ steps.sources.outputs.aiImage }}
         shell: bash
         run: |
           set -euo pipefail
@@ -348,7 +348,7 @@ jobs:
         env:
           BACKEND_SHA: ${{ steps.sources.outputs.backend }}
           WEB_SHA: ${{ steps.sources.outputs.web }}
-          AI_SHA: ${{ steps.sources.outputs.aiService }}
+          AI_SHA: shared
           API_DIGEST: ${{ steps.api.outputs.digest || steps.sources.outputs.digest_servicedesk_api }}
           WORKER_DIGEST: ${{ steps.worker.outputs.digest || steps.sources.outputs.digest_servicedesk_worker }}
           DATABASE_DIGEST: ${{ steps.database.outputs.digest || steps.sources.outputs.digest_servicedesk_database }}
