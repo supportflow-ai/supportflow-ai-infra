@@ -152,6 +152,7 @@ services:
     networks:
       supportflow-network: {}
       scanner-network: {}
+      ai-runtime: {}
       proxy-ingress:
         aliases:
           - ${DEPLOY_ENV}-api
