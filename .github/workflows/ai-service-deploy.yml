@@ -116,8 +116,8 @@ jobs:
           role-session-name: SupportFlowSharedAiDeploy
       - name: Deploy approved AI digest through SSM with rollback
         env:
-          RELEASE_ID: \${{ needs.validate-candidate.outputs.release_id }}
-          AI_IMAGE: \${{ needs.validate-candidate.outputs.ai_image }}
+          RELEASE_ID: ${{ needs.validate-candidate.outputs.release_id }}
+          AI_IMAGE: ${{ needs.validate-candidate.outputs.ai_image }}
         shell: bash
         run: |
           set -euo pipefail
