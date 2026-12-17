@@ -109,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${INSTANCE_ID}" ]]; then
-            echo "::error::Thiếu repository variable EC2_INSTANCE_ID (EC2 instance ID của AI VM)."
+            echo "::error::Thiếu repository variable EC2_INSTANCE_ID (Backend EC2 instance ID)."
             exit 1
           fi
           echo "INFRA_ROOT=$INFRA_ROOT" >> "$GITHUB_ENV"
