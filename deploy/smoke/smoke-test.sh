@@ -3,7 +3,7 @@ set -euo pipefail
 
 BASE_URL="${SERVICE_DESK_BASE_URL:-http://localhost}"
 export TEST_USER_EMAIL="${TEST_USER_EMAIL:-requester@test.com}"
-export TEST_USER_PASSWORD="${TEST_USER_PASSWORD:-Test@1234}"
+export TEST_USER_PASSWORD="${TEST_USER_PASSWORD:?Set TEST_USER_PASSWORD}"
 
 curl --fail --silent --show-error "$BASE_URL/health" |
   node -e 'const r=JSON.parse(require("fs").readFileSync(0)); if(r.status!=="Healthy") process.exit(1)'
@@ -50,7 +50,8 @@ curl --fail --silent --show-error "$BASE_URL/api/tickets/$TICKET_ID/attachments/
   node -e 'const r=JSON.parse(require("fs").readFileSync(0)); if(!r.uploadUrl||!r.storageKey) process.exit(1)'
 echo '[8/9] Presigned upload URL passed'
 
-AGENT_LOGIN=$(node -e 'process.stdout.write(JSON.stringify({email:"agent@test.com",password:"Test@1234"}))')
+AGENT_USER_PASSWORD="${AGENT_USER_PASSWORD:?Set AGENT_USER_PASSWORD}"
+AGENT_LOGIN=$(node -e 'process.stdout.write(JSON.stringify({email:"agent@test.com",password:process.env.AGENT_USER_PASSWORD}))' )
 AGENT_TOKEN=$(curl --fail --silent --show-error "$BASE_URL/api/auth/login" \
   -H 'Content-Type: application/json' -d "$AGENT_LOGIN" |
   node -e 'const r=JSON.parse(require("fs").readFileSync(0)); if(!r.token) process.exit(1); process.stdout.write(r.token)')

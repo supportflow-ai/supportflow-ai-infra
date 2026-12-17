@@ -70,6 +70,19 @@ if ! docker network inspect "supportflow-${DEPLOY_ENV}-ingress" >/dev/null 2>&1;
   exit 1
 fi
 
+# AI runtime is a shared, isolated Docker network on this same EC2 host.
+# Create it before Compose validation so Backend can be deployed before the AI approval workflow runs.
+AI_NETWORK="supportflow-ai-network"
+if docker network inspect "${AI_NETWORK}" >/dev/null 2>&1; then
+  AI_NETWORK_INTERNAL="$(docker network inspect --format '{{.Internal}}' "${AI_NETWORK}")"
+  if [[ "${AI_NETWORK_INTERNAL}" != "true" ]]; then
+    echo "ERROR: ${AI_NETWORK} exists but is not internal; refusing unsafe AI connectivity." >&2
+    exit 1
+  fi
+else
+  docker network create --driver bridge --internal --attachable "${AI_NETWORK}" >/dev/null
+fi
+
 if [[ -n "${GHCR_READ_TOKEN:-}" ]]; then
   printf '%s' "${GHCR_READ_TOKEN}" | docker login ghcr.io -u "${GHCR_READ_USER:-supportflow-ci}" --password-stdin >/dev/null
 fi

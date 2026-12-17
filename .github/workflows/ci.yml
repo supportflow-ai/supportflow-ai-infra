@@ -36,6 +36,11 @@ jobs:
       - name: Validate separate AI VM Compose syntax
         run: docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
 
+      - name: Validate co-located AI runtime Compose syntax
+        env:
+          AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        run: docker compose --env-file deploy/ai-runtime.env.example -f deploy/compose.ai-ec2.yml config --quiet
+
       - name: Validate AWS S3 backup utility
         run: |
           python3 -m py_compile scripts/backup_recovery_point.py
@@ -72,6 +77,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
+          bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
   smoke:
@@ -168,31 +174,98 @@ jobs:
         with:
           node-version: 22
 
-      - name: Tạo khóa OTP riêng cho stack kiểm thử dùng một lần
+      - name: Generate disposable CI credentials and env file
+        shell: bash
         run: |
-          python - <<'PY'
-          import base64, os, secrets
-          key = base64.b64encode(secrets.token_bytes(32)).decode()
-          print(f"::add-mask::{key}")
-          with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("OTP_KEY=" + key + "\n")
+          set -euo pipefail
+          umask 077
+          env_file="$RUNNER_TEMP/supportflow-ci.env"
+          db_password="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          demo_password="$(python3 - <<'PY'
+          import secrets
+          import string
+
+          groups = (
+              string.ascii_lowercase,
+              string.ascii_uppercase,
+              string.digits,
+              "!@#%^&*()-_=+",
+          )
+          characters = [secrets.choice(group) for group in groups]
+          alphabet = "".join(groups)
+          characters.extend(secrets.choice(alphabet) for _ in range(20))
+          secrets.SystemRandom().shuffle(characters)
+          print("".join(characters))
           PY
+          )"
+          otp_key="$(openssl rand -base64 32)"
+          for value in "$db_password" "$jwt_secret" "$demo_password" "$otp_key"; do
+            echo "::add-mask::$value"
+          done
+          cat > "$env_file" <<EOF
+          APP_ENVIRONMENT=Development
+          API_IMAGE=servicedesk-api:local
+          WORKER_IMAGE=servicedesk-worker:local
+          DATABASE_IMAGE=servicedesk-database:local
+          WEB_IMAGE=servicedesk-web:local
+          POSTGRES_PASSWORD=$db_password
+          RUNTIME_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=$db_password
+          MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=$db_password
+          JWT_SECRET_KEY=$jwt_secret
+          DEMO_PASSWORD=$demo_password
+          OTP_KEY=$otp_key
+          GATEWAY_PORT=80
+          R2_ENDPOINT=
+          R2_ACCESS_KEY_ID=
+          R2_SECRET_ACCESS_KEY=
+          R2_BUCKET=supportflow-ci
+          ATTACHMENT_UPLOAD_TTL_SECONDS=900
+          ATTACHMENT_DOWNLOAD_TTL_SECONDS=300
+          ATTACHMENT_SCANNER_HOST=
+          ATTACHMENT_SCANNER_PORT=3310
+          ATTACHMENT_ORPHAN_RETENTION_HOURS=
+          EOF
+          chmod 600 "$env_file"
+          {
+            echo "COMPOSE_ENV_FILE=$env_file"
+            echo "OTP_KEY=$otp_key"
+            echo "TEST_USER_PASSWORD=$demo_password"
+            echo "AGENT_USER_PASSWORD=$demo_password"
+          } >> "$GITHUB_ENV"
 
       - name: Validate configuration
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml config --quiet
 
       - name: Build and start disposable stack
         run: |
-          docker compose --env-file .env.local.example \
-            -f compose.yaml -f compose.local.yaml \
-            up --build -d --wait --wait-timeout 300
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
+
+          # Ubuntu mirrors can briefly publish Release metadata and package indexes
+          # from different sync generations. Retry the real build/start operation;
+          # never convert a persistent build or health-check failure into success.
+          for attempt in 1 2 3; do
+            echo "Disposable stack build/start attempt $attempt of 3"
+            if "${compose[@]}" up --build -d --wait --wait-timeout 300; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "::warning::Disposable stack build/start failed; retrying after transient registry or package-mirror errors"
+              "${compose[@]}" down --remove-orphans || true
+              sleep $((attempt * 20))
+            fi
+          done
+
+          echo "::error::Disposable stack failed after 3 build/start attempts"
+          exit 1
 
       - name: Verify Migrator, seed roles and Worker
         if: matrix.profile == 'migrator'
         run: |
-          compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
 
           for service in migrate seed-roles; do
             id=$("${compose[@]}" ps --all --quiet "$service")
@@ -204,7 +277,7 @@ jobs:
 
       - name: Explicit demo setup and requester smoke
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml run --rm migrate seed-demo
 
           bash deploy/smoke/smoke-test.sh
@@ -215,7 +288,7 @@ jobs:
       - name: Verify failed migration blocks API and Worker
         if: matrix.profile == 'migrator'
         run: |
-          compose=(docker compose --env-file .env.local.example -f compose.yaml -f compose.local.yaml)
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
           "${compose[@]}" down -v
 
           override="$RUNNER_TEMP/fail-migration.yaml"
@@ -247,13 +320,13 @@ jobs:
       - name: Diagnostics
         if: always()
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml logs --no-color
 
       - name: Remove disposable CI stack
         if: always()
         run: |
-          docker compose --env-file .env.local.example \
+          docker compose --env-file "$COMPOSE_ENV_FILE" \
             -f compose.yaml -f compose.local.yaml down -v
 
   r2-live-smoke:
@@ -277,15 +350,17 @@ jobs:
 
           if [[ -z "$R2_ENDPOINT" || -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" || -z "$R2_BUCKET" ]]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::R2 CI credentials are not configured"
-            exit 1
+            echo "::warning::R2 CI credentials are not configured; live R2 smoke is skipped"
+            exit 0
           fi
 
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
       - name: Install AWS CLI
+        if: steps.gate.outputs.configured == 'true'
         run: python -m pip install --disable-pip-version-check awscli
       - name: Validate R2 credential formatting
+        if: steps.gate.outputs.configured == 'true'
         shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -314,6 +389,7 @@ jobs:
           print("R2 credential formatting: PASS")
           PY
       - name: Verify R2 put, head, get and delete
+        if: steps.gate.outputs.configured == 'true'
         shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

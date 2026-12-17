@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,26 @@ class ReleaseManifestTests(unittest.TestCase):
             artifacts[0][key] = value
             with self.assertRaises(ValueError):
                 self.assemble(artifacts)
+
+
+_TEST_ENV_DIR = tempfile.TemporaryDirectory(prefix="supportflow-infra-tests-")
+TEST_ENV_FILE = Path(_TEST_ENV_DIR.name) / "compose.env"
+TEST_ENV_FILE.write_text(
+    "\n".join([
+        "APP_ENVIRONMENT=Development",
+        "API_IMAGE=servicedesk-api:local",
+        "WORKER_IMAGE=servicedesk-worker:local",
+        "DATABASE_IMAGE=servicedesk-database:local",
+        "WEB_IMAGE=servicedesk-web:local",
+        "POSTGRES_PASSWORD=synthetic-database-password",
+        "RUNTIME_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "MIGRATION_DATABASE_CONNECTION_STRING=Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=synthetic-database-password",
+        "JWT_SECRET_KEY=synthetic-jwt-signing-key",
+        "DEMO_PASSWORD=synthetic-disposable-demo-password",
+        "OTP_KEY=local-test-value",
+    ]) + "\n",
+    encoding="utf-8",
+)
 
 
 class ReleaseComposeTests(unittest.TestCase):
@@ -109,7 +130,7 @@ class ReleaseComposeTests(unittest.TestCase):
         legacy = "src/backend/ServiceDesk.Database/Dockerfile"
         for files, env_file, migrate in (
                 (["deploy/compose.system.yml"], "deploy/example.env", "migration"),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", "migrate")):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, "migrate")):
             for expected, overrides in ((current, {}), (previous, {"BACKEND_MIGRATOR_DOCKERFILE": previous}),
                                         (legacy, {"BACKEND_MIGRATOR_DOCKERFILE": legacy})):
                 with self.subTest(compose=files, dockerfile=expected):
@@ -125,7 +146,7 @@ class ReleaseComposeTests(unittest.TestCase):
               "BACKEND_WORKER_DOCKERFILE": "src/backend/ServiceDesk.Worker/Dockerfile"}))
         for files, env_file, apis in (
                 (["deploy/compose.system.yml"], "deploy/example.env", ("api-1", "api-2")),
-                (["compose.yaml", "compose.local.yaml"], ".env.local.example", ("api-1", "api-2"))):
+                (["compose.yaml", "compose.local.yaml"], TEST_ENV_FILE, ("api-1", "api-2"))):
             for api, worker, overrides in layouts:
                 with self.subTest(compose=files, dockerfile=api):
                     services = self.config("staging", *files, env_file=env_file, **overrides)["services"]
@@ -204,8 +225,37 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             self.assertEqual(
                 services[name]["environment"]["Ai__Endpoint"],
-                "http://ai.internal.example:8000",
+                "http://ai-service:8000",
             )
+
+
+    def test_only_backend_services_join_the_private_ai_network(self):
+        config = self.config("staging")
+        services = config["services"]
+        self.assertTrue(config["networks"]["ai-runtime"]["external"])
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        for name in ("api-1", "api-2", "worker"):
+            self.assertIn("ai-runtime", services[name]["networks"])
+        for name in ("postgres", "migration", "seed-roles", "clamav"):
+            self.assertNotIn("ai-runtime", services[name]["networks"])
+
+    def test_ai_runtime_compose_is_internal_and_has_no_database_or_published_ports(self):
+        env = dict(os.environ)
+        env["AI_IMAGE"] = "ghcr.io/supportflow-ai/ai-service@sha256:" + "b" * 64
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/ai-runtime.env.example",
+             "-f", "deploy/compose.ai-ec2.yml", "config", "--format", "json"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        ai = config["services"]["ai-service"]
+        self.assertNotIn("ports", ai)
+        self.assertEqual(set(ai["networks"]), {"ai-runtime"})
+        self.assertEqual(ai["mem_limit"], str(4 * 1024**3))
+        self.assertEqual(ai["cpus"], 1.5)
+        self.assertNotIn("Database__ConnectionString", ai["environment"])
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertTrue(config["networks"]["ai-runtime"]["external"])
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
         services = self.config(
@@ -274,7 +324,7 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_active_compose_profiles_do_not_configure_minio(self):
         profiles = (
             ("docker-compose.yml", "example.env"),
-            ("compose.yaml", ".env.local.example"),
+            ("compose.yaml", TEST_ENV_FILE),
             ("deploy/compose.system.yml", "deploy/example.env"),
             ("deploy/compose.release.yml", "deploy/example.env"),
         )
@@ -292,28 +342,43 @@ class ReleaseComposeTests(unittest.TestCase):
                 if gateway:
                     self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
-    def test_release_uses_remote_ai_endpoint_and_keeps_ai_features_disabled(self):
+    def test_release_uses_private_ec2_ai_endpoint_and_keeps_ai_features_disabled(self):
         services = self.config("staging")["services"]
         self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
         self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
-            self.assertEqual(config["Ai__Endpoint"], "http://ai.internal.example:8000")
+            self.assertEqual(config["Ai__Endpoint"], "http://ai-service:8000")
             self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai.internal.example:8000")
+            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
             self.assertEqual(config["Ai__Enabled"], "false")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 
 
 class WorkflowContractTests(unittest.TestCase):
-    def test_r2_live_smoke_fails_when_ci_credentials_are_missing(self):
+    def test_disposable_demo_password_avoids_compose_interpolation(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn('              "!@#%^&*()-_=+",', workflow)
+        self.assertNotIn('              "!@#$%^&*()-_=+",', workflow)
+
+    def test_r2_live_smoke_skips_when_optional_ci_credentials_are_missing(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         gate = workflow.split("  r2-live-smoke:", 1)[1]
-        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', gate)
-        self.assertIn('echo "::warning::R2 CI credentials are not configured"', gate)
-        self.assertIn("exit 1", gate)
+        missing_credentials = gate.split('echo "configured=true"', 1)[0]
+
+        self.assertIn('echo "configured=false" >> "$GITHUB_OUTPUT"', missing_credentials)
+        self.assertIn(
+            'echo "::warning::R2 CI credentials are not configured; live R2 smoke is skipped"',
+            missing_credentials,
+        )
+        self.assertIn("exit 0", missing_credentials)
+        self.assertNotIn("exit 1", missing_credentials)
         self.assertIn('echo "configured=true" >> "$GITHUB_OUTPUT"', gate)
+        self.assertEqual(
+            gate.count("if: steps.gate.outputs.configured == 'true'"),
+            3,
+        )
 
 
 if __name__ == "__main__":
