@@ -85,7 +85,7 @@ jobs:
             echo "- No deployment occurs until the protected production Environment approves the next job."
           } >> "$GITHUB_STEP_SUMMARY"
   deploy-shared-ai:
-    name: Deploy shared AI Service to AI VM
+    name: Deploy shared AI Service to Backend EC2
     needs: validate-candidate
     if: needs.validate-candidate.result == 'success'
     runs-on: ubuntu-latest
@@ -96,23 +96,23 @@ jobs:
       id-token: write
     env:
       AWS_REGION: ap-southeast-2
-      INSTANCE_ID: ${{ vars.AI_VM_INSTANCE_ID }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID || 'i-0c0162dcfdec31470' }}
     steps:
       - name: Checkout deployment script
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - name: Require AI VM SSM target and path configuration
+      - name: Require Backend EC2 SSM target and path configuration
         env:
-          AI_INFRA_ROOT: ${{ vars.AI_INFRA_ROOT || '/opt/supportflow-ai-infra' }}
-          AI_ENV_FILE: ${{ vars.AI_ENV_FILE || 'deploy/ai-vm.env' }}
+          INFRA_ROOT: /opt/supportflow-ai-infra
+          AI_ENV_FILE: deploy/.env.ai-runtime
         run: |
           set -euo pipefail
           if [[ -z "${INSTANCE_ID}" ]]; then
-            echo "::error::Thiếu repository variable AI_VM_INSTANCE_ID (EC2 instance ID của AI VM)."
+            echo "::error::Thiếu repository variable EC2_INSTANCE_ID (EC2 instance ID của AI VM)."
             exit 1
           fi
-          echo "AI_INFRA_ROOT=$AI_INFRA_ROOT" >> "$GITHUB_ENV"
+          echo "INFRA_ROOT=$INFRA_ROOT" >> "$GITHUB_ENV"
           echo "AI_ENV_FILE=$AI_ENV_FILE" >> "$GITHUB_ENV"
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SCRIPT_B64="$(base64 -w 0 scripts/deploy_shared_ai_vm.sh)"
+          SCRIPT_B64="$(base64 -w 0 scripts/deploy_ai_runtime_ec2.sh)"
           REMOTE_SCRIPT="$(cat <<REMOTE
           set -euo pipefail
           TMP_SCRIPT="/tmp/deploy_shared_ai_${GITHUB_RUN_ID}.sh"
@@ -135,7 +135,7 @@ jobs:
           echo "${SCRIPT_B64}" | base64 -d > "${TMP_SCRIPT}"
           chmod 700 "${TMP_SCRIPT}"
           export AI_IMAGE="${AI_IMAGE}"
-          export AI_INFRA_ROOT="${AI_INFRA_ROOT}"
+          export INFRA_ROOT="${INFRA_ROOT}"
           export AI_ENV_FILE="${AI_ENV_FILE}"
           bash "${TMP_SCRIPT}"
           REMOTE
