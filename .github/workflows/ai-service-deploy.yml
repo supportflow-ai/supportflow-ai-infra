@@ -130,7 +130,7 @@ jobs:
           # Expand validated runner values now; preserve TMP_SCRIPT for EC2.
           printf -v REMOTE_SCRIPT '%s\n' \
             'set -euo pipefail' \
-            "TMP_SCRIPT=/tmp/deploy_shared_ai_\${GITHUB_RUN_ID}.sh" \
+            "TMP_SCRIPT=/tmp/deploy_shared_ai_${GITHUB_RUN_ID}.sh" \
             "printf '%s' '$SCRIPT_B64' | base64 -d > \"\$TMP_SCRIPT\"" \
             'chmod 700 "$TMP_SCRIPT"' \
             "export AI_IMAGE=$AI_IMAGE_Q" \
