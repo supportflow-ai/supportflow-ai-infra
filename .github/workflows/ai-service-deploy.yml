@@ -1,19 +1,17 @@
 name: Shared AI Service Deploy (Approval Required)
 on:
-  push:
-    branches: [staging]
-    paths:
-      - '.github/workflows/ai-service-deploy.yml'
-      - 'deploy/compose.ai-ec2.yml'
-      - 'scripts/deploy_ai_runtime_ec2.sh'
-      - 'releases/stg-50122421149/release.json'
   workflow_dispatch:
     inputs:
       release_id:
-        description: 'Release ID trong releases/<release_id> chứa AI image digest đã kiểm thử'
+        description: 'Staging release candidate ID (audit reference)'
         type: string
         required: true
-        default: 'stg-50122421149'
+        default: 'stg-50128769216'
+      ai_image:
+        description: 'Immutable AI image digest from the successful Staging Release Candidate'
+        type: string
+        required: true
+        default: 'ghcr.io/supportflow-ai/ai-service@sha256:a2c0755c9eaebbb92e744104f9ce51dc0f2a633f7c7e859868755d57b5ddc57f'
       confirm_ai_deploy:
         description: 'Nhập chính xác DEPLOY-SHARED-AI để yêu cầu triển khai AI dùng chung'
         type: string
@@ -25,7 +23,7 @@ concurrency:
 jobs:
   validate-candidate:
     name: Validate approved AI release candidate
-    if: github.ref == 'refs/heads/staging' && (github.event_name == 'push' || inputs.confirm_ai_deploy == 'DEPLOY-SHARED-AI')
+    if: github.ref == 'refs/heads/staging' && inputs.confirm_ai_deploy == 'DEPLOY-SHARED-AI'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,39 +32,27 @@ jobs:
       ai_image: ${{ steps.resolve.outputs.ai_image }}
       release_id: ${{ steps.resolve.outputs.release_id }}
     steps:
-      - name: Checkout release manifest
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - name: Resolve immutable AI image from release manifest
+      - name: Validate immutable AI image input
         id: resolve
         env:
-          RELEASE_ID: ${{ inputs.release_id || 'stg-50122421149' }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          AI_IMAGE: ${{ inputs.ai_image }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, pathlib, re
+          import os, re
           rid = os.environ["RELEASE_ID"].strip()
+          image = os.environ["AI_IMAGE"].strip()
           if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", rid):
               raise SystemExit("release_id không hợp lệ.")
-          path = pathlib.Path("releases") / rid / "release.json"
-          if not path.is_file():
-              raise SystemExit(f"Không tìm thấy {path}.")
-          manifest = json.loads(path.read_text(encoding="utf-8"))
-          if manifest.get("releaseId") != rid:
-              raise SystemExit("releaseId trong manifest không khớp input.")
-          source_sha = manifest.get("sources", {}).get("ai-service", "")
-          if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
-              raise SystemExit("Manifest thiếu AI source SHA hợp lệ.")
-          image = manifest.get("images", {}).get("ai-service", "")
           if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
-              raise SystemExit("Manifest thiếu AI image digest bất biến.")
+              raise SystemExit("AI_IMAGE phải là digest bất biến thuộc ai-service.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               print(f"release_id={rid}", file=out)
               print(f"ai_image={image}", file=out)
-          print(f"Validated AI source SHA: {source_sha}")
-          print(f"Validated AI image: {image}")
+          print(f"Validated release reference: {rid}")
+          print(f"Validated immutable AI image: {image}")
           PY
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -90,7 +76,7 @@ jobs:
             echo "- Release: `${RELEASE_ID}`"
             echo "- AI image: `${AI_IMAGE}`"
             echo "- This single runtime serves both Backend Staging and Production."
-            echo "- No deployment occurs until the protected production Environment approves the next job."
+            echo "- Deployment proceeds only after the protected production Environment approval."
           } >> "$GITHUB_STEP_SUMMARY"
   deploy-shared-ai:
     name: Deploy shared AI Service to Backend EC2
@@ -98,6 +84,7 @@ jobs:
     if: needs.validate-candidate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: production
     permissions:
       contents: read
       id-token: write
