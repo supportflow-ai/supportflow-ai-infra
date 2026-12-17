@@ -41,7 +41,7 @@ jobs:
       - name: Resolve immutable AI image from release manifest
         id: resolve
         env:
-          RELEASE_ID: ${{ inputs.release_id }}
+          RELEASE_ID: ${{ inputs.release_id || 'stg-50122421149' }}
         shell: bash
         run: |
           set -euo pipefail
