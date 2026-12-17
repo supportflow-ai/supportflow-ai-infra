@@ -121,19 +121,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           SCRIPT_B64="$(base64 -w 0 scripts/deploy_ai_runtime_ec2.sh)"
-          REMOTE_SCRIPT="$(cat <<REMOTE
-          set -euo pipefail
-          TMP_SCRIPT="/tmp/deploy_shared_ai_${GITHUB_RUN_ID}.sh"
-          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
-          echo "${SCRIPT_B64}" | base64 -d > "${TMP_SCRIPT}"
-          chmod 700 "${TMP_SCRIPT}"
-          export AI_IMAGE="${AI_IMAGE}"
-          export INFRA_ROOT="${INFRA_ROOT}"
-          export AI_ENV_FILE="${AI_ENV_FILE}"
-          bash "${TMP_SCRIPT}"
-          REMOTE
-          )"
+
+          # Construct the remote script as literal lines. Variables intended
+          # for EC2 are deliberately not expanded by the GitHub runner.
+          printf -v REMOTE_SCRIPT '%s\\n' \
+            'set -euo pipefail' \
+            "TMP_SCRIPT=/tmp/deploy_shared_ai_${GITHUB_RUN_ID}.sh" \
+            'printf \'%s\' "${SCRIPT_B64}" | base64 -d > "$TMP_SCRIPT"' \
+            'chmod 700 "$TMP_SCRIPT"' \
+            'export AI_IMAGE="${AI_IMAGE}"' \
+            'export INFRA_ROOT="${INFRA_ROOT}"' \
+            'export AI_ENV_FILE="${AI_ENV_FILE}"' \
+            'if bash "$TMP_SCRIPT"; then rm -f "$TMP_SCRIPT"; else status=$?; rm -f "$TMP_SCRIPT"; exit "$status"; fi'
+
+          # Replace only runner-side placeholders with validated values.
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//\${SCRIPT_B64}/$SCRIPT_B64}"
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//\${AI_IMAGE}/$AI_IMAGE}"
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//\${INFRA_ROOT}/$INFRA_ROOT}"
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//\${AI_ENV_FILE}/$AI_ENV_FILE}"
+
           PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
           COMMAND_ID="$(aws ssm send-command \
             --region "$AWS_REGION" \
@@ -142,8 +150,10 @@ jobs:
             --comment "SupportFlow shared AI approved deploy $RELEASE_ID" \
             --parameters "$PARAMETERS" \
             --query 'Command.CommandId' --output text)"
+
           test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
           echo "SSM command id: $COMMAND_ID"
+
           for attempt in $(seq 1 120); do
             ERROR_FILE="$(mktemp)"
             if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
@@ -168,5 +178,6 @@ jobs:
             rm -f "$ERROR_FILE"
             sleep 5
           done
+
           echo "::error::Timed out waiting for SSM shared AI deployment."
           exit 1
