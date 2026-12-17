@@ -36,6 +36,11 @@ jobs:
       - name: Validate separate AI VM Compose syntax
         run: docker compose --env-file deploy/ai-vm.env.example -f deploy/compose.ai-vm.yml config --quiet
 
+      - name: Validate co-located AI runtime Compose syntax
+        env:
+          AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        run: docker compose --env-file deploy/ai-runtime.env.example -f deploy/compose.ai-ec2.yml config --quiet
+
       - name: Validate AWS S3 backup utility
         run: |
           python3 -m py_compile scripts/backup_recovery_point.py
@@ -72,7 +77,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
-          bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_release_ec2.sh
+          bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
   smoke:
