@@ -46,7 +46,7 @@ jobs:
           image = os.environ["AI_IMAGE"].strip()
           if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", rid):
               raise SystemExit("release_id không hợp lệ.")
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
               raise SystemExit("AI_IMAGE phải là digest bất biến thuộc ai-service.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               print(f"release_id={rid}", file=out)
