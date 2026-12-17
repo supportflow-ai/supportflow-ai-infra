@@ -251,7 +251,7 @@ class ReleaseComposeTests(unittest.TestCase):
         ai = config["services"]["ai-service"]
         self.assertNotIn("ports", ai)
         self.assertEqual(set(ai["networks"]), {"ai-runtime"})
-        self.assertEqual(ai["mem_limit"], "4g")
+        self.assertEqual(ai["mem_limit"], str(4 * 1024**3))
         self.assertEqual(ai["cpus"], 1.5)
         self.assertNotIn("Database__ConnectionString", ai["environment"])
         self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
