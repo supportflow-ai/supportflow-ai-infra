@@ -225,8 +225,37 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             self.assertEqual(
                 services[name]["environment"]["Ai__Endpoint"],
-                "http://ai.internal.example:8000",
+                "http://ai-service:8000",
             )
+
+
+    def test_only_backend_services_join_the_private_ai_network(self):
+        config = self.config("staging")
+        services = config["services"]
+        self.assertTrue(config["networks"]["ai-runtime"]["external"])
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        for name in ("api-1", "api-2", "worker"):
+            self.assertIn("ai-runtime", services[name]["networks"])
+        for name in ("postgres", "migration", "seed-roles", "clamav"):
+            self.assertNotIn("ai-runtime", services[name]["networks"])
+
+    def test_ai_runtime_compose_is_internal_and_has_no_database_or_published_ports(self):
+        env = dict(os.environ)
+        env["AI_IMAGE"] = "ghcr.io/supportflow-ai/ai-service@sha256:" + "b" * 64
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/ai-runtime.env.example",
+             "-f", "deploy/compose.ai-ec2.yml", "config", "--format", "json"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        ai = config["services"]["ai-service"]
+        self.assertNotIn("ports", ai)
+        self.assertEqual(set(ai["networks"]), {"ai-runtime"})
+        self.assertEqual(ai["mem_limit"], "4g")
+        self.assertEqual(ai["cpus"], 1.5)
+        self.assertNotIn("Database__ConnectionString", ai["environment"])
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertTrue(config["networks"]["ai-runtime"]["external"])
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
         services = self.config(
@@ -313,15 +342,15 @@ class ReleaseComposeTests(unittest.TestCase):
                 if gateway:
                     self.assertFalse(any(":9000" in str(port) for port in gateway.get("ports", [])))
 
-    def test_release_uses_remote_ai_endpoint_and_keeps_ai_features_disabled(self):
+    def test_release_uses_private_ec2_ai_endpoint_and_keeps_ai_features_disabled(self):
         services = self.config("staging")["services"]
         self.assertRegex(services["postgres"]["image"], r"^pgvector/pgvector:0\.8\.1-pg17-bookworm@sha256:[a-f0-9]{64}$")
         self.assertNotIn("ai-service", services)
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
-            self.assertEqual(config["Ai__Endpoint"], "http://ai.internal.example:8000")
+            self.assertEqual(config["Ai__Endpoint"], "http://ai-service:8000")
             self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
-            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai.internal.example:8000")
+            self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
             self.assertEqual(config["Ai__Enabled"], "false")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
