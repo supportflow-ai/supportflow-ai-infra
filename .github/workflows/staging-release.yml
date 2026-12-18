@@ -30,7 +30,6 @@ concurrency:
 jobs:
   wait-for-infra-ci:
     name: Require Infra CI success for this exact commit
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -66,7 +65,6 @@ jobs:
   build-publish-release:
     name: Verify or publish GHCR digests and assemble immutable release
     needs: wait-for-infra-ci
-    if: always() && (needs.wait-for-infra-ci.result == 'success' || needs.wait-for-infra-ci.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
