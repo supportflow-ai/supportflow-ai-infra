@@ -89,6 +89,7 @@ services:
       scanner-network: {}
       ai-runtime: {}
       proxy-ingress:
+        ipv4_address: ${API_1_IPV4:?Set fixed replica IPv4}
         aliases:
           - ${DEPLOY_ENV}-api
     logging: *id002
@@ -154,6 +155,7 @@ services:
       scanner-network: {}
       ai-runtime: {}
       proxy-ingress:
+        ipv4_address: ${API_2_IPV4:?Set fixed replica IPv4}
         aliases:
           - ${DEPLOY_ENV}-api
     logging: *id002

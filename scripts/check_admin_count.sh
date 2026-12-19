@@ -11,7 +11,7 @@ admin_count="$(
   docker compose \
     --env-file "$COMPOSE_ENV_FILE" \
     --env-file "$RELEASE_IMAGES_ENV_FILE" \
-    -f deploy/compose.release.yml \
+    -f "${RELEASE_COMPOSE_FILE:-deploy/compose.release.yml}" \
     exec -T postgres sh -ec '
       psql -X -v ON_ERROR_STOP=1 \
         -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "

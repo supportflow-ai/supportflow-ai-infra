@@ -48,7 +48,10 @@ jobs:
 
       - name: Create ephemeral TLS certificate for NGINX syntax validation
         run: |
-          mkdir -p "$RUNNER_TEMP/nginx-tls"
+          mkdir -p "$RUNNER_TEMP/nginx-tls" "$RUNNER_TEMP/pools"
+          for target in staging production; do
+            echo 'server 127.0.0.1:1;' > "$RUNNER_TEMP/pools/$target.inc"
+          done
           openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
             -keyout "$RUNNER_TEMP/nginx-tls/privkey.pem" \
             -out "$RUNNER_TEMP/nginx-tls/fullchain.pem" \
@@ -59,11 +62,22 @@ jobs:
           docker run --rm \
             --add-host production-api:127.0.0.1 \
             --add-host staging-api:127.0.0.1 \
+            -v "$RUNNER_TEMP/pools:/etc/nginx/pools:ro" \
             -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
             -v ${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro \
             -v ${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro \
             -v ${{ github.workspace }}/nginx/rate-limit:/etc/nginx/rate-limit:ro \
-            nginx:stable-alpine nginx -t
+            nginx:stable-alpine3.24@sha256:839a46320b970364a4b36235bc6460ebd59ef390e04aee23c55ade270301fc5c nginx -t
+
+      - name: Kiểm tra chuyển tuyến trên gateway cô lập
+        run: |
+          docker run --rm --network none \
+            -v "$RUNNER_TEMP/nginx-tls:/etc/nginx/tls:ro" \
+            -v "$PWD/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/nginx/rate-limit:/etc/nginx/rate-limit:ro" \
+            -v "$PWD/tests/smoke/gateway_availability.sh:/check.sh:ro" \
+            nginx:stable-alpine3.24@sha256:839a46320b970364a4b36235bc6460ebd59ef390e04aee23c55ade270301fc5c sh /check.sh
 
       - name: Preload NGINX and Python images for T-04 fixture
         run: |
