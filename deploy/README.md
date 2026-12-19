@@ -167,7 +167,7 @@ AI runtime dùng chung chạy trên Backend EC2 `i-0c0162dcfdec31470` trong Comp
 Tạo `deploy/.env.ai-runtime` trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example). Đặt quyền file `0600`. Hai token phải là hai secret ngẫu nhiên khác nhau, tối thiểu 32 ký tự, và phải khớp chính xác với `AI_S2S_BEARER_TOKEN` trong từng Backend env file:
 
 - `AI_STAGING_S2S_TOKEN` khớp `deploy/.env.staging:AI_S2S_BEARER_TOKEN`.
-- `AI_PRODUCTION_S2S_TOKEN` khớp `deploy/.env.production:AI_S2S_BEARER_TOKEN`.
+- `AI_PRODUCTION_S2S_TOKEN` là secret riêng được lưu an toàn trong AI runtime env và secret store; giữ nguyên giá trị này để cấu hình `AI_S2S_BEARER_TOKEN` của Backend Production khi môi trường đó được triển khai. Không cần tạo hoặc khởi động Backend Production trong đợt triển khai AI.
 
 Không dùng lại cùng một token cho hai môi trường. Không commit hoặc in giá trị token vào log/chat. Backend Compose dùng endpoint nội bộ cố định `http://ai-service:8000`; `AI_SERVICE_BASE_URL` cũ (nếu còn trong env file) không còn được sử dụng.
 
@@ -191,12 +191,26 @@ else
   echo 'ROLLBACK_STATE=MISSING — STOP, do not deploy.'
 fi
 
-# Chỉ báo có/không; tuyệt đối không in token.
-sudo awk -F= '
-  /^(AI_STAGING_S2S_TOKEN|AI_PRODUCTION_S2S_TOKEN)=/ {
-    print $1 ": configured=" (length($2) >= 32 ? "yes" : "no")
-  }
-' deploy/.env.ai-runtime
+# Chỉ báo trạng thái; không in token và kiểm tra hai giá trị khác nhau.
+sudo python3 - deploy/.env.ai-runtime <<'PY'
+from pathlib import Path
+import sys
+values = {}
+for raw in Path(sys.argv[1]).read_text().splitlines():
+    line = raw.strip()
+    if not line or line.startswith('#') or '=' not in line:
+        continue
+    key, value = line.split('=', 1)
+    values[key.strip()] = value.strip().strip('"').strip("'")
+names = ('AI_STAGING_S2S_TOKEN', 'AI_PRODUCTION_S2S_TOKEN')
+for name in names:
+    value = values.get(name, '')
+    print(f'{name}: configured={"yes" if len(value) >= 32 else "no"}')
+a, b = (values.get(name, '') for name in names)
+print(f'tokens_distinct={"yes" if a and b and a != b else "no"}')
+if not a or not b or len(a) < 32 or len(b) < 32 or a == b:
+    raise SystemExit('AI S2S token preflight failed.')
+PY
 sudo stat -c 'ai_env_mode=%a' deploy/.env.ai-runtime
 
 # Kiểm tra quyền đọc manifest digest trên GHCR bằng Docker credentials hiện có.
@@ -209,11 +223,11 @@ Script chỉ dùng Docker credential store sẵn có trên EC2 để pull nếu 
 
 ### 3. Triển khai image đã được duyệt
 
-Dùng image digest bất biến đã được AI CI publish và xác nhận trong Staging release candidate. Workflow [AI Service Shared Deploy](../.github/workflows/ai-service-deploy.yml) hiện chỉ chấp nhận nhánh `staging`, không phải `main`; cung cấp `release_id`, `ai_image` theo digest và nhập chính xác `confirm_ai_deploy=DEPLOY-SHARED-AI`. `release_id` là audit reference đầu vào; workflow kiểm tra định dạng digest và khả năng đọc image từ GHCR, không tự đối chiếu digest với `release.json`. GitHub Environment `production` phải bật Required reviewers. Workflow dùng OIDC + SSM tới Backend EC2 và script `scripts/deploy_ai_runtime_ec2.sh`; script kiểm tra network isolation, render Compose, pull digest, health check readiness/embedding và rollback nếu health check thất bại. Rollback tự động chỉ có image trước đó khi `.deploy-state/ai-runtime/current-images.env` đã tồn tại và được xác minh; nếu không có state file, script dừng container lỗi và yêu cầu can thiệp thủ công.
+Dùng image digest bất biến đã được AI CI publish và xác nhận trong Staging release candidate. Workflow [AI Service Shared Deploy](../.github/workflows/ai-service-deploy.yml) hiện chỉ chấp nhận nhánh `staging`, không phải `main`; cung cấp `release_id`, `ai_image` theo digest và nhập chính xác `confirm_ai_deploy=DEPLOY-SHARED-AI`. Giá trị mặc định hiện có trong workflow là release/digest cũ; bắt buộc ghi đè cả `release_id` và `ai_image` theo candidate đã duyệt, không dispatch bằng default. `release_id` là audit reference đầu vào; workflow kiểm tra định dạng digest và khả năng đọc image từ GHCR, không tự đối chiếu digest với `release.json`. GitHub Environment `production` phải bật Required reviewers. Workflow dùng OIDC + SSM tới Backend EC2 và script `scripts/deploy_ai_runtime_ec2.sh`; script kiểm tra network isolation, render Compose, pull digest, health check readiness/embedding và rollback nếu health check thất bại. Rollback dựa trên `.deploy-state/ai-runtime/current-images.env`: script sao chép file này sang `previous-images.env` trước khi deploy. Nếu không có baseline hợp lệ, không dispatch; khi rollback file không tồn tại, script dừng container lỗi và yêu cầu can thiệp thủ công.
 
 Backend Staging CI không cập nhật AI runtime dùng chung. Vì runtime phục vụ đồng thời Staging và Production, thay đổi AI chỉ được triển khai qua approval gate; sau đó cả hai Backend environment sử dụng runtime đã được duyệt. Điều này tránh Staging release vô tình thay đổi AI đang phục vụ Production.
 
-### 3. Resource và health gate
+### 4. Resource và health gate
 
 Compose giới hạn AI runtime ở `1.5 CPU`, `4 GB RAM`, `256 PIDs`; không dùng cấu hình cũ `4 CPU` vốn có thể tranh chấp CPU với Backend trên instance `t3.xlarge`. Đây là giới hạn khởi điểm, cần theo dõi CPU credit, CPU utilization, memory, OOM, latency và thời gian embedding trước khi tăng tải.
 
