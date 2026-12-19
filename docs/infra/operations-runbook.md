@@ -113,6 +113,18 @@ Cấu hình NGINX chỉ nhận Web/API trên listener ứng dụng. Trình duy�
 
 Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hướng HTTP, origin thật và quyền truy cập từ mạng đã định. Kiểm chuỗi proxy để Backend nhận đúng scheme/host trong phạm vi proxy tin cậy. Kiểm trình duyệt tải tệp thật bằng URL ký trên HTTPS, gồm CORS, xác nhận và tải xuống. Kiểm khả năng truy cập cổng trong phạm vi cấu hình được duyệt. Smoke HTTP nội bộ và kiểm cú pháp Compose chỉ là bằng chứng riêng.
 
+## Shared AI Runtime trên Backend EC2
+
+AI Runtime chạy trong Compose project `supportflow-ai-runtime`, tách khỏi Backend Staging/Production release stack. Runtime chỉ tham gia Docker network internal `supportflow-ai-network`, không publish port 8000, không nối database và không nhận database credentials. Backend API/Worker của mỗi môi trường gọi `http://ai-service:8000`.
+
+Trước mỗi lần thay AI image, đối chiếu image digest đang chạy với `.deploy-state/ai-runtime/current-images.env`; không deploy nếu state file thiếu hoặc không khớp vì script rollback cần `current-images.env` để khôi phục image trước đó. Xác nhận `deploy/.env.ai-runtime` có hai token độc lập, file permission `600`, Staging token khớp Backend Staging và Production token được giữ an toàn cho Backend Production. Kiểm tra quyền đọc GHCR từ Docker daemon EC2; đăng nhập GHCR trên GitHub Actions runner không tự cấp quyền pull cho EC2.
+
+Workflow AI-only là `.github/workflows/ai-service-deploy.yml`, dispatch trên branch `staging`, dùng immutable digest và approval GitHub Environment `production`. Đây là approval cho shared AI runtime; không phải lệnh deploy Backend Production. Backend release workflow không tự cập nhật AI runtime.
+
+Health gate của container kiểm `/health/ready` và `/health/embedding`. Sau health gate, cần smoke request có xác thực từ từng Backend environment đang được phép hoạt động; container healthy không chứng minh Backend adapter, S2S mapping hoặc luồng ticket đã chạy thành công. Giữ classifier `rule` và embedding `local-e5` theo cấu hình hiện hành trừ khi có release/evaluation riêng được duyệt.
+
+Runbook triển khai, preflight chỉ đọc và lệnh kiểm tra không tiết lộ secret nằm tại [Triển khai AI Service cùng Backend trên EC2](../../deploy/README.md#triển-khai-ai-service-cùng-backend-trên-ec2).
+
 ## 4. Chẩn đoán theo lớp
 
 | Triệu chứng | Kiểm tra tại đúng cấu hình |
@@ -120,7 +132,7 @@ Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hư�
 | Gateway trả `502` | Xem `ps --all` và nhật ký `migration`, `seed-roles`, rồi `api-1`, `api-2` và `gateway`. Xử lý lỗi job hoặc cấu hình ứng dụng trước khi tiếp tục. Readiness ở gateway có thể chỉ phản ánh API được chọn, cần kiểm từng instance |
 | Trùng cổng ở máy host | Kiểm nhà cung cấp dịch vụ đang chiếm cổng. Với local, đổi cổng công bố qua env của đúng stack và cập nhật cấu hình client trên host. Với system/release, kiểm `GATEWAY_PORT` và bind address. Port mặc định trong mạng Compose giữ nguyên |
 | Backend ready nhưng luồng tệp lỗi | Kiểm trạng thái storage/init, origin mà trình duyệt thật truy cập, quyền cấp URL và policy/CORS. Readiness Backend chỉ kiểm PostgreSQL |
-| AI Service trả `401` | Xác nhận Bearer dịch vụ qua tham chiếu bí mật. System/release lấy `Ai__BearerToken` và `SUPPORTFLOW_AI_SERVICE_TOKEN` từ `AI_S2S_BEARER_TOKEN`. Kiểm dịch vụ đã nạp đúng cấu hình. Log chỉ giữ mã lỗi hoặc định danh cần đối chiếu |
+| AI Service trả `401` | Xác nhận Bearer qua tham chiếu secret, không in token. Với system profile, Backend `Ai__BearerToken` và AI `SUPPORTFLOW_AI_SERVICE_TOKEN` cùng lấy từ `AI_S2S_BEARER_TOKEN`. Với shared AI runtime trên Backend EC2, env Staging `AI_S2S_BEARER_TOKEN` phải khớp `AI_STAGING_S2S_TOKEN` → `SUPPORTFLOW_AI_SERVICE_TOKEN`; env Production phải khớp `AI_PRODUCTION_S2S_TOKEN` → `SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN`. Kiểm runtime đã nạp đủ hai token và Backend gọi `http://ai-service:8000` qua `supportflow-ai-network`. |
 | AI Service trả `400` hoặc `413` | Kiểm schema v1, kiểu số nguyên của `ticketRevision` và `inputHash` với 64 ký tự hex thường. Kiểm kích thước request khi `413`. Backend tính `inputHash` từ nội dung và AI trả lại giá trị đã nhận |
 | Backend loại phản hồi phân loại | Kiểm phiên bản hợp đồng và tương quan `requestId`, `ticketId`, `ticketRevision`, `inputHash`. AI Service kiểm định dạng hash. Adapter Backend kiểm giá trị trả về và schema phản hồi trước khi sử dụng |
 | AI trả `503` hoặc quá hạn | Kiểm `/health/live` để xác nhận tiến trình, `/health/ready` cho classifier và `/health/embedding` nếu thử prepare Knowledge. `noop` trả `503` ở readiness phân loại. Kiểm provider, timeout và kết quả tương quan theo môi trường. Phân loại đang dùng `rule` ở Compose system/release |
