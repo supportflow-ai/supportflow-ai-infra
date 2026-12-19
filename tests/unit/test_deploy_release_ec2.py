@@ -22,14 +22,25 @@ class DeployReleaseEc2Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_deploy_script_enforces_immutable_digests_and_no_trace(self):
-        self.assertIn("@sha256:[a-f0-9]{64}", self.script)
+        bundle = (ROOT / "scripts/release_bundle.py").read_text(encoding="utf8")
+        self.assertIn("@sha256:[a-f0-9]{64}", bundle)
+        self.assertIn("release_host.py", self.script)
+        self.assertIn("RELEASE_APPROVAL", self.script)
         self.assertNotIn("set -x", self.script)
-        self.assertIn("previous-images.env", self.script)
-        self.assertIn("ROLLBACK SUCCEEDED", self.script)
+        host = (ROOT / "scripts/release_host.py").read_text(encoding="utf8")
+        self.assertNotIn("previous-images.env", host)
+        self.assertIn("ROLLBACK SUCCEEDED", host)
 
     def test_deploy_script_runs_production_gates(self):
-        self.assertIn("migration check-production", self.script)
-        self.assertIn("scripts/check_admin_count.sh", self.script)
+        from scripts.release_host import Version
+        from unittest.mock import Mock
+        version = Mock(target="production", root=ROOT)
+        Version.migrate(version)
+        self.assertEqual([c.args for c in version.compose.call_args_list], [
+            ("run","--rm","--no-deps","migration","migrate"),
+            ("run","--rm","--no-deps","seed-roles"),
+            ("run","--rm","--no-deps","migration","check-production")])
+        self.assertEqual(version.run.call_args.args[1],str(ROOT/"scripts/check_admin_count.sh"))
 
     def test_workflows_enforce_least_privilege_and_production_approval(self):
         self.assertIn("permissions: {}", self.staging_wf)

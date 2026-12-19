@@ -1,0 +1,379 @@
+"""Bộ điều phối Linux. Chỉ nhận gói và biên bản đã được kiểm duyệt bên ngoài."""
+from contextlib import ExitStack
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+if __package__:
+    from . import release_bundle as b
+    from .release_gateway import APIS, Gateway, atomic
+else:
+    import release_bundle as b
+    from release_gateway import APIS, Gateway, atomic
+
+require = b.require
+SERVICES = (*APIS, 'worker')
+FOUNDATION = ('postgres', 'clamav')
+AI = 'ai-runtime'
+BASE = Path('/opt/supportflow-ai-infra')
+
+
+def environment():
+    return {k:os.environ[k] for k in ('PATH','HOME','DOCKER_CONFIG','SYSTEMROOT','USERPROFILE','APPDATA','PROGRAMFILES','PROGRAMDATA','LOCALAPPDATA','TEMP','TMP') if k in os.environ}
+
+
+def wait(probe, end):
+    while time.monotonic() < end:
+        if probe():
+            return
+        time.sleep(max(0,min(2,end-time.monotonic())))
+    raise TimeoutError('Hết thời gian kiểm tra')
+
+
+def roll(previous, candidate, services, change, finish, recover):
+    touched = []
+    try:
+        for svc in services:
+            touched.append(svc)
+            change(candidate,svc)
+        finish()
+    except Exception:
+        try:
+            if previous:
+                for svc in reversed(touched):
+                    change(previous,svc)
+            recover()
+        except Exception as exc:
+            raise RuntimeError('CRITICAL: ROLLBACK FAILED') from exc
+        print('ROLLBACK SUCCEEDED' if previous else 'Cài mới lỗi, chưa có bản A', file=sys.stderr)
+        raise
+
+
+class Commands:
+    def __init__(self):
+        self.end = time.monotonic()+600
+
+    def __call__(self,*args,extra=None):
+        left = self.end-time.monotonic()
+        if left <= 0:
+            raise TimeoutError()
+        result = subprocess.run(args,env={**environment(),**(extra or {})},
+                                capture_output=True,timeout=left,check=True)
+        return result.stdout.decode()
+
+
+def verify_storage(config, svc, container):
+    spec = config['services'][svc]
+    actual = container['NetworkSettings']['Networks']
+    require(set(actual) == {config['networks'][n]['name'] for n in spec['networks']},
+            'Sai mạng dịch vụ nền')
+    mounts = {m['Destination']:m for m in container['Mounts']}
+    for vol in spec.get('volumes',[]):
+        m = mounts[vol['target']]
+        source = vol['source']
+        require(m['Type']==vol['type'] and m['RW']==(not vol.get('read_only',False)) and
+                (m['Name']==config['volumes'][source]['name'] if m['Type']=='volume'
+                 else m['Source']==source), 'Sai mount dịch vụ nền')
+
+
+class Version:
+    def __init__(self, root, target, digest, run):
+        self.root, self.target, self.run = root,target,run
+        self.project = 'supportflow-'+target
+        self.env = root/'protected.env'
+        meta = b.verify((root/'payload.tar.gz').read_bytes(),digest,target)
+        for name in [*meta['hashes'],'bundle.json']:
+            require((root/name).is_file() and not (root/name).is_symlink(), 'Thiếu tệp gói')
+            expected = meta['hashes'].get(name) or b.sha(json.dumps(meta,sort_keys=True).encode())
+            require(b.sha((root/name).read_bytes())==expected, 'Gói lưu trữ đã đổi')
+        require(b.sha(self.env.read_bytes()) == (root/'env.sha').read_text(), 'Cấu hình đã đổi')
+        self.manifest = json.loads((root/'release.json').read_bytes())
+        self.file = root/b.compose(target)
+        self.config = json.loads(self.compose('config','--format','json'))
+        mapping = {'ai-service':'ai-service'} if target == AI else {
+            'api-1':'servicedesk-api','api-2':'servicedesk-api','worker':'servicedesk-worker',
+            'migration':'servicedesk-database','seed-roles':'servicedesk-database'}
+        refs = set(self.compose('config','--images').splitlines())
+        for service,key in mapping.items():
+            ref = self.manifest['images'][key]
+            require(self.image(service)==ref and ref in refs,'Sai nội suy image')
+        if target == AI:
+            env = self.config['services']['ai-service']['environment']
+            require(env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule' and
+                    env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
+                    env['SUPPORTFLOW_AI_SERVICE_TOKEN'] != env['SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN'],
+                    'Sai cấu hình AI')
+
+    def compose(self,*args):
+        return self.run('docker','compose','--project-name',self.project,
+                        '--project-directory',str(BASE/'deploy'),
+                        '--env-file',str(self.env),'--env-file',str(self.root/'images.env'),
+                        '-f',str(self.file),*args,extra={'DEPLOY_ENV':self.target})
+
+    def image(self,svc):
+        return self.config['services'][svc]['image']
+
+    def healthy(self,svc):
+        name = f'{self.project}-{svc}-1'
+        c = json.loads(self.run('docker','inspect',name))[0]
+        image = self.image(svc)
+        labels = c['Config']['Labels']
+        require(c['Config']['Image']==image and
+                c['Image']==self.run('docker','image','inspect','-f','{{.Id}}',image).strip() and
+                labels['com.docker.compose.project']==self.project and
+                labels['com.docker.compose.service']==svc,'Sai định danh container')
+        actual = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
+        expected = self.config['services'][svc].get('environment',{})
+        require(all(actual.get(k)==v for k,v in expected.items()), 'Sai cấu hình container')
+        if svc in FOUNDATION:
+            verify_storage(self.config,svc,c)
+        if svc in APIS:
+            ip = self.config['services'][svc]['networks']['proxy-ingress']['ipv4_address']
+            require(c['NetworkSettings']['Networks'][self.project+'-ingress']['IPAddress']==ip,'Sai IP')
+        if c['State']['Status'] != 'running':
+            return False
+        if svc == 'worker':
+            started = datetime.fromisoformat(c['State']['StartedAt'].replace('Z','+00:00')).timestamp()
+            since = max(started, time.time()-420)
+            logs = self.run('docker','logs','--since',str(since),c['Id'])
+            return bool(re.search(r'SLA sweep (Success|NoWork):',logs))
+        return c['State']['Health']['Status']=='healthy'
+
+    def migrate(self):
+        self.compose('run','--rm','--no-deps','migration','migrate')
+        self.compose('run','--rm','--no-deps','seed-roles')
+        if self.target == 'production':
+            self.compose('run','--rm','--no-deps','migration','check-production')
+            self.run('bash',str(self.root/'scripts/check_admin_count.sh'),extra={
+                'DEPLOY_ENV':self.target,'COMPOSE_PROJECT_NAME':self.project,
+                'COMPOSE_ENV_FILE':str(self.env),'RELEASE_IMAGES_ENV_FILE':str(self.root/'images.env'),
+                'RELEASE_COMPOSE_FILE':str(self.file)})
+
+
+def compare_foundation(old,new):
+    for key in ('networks','volumes'):
+        require(old.config[key]==new.config[key],'Mạng hoặc volume đã đổi')
+    for svc in FOUNDATION:
+        require(old.config['services'][svc]==new.config['services'][svc] and old.healthy(svc),
+                'Dịch vụ nền cần bảo trì')
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def shared_ai(run, manifest):
+    name = 'supportflow-ai-runtime-ai-service-1'
+    c = json.loads(run('docker','inspect',name))[0]
+    ref = manifest['images']['ai-service']
+    env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
+    require(c['Config']['Image']==ref and c['Image']==run('docker','image','inspect','-f','{{.Id}}',ref).strip()
+            and c['State']['Health']['Status']=='healthy'
+            and env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule'
+            and env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5', 'Sai AI dùng chung')
+
+
+def stop_first_install(run,new,gateway):
+    run.end = time.monotonic()+900
+    try:
+        gateway.ready.unlink(missing_ok=True)
+    finally:
+        try:
+            new.compose('stop','worker','api-1','api-2')
+        finally:
+            gateway.route(())
+
+
+def rolling_change(run,project,previous,new,services,gateway,ai):
+    """Trả về thao tác thay một dịch vụ và tập dịch vụ đã bắt đầu thay."""
+    active = dict.fromkeys(services,previous)
+    direction = [new]
+    replaced = set()
+    run.end = time.monotonic()+(600 if ai else 900)
+
+    def change(version,svc):
+        if version is previous and svc not in replaced:
+            return
+        if direction[0] is not version:
+            direction[0] = version
+            run.end = time.monotonic()+(600 if ai else 900)
+        limit = run.end
+        if svc in APIS:
+            run.end = min(limit,time.monotonic()+120)
+        try:
+            if svc in APIS and previous:
+                other = next(n for n in APIS if n!=svc)
+                require(active[other].healthy(other),'Replica còn lại chưa sẵn sàng')
+                gateway.route((other,))
+                require(active[other].healthy(other),'Replica còn lại mất health')
+            replaced.add(svc)
+            version.compose('up','-d','--no-deps','--force-recreate',svc)
+            if svc=='worker':
+                started = run('docker','inspect','-f','{{.State.StartedAt}}',project+'-worker-1').strip()
+                age = time.time()-datetime.fromisoformat(started.replace('Z','+00:00')).timestamp()
+                run.end = min(limit,time.monotonic()+420-max(age,0))
+            wait(lambda:version.healthy(svc),run.end)
+            active[svc] = version
+            if svc in APIS and previous:
+                gateway.route(APIS)
+        finally:
+            run.end = limit
+
+    return change,replaced
+
+
+def deploy(target, archive, approval):
+    require(target in b.PROJECTS and approval['project']==target,'Sai project')
+    run = Commands()
+    state = BASE/'.deploy-state'/target
+    current, pending = state/'current.json', state/'pending.json'
+    require(not any((BASE/'.deploy-state'/p/'pending.json').exists() for p in b.PROJECTS if p!=target),
+            'Cần đối soát project dùng chung')
+    require(not pending.exists(),'Cần đối soát lượt trước')
+    prior = read(current) if current.exists() else None
+    require(prior == approval['baseline'] and approval['schema_compatible'] is True,
+            'Thiếu căn cứ tương thích hoặc sai baseline')
+    digest = approval['sha256']
+    data = archive.read_bytes()
+    meta = b.verify(data,digest,target)
+    require(meta['infra_sha']==approval['infra_sha'],'Sai SHA Infra')
+    rid = approval['release_id']
+    require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}',rid),'Sai ID')
+    releases = state/'releases'
+    releases.mkdir(parents=True,exist_ok=True)
+    project = 'supportflow-'+target
+    ai = target==AI
+    services = ('ai-service',) if ai else SERVICES
+    previous = None
+    if prior:
+        require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}',prior['id']) and
+                re.fullmatch('[0-9a-f]{64}',prior['sha256']), 'Sai tham chiếu A')
+        previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run)
+        require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
+                previous.manifest['releaseId']==prior['id'] and
+                all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
+    else:
+        require(prior is None and not current.exists() and approval['first_install'] is True and not (state/'current-images.env').exists() and
+                not any(releases.iterdir()), 'Thiếu bản A')
+        for kind in ('container','volume','network'):
+            require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
+                            '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
+    require(run('docker','network','inspect','-f','{{.Internal}}','supportflow-ai-network').strip()=='true',
+            'Mạng AI chưa cô lập')
+    require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
+            approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
+                                   AI:'ai-service-deploy.yml'}[target] and
+            all(type(approval[k]) is int and approval[k]>0 for k in ('run_id','run_attempt')),
+            'Sai định danh lượt triển khai')
+    identity = [approval[k] for k in ('repo','workflow','project','run_id','run_attempt')]
+    job = state/'runs'/b.sha(json.dumps(identity).encode())
+    job.mkdir(parents=True)
+    directory = releases/rid
+    directory.mkdir()
+    root = directory/digest
+    b.verify(data,digest,target,root)
+    (root/'payload.tar.gz').write_bytes(data)
+    env = (BASE/'deploy'/('.env.'+target)).read_bytes()
+    require(b.sha(env)==approval['config_sha256'],'Sai phiên bản cấu hình ngoài Git')
+    atomic(root/'protected.env',env)
+    atomic(root/'env.sha',b.sha(env).encode())
+    new = Version(root,target,digest,run)
+    require(new.manifest['releaseId']==rid,'Sai release ID')
+    gateway = None
+    if not ai:
+        shared_ai(run,new.manifest)
+        if previous:
+            compare_foundation(previous,new)
+        gateway = Gateway(target,run)
+        gateway.check(root,new.config,bool(previous),approval['nginx_sha256'])
+    new.compose('pull')
+    if not ai:
+        shared_ai(run,new.manifest)
+    record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity)
+    web = None if ai else approval['web']
+    if not ai:
+        require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
+        require(web['state']=='READY' and web['id'] and
+                web['sha']==new.manifest['sources']['ai-it-service-desk-web'], 'Sai Web ứng viên')
+    journal = dict(record,before=approval.get('previous_web'),after=web,
+                   baseline=prior,deadline=time.time()+2700)
+
+    def phase(status):
+        journal['phase'] = status
+        atomic(pending,json.dumps(journal).encode())
+
+    phase('preparing')
+    if not ai:
+        if not previous:
+            new.compose('up','-d','--wait','postgres','clamav')
+        new.migrate()
+    change,replaced = rolling_change(run,project,previous,new,services,gateway,ai)
+    phase('rolling')
+
+    def finish():
+        if gateway and not previous:
+            gateway.route(APIS)
+            atomic(gateway.ready,b'ready\n',0o644)
+        if gateway:
+            gateway.probe(APIS)
+        timeout = min(120,run.end-time.monotonic())
+        decision = dict(record,nonce=secrets.token_hex(32),deadline=time.time()+timeout,
+                        web=web,ai=new.manifest['images']['ai-service'])
+        phase('ready')
+        atomic(job/'ready.json',json.dumps(decision).encode())
+        ack = job/'ack.json'
+        wait(ack.is_file,min(run.end,time.monotonic()+timeout))
+        require(read(ack)==dict(decision,result='success'),'Sai ACK')
+        require(all(new.healthy(s) for s in services),'Lỗi sau smoke')
+        if gateway:
+            shared_ai(run,new.manifest)
+            gateway.probe(APIS)
+        atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
+
+    def recover():
+        if previous:
+            if not replaced:
+                run.end = time.monotonic()+120
+            require(all(previous.healthy(s) for s in services),'Không phục hồi được A')
+            if gateway:
+                gateway.route(APIS)
+                gateway.probe(APIS)
+        elif gateway:
+            stop_first_install(run,new,gateway)
+        else:
+            run.end = time.monotonic()+600
+            new.compose('stop','ai-service')
+        phase('restored')
+
+    roll(previous,new,services,change,finish,recover)
+    # current đã được đổi nguyên tử. Lỗi ghi biên bản sau commit không được rollback.
+    phase('committed')
+    atomic(job/'result.json',pending.read_bytes())
+    pending.unlink()
+
+
+def main():
+    import fcntl
+    os.umask(0o077)
+    target, archive, approval = sys.argv[1:]
+    require(target in b.PROJECTS,'Sai project')
+    with ExitStack() as locks:
+        for name in ('supportflow-release','supportflow-'+target):
+            handle = locks.enter_context(open('/var/lock/'+name+'.lock','a'))
+            fcntl.flock(handle,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deploy(target,Path(archive),read(Path(approval)))
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as error:
+        print(str(error) if type(error) in (ValueError,RuntimeError) else type(error).__name__,
+              file=sys.stderr)
+        sys.exit(1)

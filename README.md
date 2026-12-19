@@ -10,6 +10,8 @@ Kho hạ tầng của SupportFlow AI. Repo này sở hữu Docker Compose, NGINX
 - **Cloudflare R2 là object storage duy nhất** theo ADR-017: local, test, CI, staging và production. Không có object-storage container hoặc storage proxy trong Compose/NGINX.
 - AI Service ở mạng nội bộ. AI chỉ trả gợi ý; quyết định nghiệp vụ vẫn thuộc Backend và người có quyền.
 
+**P0 đang khóa triển khai.** Xem [điều kiện nghiệm thu](deploy/P0-candidate.md) trước khi dùng tài liệu vận hành.
+
 ## 2. Các profile Compose
 
 | Profile | Compose | Dịch vụ / mục đích |
@@ -17,7 +19,7 @@ Kho hạ tầng của SupportFlow AI. Repo này sở hữu Docker Compose, NGINX
 | Local phụ trợ | `docker-compose.yml` | PostgreSQL, Mailpit; Backend chạy trên host và kết nối R2 dev qua HTTPS |
 | CI smoke | `compose.yaml` + `compose.local.yaml` | PostgreSQL, migration, hai API, Worker, Web, NGINX; R2 credentials có thể để trống nếu không kiểm tệp |
 | System build | `deploy/compose.system.yml` | Build Backend, Web, AI Service từ các checkout cạnh Infra; yêu cầu cấu hình R2 |
-| Staging/Production | `deploy/compose.release.yml` | Năm image ứng dụng theo digest; yêu cầu bucket/token R2 riêng cho từng môi trường |
+| Staging/Production | `deploy/compose.release.yml` | Manifest ghim năm image. Compose chạy API, Worker, Migrator và seed cùng PostgreSQL, ClamAV. AI dùng chung trên EC2 qua mạng nội bộ, gateway thuộc project riêng. Web dùng Vercel prebuilt, image Web dùng để smoke. Mỗi môi trường có bucket/token R2 riêng |
 
 Tất cả lệnh Compose chạy từ gốc repo. Luôn dùng cùng Docker context, env file, Compose file và project cho một lượt vận hành.
 

@@ -44,9 +44,11 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 
 ## Chính sách triển khai theo môi trường
 
+> P0 đang khóa triển khai từ workflow. Bảng sau mô tả đích vận hành dự kiến. Chưa đủ điều kiện chạy trên host thật. Đọc [điều kiện P0](P0-candidate.md).
+
 | Thành phần | Luồng deploy | Approval |
 |---|---|---|
-| Backend Staging | Tự động sau khi CI/publish của ứng viên Staging thành công; Infra xác minh digest rồi deploy qua SSM. | Không cần phê duyệt thủ công. |
+| Backend Staging | Dùng promote-existing sau khi đủ bằng chứng của chính ứng viên staging và AI đã tương thích. | Không cần phê duyệt thủ công. |
 | Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
@@ -54,7 +56,7 @@ Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared de
 
 ## Staging và production theo digest
 
-Frontend được host trên Vercel. EC2 chỉ chạy Backend và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
+Frontend được host trên Vercel. EC2 chạy Backend, AI runtime nội bộ và một NGINX Gateway dùng chung; không chạy frontend container và không chạy gateway riêng trong từng release stack. Hai release vẫn tách biệt theo Compose project, database, volume, credentials và image digest.
 
 ### 1. Tạo hai mạng ingress tách biệt cho Production và Staging (chỉ thực hiện một lần trên EC2)
 
@@ -84,18 +86,22 @@ Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không �
 
 ### 3. Chuẩn bị từng release
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; `AI_IMAGE` được triển khai riêng trên AI VM, không nằm trong Compose Backend EC2. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; `AI_IMAGE` được triển khai riêng trong project supportflow-ai-runtime dùng chung trên Backend EC2. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
 - `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
-- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_SERVICE_BASE_URL` phải là IP/DNS riêng tư của AI VM qua WireGuard; không dùng hostname public hoặc loopback.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. Endpoint cố định http://ai-service:8000 trên supportflow-ai-network nội bộ. Hai backend dùng hai token riêng.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
-Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; do đó NGINX phân phối request qua Docker DNS. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
+Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; NGINX chỉ dùng IP tĩnh của từng replica trong pool đã kiểm chứng. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
 
-### 4. Khởi động gateway và release
+### 4. Chuẩn bị trong đợt bảo trì riêng
+
+Chỉ dùng các bước thủ công dưới đây trong diễn tập cài mới cô lập. Với đích có dữ liệu, kiểm tra trước khi bảo trì và nhập bản A đã xác minh. Không chạy lại lệnh up cả stack trong lượt rolling.
+
+Đặt API_1_IPV4 và API_2_IPV4 lần lượt tại offset 3, 4 trên subnet /28 của đích. Gateway ở offset 2, pool động dùng nửa trên. Chuẩn bị hai thư mục /var/lib/supportflow/pools và /var/lib/supportflow/availability chỉ root được ghi, NGINX đọc được. Mỗi đích có production.inc hoặc staging.inc chứa một dòng server IP:8080; cho mỗi replica khỏe. Đích mới dùng server 127.0.0.1:1; và chưa có cờ. Chỉ tạo production.ready hoặc staging.ready cho stack hiện hữu đã xác minh. Kiểm nginx -t, nginx -T, readiness và tuyến cả hai host trước thay đổi. Thiếu cờ phải trả 503. Không tự thêm cờ để vượt kiểm tra.
 
 Dùng cùng Docker context đã xác minh. Tạo mạng ingress ở bước 1, chuẩn bị certificate, rồi kiểm tra và chạy gateway:
 
@@ -106,31 +112,25 @@ docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml ps
 docker compose --env-file deploy/.env.gateway -f deploy/compose.gateway.yml logs --tail 100 gateway
 ```
 
-Với mỗi môi trường, thay `ENV_FILE` và `RELEASE_ID` bằng đúng file/manifest đã duyệt. Luôn giữ cùng env, manifest và project trong mọi lệnh của một lượt triển khai:
+Các tệp scripts/sql dưới đây thuộc checkout Backend đã ghim. Cài mới cần cấp role, lockdown, bootstrap quản trị và kiểm chứng DB trong cửa sổ bảo trì. Script host chưa tự cấp những điều kiện này. Với mỗi môi trường, thay `ENV_FILE` và `RELEASE_ID` bằng đúng file/manifest đã duyệt. Luôn giữ cùng env, manifest và project trong mọi lệnh của một lượt triển khai:
 
 ```bash
+set -eu
+unset API_IMAGE WORKER_IMAGE DATABASE_IMAGE AI_IMAGE WEB_IMAGE COMPOSE_PROJECT_NAME DEPLOY_ENV
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --images
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml pull
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d postgres
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d --wait postgres clamav
 # Chờ postgres healthy rồi chạy provision_postgres_roles.sql bằng admin (POSTGRES_USER)
 # Tiếp theo chạy migration bằng servicedesk_migrator, chạy lockdown_post_migrate.sql rồi seed-roles:
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm migration migrate
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm --no-deps migration migrate
 # Chạy scripts/sql/lockdown_post_migrate.sql bằng servicedesk_migrator
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d seed-roles
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a migration seed-roles
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml logs migration seed-roles
+docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml run --rm --no-deps seed-roles
+# Dừng ngay nếu từng bước trên không trả mã 0. Container run --rm không lưu lại để tra cứu.
 # Xác minh bằng scripts/sql/verify_postgres_roles.sql (servicedesk_migrator) và verify_app_runtime_boundaries.sql (servicedesk_app)
 ```
 
-Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker trên Backend EC2. Triển khai `AI_IMAGE` trên AI VM bằng quy trình riêng; hiện tại release workflow chưa tự động deploy AI VM:
-
-```bash
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d api-1 api-2 worker
-docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml ps -a
-```
-
-Khi API container được tạo lại hoặc thay IP, NGINX dùng Docker embedded DNS với cache 10 giây. Kiểm tra NGINX log, HTTPS readiness, API Staging và Production riêng biệt. Không coi việc `config --quiet` thành công là bằng chứng migration, healthcheck hoặc smoke test đã đạt.
+Đợi cả migration và seed kết thúc, xác nhận schema trước khởi động từng API và Worker. Đóng ingress cho đến khi cả hai API khỏe và đúng digest. Lưu riêng deployment ID và SHA Web qua Vercel. Image Web không xác nhận được alias. AI triển khai theo project riêng bên dưới.
 
 Trước khi pull image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới; drain lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
 
@@ -173,9 +173,7 @@ Không dùng lại cùng một token cho hai môi trường. Không commit hoặ
 
 ### 2. Triển khai image đã được duyệt
 
-AI image phải là digest bất biến trong `releases/RELEASE_ID/release.json`. CI chỉ build/publish candidate; deploy shared runtime bằng workflow thủ công [AI Service Shared Deploy](../.github/workflows/ai-service-deploy.yml) trên nhánh `main`, cung cấp `release_id` và nhập `confirm_ai_deploy=DEPLOY-SHARED-AI`. GitHub Environment `production` phải bật Required reviewers. Workflow dùng OIDC + SSM tới Backend EC2 và script `scripts/deploy_ai_runtime_ec2.sh`; script kiểm tra network isolation, pull digest, health check và rollback về digest trước đó khi thất bại.
-
-Backend Staging CI không cập nhật AI runtime dùng chung. Vì runtime phục vụ đồng thời Staging và Production, thay đổi AI chỉ được triển khai qua approval gate; sau đó cả hai Backend environment sử dụng runtime đã được duyệt. Điều này tránh Staging release vô tình thay đổi AI đang phục vụ Production.
+Ứng viên AI xuất phát từ run staging thành công trên nhánh staging. Xác minh release ID, SHA nguồn, attempt, ID và hash artifact, biên bản mức candidate và hợp đồng. Environment production phải có người duyệt. Chưa cấp quyền SSM khi chưa đủ điều kiện P0. Không nhập digest tùy ý và không tiêm lỗi lên runtime dùng chung.
 
 ### 3. Resource và health gate
 
@@ -192,16 +190,18 @@ Các lệnh kiểm tra trên EC2:
 
 ```bash
 docker network inspect supportflow-ai-network
+state=.deploy-state/ai-runtime
+current="$state/releases/$(jq -er .id "$state/current.json")/$(jq -er .sha256 "$state/current.json")"
 docker compose --project-name supportflow-ai-runtime \
-  --env-file deploy/.env.ai-runtime \
-  --env-file .deploy-state/ai-runtime/current-images.env \
-  -f deploy/compose.ai-ec2.yml ps
+  --env-file "$current/protected.env" \
+  --env-file "$current/images.env" \
+  -f "$current/deploy/compose.ai-ec2.yml" ps
 docker inspect --format '{{json .NetworkSettings.Networks}}' \
   supportflow-ai-runtime-ai-service-1
 docker compose --project-name supportflow-ai-runtime \
-  --env-file deploy/.env.ai-runtime \
-  --env-file .deploy-state/ai-runtime/current-images.env \
-  -f deploy/compose.ai-ec2.yml exec -T ai-service \
+  --env-file "$current/protected.env" \
+  --env-file "$current/images.env" \
+  -f "$current/deploy/compose.ai-ec2.yml" exec -T ai-service \
   python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5); urllib.request.urlopen('http://127.0.0.1:8000/health/embedding', timeout=5)"
 ```
 

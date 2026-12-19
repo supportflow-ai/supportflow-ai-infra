@@ -1,0 +1,48 @@
+name: Reconcile release
+on:
+  workflow_run:
+    workflows:
+      - Staging Release Candidate
+      - Production Deploy (Approval Required)
+    types: [completed]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify-recovery:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Kiểm tra logic đối soát trên Linux
+        run: python3 -m unittest discover -s tests/unit -p test_reconcile_host.py -v
+  reconcile:
+    needs: verify-recovery
+    if: vars.ISOLATED_RECONCILE_READY == 'true'
+    environment: isolated-test
+    runs-on: [self-hosted, Linux, supportflow-isolated]
+    timeout-minutes: 10
+    concurrency:
+      group: supportflow-isolated-reconcile
+      cancel-in-progress: false
+    steps:
+      # Runner chỉ có quyền với máy thử và project preview dành riêng.
+      # Agent cài sẵn tự đọc pending từ các đích cố định, không nhận input từ artifact.
+      - name: Đối soát các lượt đang chờ trên máy thử
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /opt/supportflow-test/bin/preview-control
+          python3 -E -s /opt/supportflow-test/bin/reconcile_pending.py --isolated-only
+      - name: Báo lỗi cần can thiệp
+        if: failure()
+        run: echo "::error::Đối soát chưa hoàn tất. Giữ pending và chặn phát hành."

@@ -32,3 +32,35 @@ class CIWorkflowSecurityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InfraCiGateTests(unittest.TestCase):
+    def test_production_dispatch_and_push(self):
+        import subprocess
+        import textwrap
+        flow = Path(".github/workflows/production-deploy.yml").read_text(encoding="utf8")
+        step = flow.split("- name: Wait for Infra CI on main",1)[1].split("\n      - uses:",1)[0]
+        self.assertNotIn("if:",step.split("script: |")[0])
+        code = textwrap.dedent(step.split("script: |",1)[1])
+        runner = '''
+const context={sha:'wanted',repo:{owner:'owner',repo:'repo'}};
+const setTimeout=fn=>fn();
+async function check(github,core){
+''' + code + '''
+}
+(async()=>{
+for (const [sha,status,conclusion,pass] of [
+ ['wanted','completed','success',true], ['wanted','completed','failure',false],
+ ['wanted','completed','cancelled',false], ['other','completed','success',false],
+ ['wanted','in_progress',null,false], [null,null,null,false]]) {
+  let failed=false;
+  const listWorkflowRuns=async q=>{
+    if(q.workflow_id!=='ci.yml'||q.event!=='push'||q.branch!=='main'||q.head_sha!=='wanted') throw Error('query');
+    return {data:{workflow_runs:sha?[{head_sha:sha,status,conclusion}]:[]}};
+  };
+  await check({rest:{actions:{listWorkflowRuns}}},{info(){},setFailed(){failed=true}});
+  if(pass===failed) throw Error('decision');
+}
+})().catch(err=>{console.error(err);process.exitCode=1});
+'''
+        subprocess.run(['node','-e',runner],check=True,timeout=20)

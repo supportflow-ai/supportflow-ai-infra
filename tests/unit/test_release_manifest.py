@@ -184,6 +184,8 @@ class ReleaseComposeTests(unittest.TestCase):
                                  for key in api["environment"]))
             self.assertNotIn("ports", api)
             self.assertEqual(api["networks"]["proxy-ingress"]["aliases"], ["staging-api"])
+            self.assertEqual(api["networks"]["proxy-ingress"]["ipv4_address"],
+                             "172.29.241.3" if name=="api-1" else "172.29.241.4")
 
     def test_shared_gateway_has_fixed_ingress_ip_and_publishes_tls(self):
         config = self.config("production", "deploy/compose.gateway.yml",
@@ -204,8 +206,11 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertIn("api-staging.vonguyenanhkiet.id.vn", config)
         self.assertIn("return 301 https://$host$request_uri;", config)
         self.assertIn("ssl_certificate_key /etc/nginx/tls/privkey.pem;", config)
-        self.assertIn("production-api:8080", config)
-        self.assertIn("staging-api:8080", config)
+        for target in ("production", "staging"):
+            self.assertIn(f"include /etc/nginx/pools/{target}.inc;", config)
+            self.assertIn(f"if (!-f /etc/nginx/availability/{target}.ready) {{ return 503; }}", config)
+            self.assertIn(f"proxy_pass http://{target}_api;", config)
+        self.assertEqual(config.count("proxy_next_upstream off;"), 2)
         self.assertIn("listen 80 default_server;", config)
         self.assertIn("listen 443 ssl default_server;", config)
         self.assertIn("location ^~ /internal {", config)
