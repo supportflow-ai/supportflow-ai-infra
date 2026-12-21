@@ -64,3 +64,16 @@ for (const [sha,status,conclusion,pass] of [
 })().catch(err=>{console.error(err);process.exitCode=1});
 '''
         subprocess.run(['node','-e',runner],check=True,timeout=20)
+
+
+class StagingReleaseWorkflowTests(unittest.TestCase):
+    def test_build_job_step_ids_are_unique(self):
+        import re
+
+        flow = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
+        build_job = flow.split("  build-publish-release:\n", 1)[1].split(
+            "\n\n  isolated-smoke:", 1
+        )[0]
+        step_ids = re.findall(r"^        id: ([A-Za-z0-9_-]+)\s*$", build_job, re.MULTILINE)
+
+        self.assertEqual(len(step_ids), len(set(step_ids)), "GitHub Actions step IDs must be unique within a job")

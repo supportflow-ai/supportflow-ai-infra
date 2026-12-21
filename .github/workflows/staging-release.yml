@@ -112,7 +112,7 @@ jobs:
           fi
 
       - name: Resolve latest successful Web Staging artifacts
-        id: web
+        id: web_source
         if: inputs.web_source == ''
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
@@ -196,7 +196,7 @@ jobs:
           PY
       - name: Verify Web artifacts
         env:
-          WEB_SOURCE: ${{ inputs.web_source || steps.web.outputs.web_source }}
+          WEB_SOURCE: ${{ inputs.web_source || steps.web_source.outputs.web_source }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
         run: |
           set -euo pipefail
