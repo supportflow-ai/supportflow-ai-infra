@@ -1,0 +1,61 @@
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from scripts import release_bundle as b
+
+
+class BundleTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'release.tar.gz'
+        self.manifest = {'releaseId': 'B', 'images': {
+            key: f'ghcr.io/supportflow-ai/{key}@sha256:' + 'b'*64 for key in b.IMAGES}}
+
+    def test_round_trip_and_corruption(self):
+        for project in b.PROJECTS:
+            data = b.package(self.manifest, project, 'a'*40)
+            self.assertEqual(data, b.package(self.manifest, project, 'a'*40))
+            self.assertEqual(b.verify(data, b.sha(data), project)['infra_sha'], 'a'*40)
+            with self.assertRaises(ValueError):
+                b.verify(data, '0'*64, project)
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                files = {m.name:archive.extractfile(m).read() for m in archive}
+            for name in ['scripts/release_host.py', b.compose(project)]:
+                for modified in [{**files, name: files[name]+b'x'},
+                                 {k:v for k,v in files.items() if k!=name},
+                                 {**files,'../secret':b'x'}]:
+                    corrupt = b.archive(modified)
+                    with self.assertRaises(ValueError):
+                        b.verify(corrupt, b.sha(corrupt), project)
+
+    def test_compose_uses_chosen_bundle_despite_exported_images(self):
+        from scripts import release_host as h
+        from unittest.mock import patch
+        import os
+        for target in b.PROJECTS:
+            source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='ai-runtime' else 'example.env')
+            env = source.read_bytes()
+            if target=='ai-runtime':
+                env = b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + b'\nAI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
+            for letter in ('a','b'):
+                manifest = dict(self.manifest, releaseId=letter, images={
+                    k:v.split('@')[0]+'@sha256:'+letter*64 for k,v in self.manifest['images'].items()})
+                data = b.package(manifest,target,'a'*40)
+                root = self.path.parent/(target+letter)
+                b.verify(data,b.sha(data),target,root)
+                (root/'payload.tar.gz').write_bytes(data)
+                (root/'protected.env').write_bytes(env)
+                (root/'env.sha').write_text(b.sha(env))
+                with patch.object(h,'BASE',b.ROOT), patch.dict(os.environ,
+                        {v:self.manifest['images'][k] for k,v in b.IMAGES.items()}):
+                    version = h.Version(root,target,b.sha(data),h.Commands())
+                    self.assertTrue(version.image('ai-service' if target=='ai-runtime' else 'api-1').endswith(letter*64))
+
+    def test_foreign_image(self):
+        self.manifest['images']['ai-service'] = 'other:latest'
+        with self.assertRaises(ValueError):
+            b.package(self.manifest, 'ai-runtime', 'a'*40)

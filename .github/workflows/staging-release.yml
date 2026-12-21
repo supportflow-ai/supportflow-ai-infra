@@ -5,6 +5,12 @@ on:
     branches: [staging]
   workflow_dispatch:
     inputs:
+      candidate:
+        description: 'JSON định danh ứng viên, artifact và smoke'
+        type: string
+      web_source:
+        description: 'Cặp artifact từ Web release-handoff'
+        type: string
       rebuild_images:
         description: 'Build và push lại toàn bộ 5 image thay vì tái sử dụng digest đã khóa trên GHCR'
         type: boolean
@@ -15,6 +21,7 @@ on:
         options:
           - application
           - ai
+          - promote-existing
         default: application
       skip_ec2_deploy:
         description: 'Chỉ kiểm tra/ghép manifest, bỏ qua bước triển khai lên EC2 Staging'
@@ -29,6 +36,7 @@ concurrency:
 
 jobs:
   wait-for-infra-ci:
+    if: github.ref == 'refs/heads/staging'
     name: Require Infra CI success for this exact commit
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -47,6 +55,8 @@ jobs:
                 repo: context.repo.repo,
                 workflow_id: "ci.yml",
                 branch: "staging",
+                head_sha: sha,
+                event: 'push',
                 per_page: 100
               });
               const run = response.data.workflow_runs.find(item => item.head_sha === sha);
@@ -63,6 +73,7 @@ jobs:
             core.setFailed(`Timed out waiting for Infra CI for ${sha}`);
 
   build-publish-release:
+    if: inputs.release_source != 'promote-existing'
     name: Verify or publish GHCR digests and assemble immutable release
     needs: wait-for-infra-ci
     runs-on: ubuntu-24.04
@@ -70,7 +81,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_hash: ${{ steps.upload.outputs.artifact-digest }}
       release_id: ${{ steps.release.outputs.release_id }}
       migration: ${{ steps.release.outputs.migration }}
       api_image: ${{ steps.release.outputs.api_image }}
@@ -95,6 +109,28 @@ jobs:
             exit 1
           fi
 
+      - name: Read-only staging receipts
+        id: reader
+        if: inputs.web_source == ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.STAGING_RECEIPT_READER_ROLE }}
+          aws-region: ap-southeast-2
+          role-duration-seconds: 900
+          output-env-credentials: false
+          output-credentials: true
+      - name: Verify Web artifacts
+        env:
+          AWS_REGION: ap-southeast-2
+          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          WEB_SOURCE: ${{ inputs.web_source }}
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+        run: |
+          python3 scripts/verify_candidate.py web
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -123,7 +159,6 @@ jobs:
           token = os.environ["SOURCE_REPO_READ_TOKEN"]
           repositories = {
               "backend": "supportflow-ai/ai-it-service-desk",
-              "web": "supportflow-ai/ai-it-service-desk-web",
               "aiService": "supportflow-ai/ai-service",
           }
           headers = {
@@ -132,7 +167,8 @@ jobs:
               "X-GitHub-Api-Version": "2022-11-28",
               "User-Agent": "supportflow-staging-release",
           }
-          sources = {}
+          with open("web-source.json") as fp:
+              sources = {"web": json.load(fp)["sha"]}
           for key, repository in repositories.items():
               url = f"https://api.github.com/repos/{repository}/git/ref/heads/staging"
               request = urllib.request.Request(url, headers=headers)
@@ -361,7 +397,7 @@ jobs:
           WEB_DIGEST: ${{ steps.web.outputs.digest || steps.sources.outputs.digest_servicedesk_web }}
           AI_DIGEST: ${{ steps.ai.outputs.digest || steps.sources.outputs.digest_ai_service }}
           MIGRATION: ${{ steps.migration.outputs.migration }}
-          RELEASE_ID: stg-${{ github.run_id }}
+          RELEASE_ID: stg-${{ github.run_id }}-${{ github.run_attempt }}
         shell: bash
         run: |
           set -euo pipefail
@@ -427,7 +463,15 @@ jobs:
           PY
           cp _sources/ai/contract.lock.json "artifacts/release/$RELEASE_ID/contract.lock.json"
 
+          dir="artifacts/release/$RELEASE_ID"
+          cp web-source.json "$dir/"
+          if [[ -f staging-anchor.json ]]; then cp staging-anchor.json "$dir/"; fi
+          for project in staging production ai-runtime; do
+            python3 scripts/release_bundle.py pack "$dir/release.json" "$project" "$dir/$project.tar.gz"
+          done
+
       - name: Upload immutable release candidate
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: staging-release-${{ steps.release.outputs.release_id }}
@@ -435,124 +479,84 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  deploy-staging-ec2:
-    name: Deploy immutable Staging release to EC2 via SSM
+
+  isolated-smoke:
     needs: build-publish-release
-    if: ${{ inputs.release_source != 'ai' && !inputs.skip_ec2_deploy }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    if: vars.ISOLATED_SMOKE_READY == 'true'
+    environment: isolated-test
+    runs-on: [self-hosted, Linux, supportflow-isolated]
+    timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
-      id-token: write
-    env:
-      AWS_REGION: ap-southeast-2
-      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
     steps:
-      - name: Checkout deployment script at tested SHA
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-
-      - name: Configure AWS credentials using OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ap-southeast-2
-          role-session-name: SupportFlowStagingDeploy
-
-      - name: Run immutable deploy with health check and auto-rollback on EC2
+          artifact-ids: ${{ needs.build-publish-release.outputs.artifact_id }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify Web pair and run infra smoke
         env:
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          TEST_DAEMON_ID: ${{ vars.ISOLATED_DOCKER_ID }}
+          ARTIFACT_ID: ${{ needs.build-publish-release.outputs.artifact_id }}
+          ARTIFACT_HASH: ${{ needs.build-publish-release.outputs.artifact_hash }}
           RELEASE_ID: ${{ needs.build-publish-release.outputs.release_id }}
-          API_IMAGE: ${{ needs.build-publish-release.outputs.api_image }}
-          WORKER_IMAGE: ${{ needs.build-publish-release.outputs.worker_image }}
-          DATABASE_IMAGE: ${{ needs.build-publish-release.outputs.database_image }}
-          WEB_IMAGE: ${{ needs.build-publish-release.outputs.web_image }}
-          AI_IMAGE: ${{ needs.build-publish-release.outputs.ai_image }}
-          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
-          GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
-        shell: bash
         run: |
           set -euo pipefail
-          SCRIPT_B64="$(base64 -w 0 scripts/deploy_release_ec2.sh)"
-          REMOTE_SCRIPT="$(cat <<REMOTE
-          set -euo pipefail
-          TMP_SCRIPT="/tmp/deploy_release_ec2_${GITHUB_RUN_ID}.sh"
-          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
-          echo "${SCRIPT_B64}" | base64 -d > "\${TMP_SCRIPT}"
-          chmod 700 "\${TMP_SCRIPT}"
-          export DEPLOY_ENV="staging"
-          export RELEASE_ID="${RELEASE_ID}"
-          export API_IMAGE="${API_IMAGE}"
-          export WORKER_IMAGE="${WORKER_IMAGE}"
-          export DATABASE_IMAGE="${DATABASE_IMAGE}"
-          export WEB_IMAGE="${WEB_IMAGE}"
-          export AI_IMAGE="${AI_IMAGE}"
-          export HEALTH_URL="${HEALTH_URL}"
-          export GHCR_READ_USER="${GHCR_READ_USER}"
-          export GHCR_READ_TOKEN="${GHCR_READ_TOKEN}"
-          bash "\${TMP_SCRIPT}"
-          REMOTE
-          )"
-          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
-          COMMAND_ID="$(aws ssm send-command \
-            --region "$AWS_REGION" \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --comment "SupportFlow Staging immutable deploy ${RELEASE_ID}" \
-            --parameters "$PARAMETERS" \
-            --query 'Command.CommandId' --output text)"
-          test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
-          echo "SSM command id: $COMMAND_ID"
-          for attempt in $(seq 1 120); do
-            ERROR_FILE="$(mktemp)"
-            if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
-              STATUS="$(jq -r '.Status // "Unknown"' <<< "$RESULT")"
-              case "$STATUS" in
-                Success)
-                  jq -r '.StandardOutputContent // ""' <<< "$RESULT"
-                  exit 0
-                  ;;
-                Failed|TimedOut|Cancelled)
-                  jq -r '.StandardOutputContent // ""' <<< "$RESULT"
-                  jq -r '.StandardErrorContent // ""' <<< "$RESULT" >&2
-                  exit 1
-                  ;;
-              esac
-            elif ! grep -q "InvocationDoesNotExist" "$ERROR_FILE"; then
-              cat "$ERROR_FILE"
-              rm -f "$ERROR_FILE"
-              exit 1
-            fi
-            rm -f "$ERROR_FILE"
-            sleep 5
+          WEB_SOURCE="$(cat candidate/web-source.json)" python3 scripts/verify_candidate.py web
+          unset SOURCE_REPO_READ_TOKEN
+          test -n "$TEST_DAEMON_ID"
+          test "$(docker info --format '{{.ID}}')" = "$TEST_DAEMON_ID"
+          for target in staging production; do
+            fixture="/run/supportflow/$target"
+            export PGPASSFILE="$fixture/pgpass"
+            export PGUSER="$(cat "$fixture/pguser")"
+            P0_AGENT_JWT="$(cat "$fixture/agent.jwt")" python3 scripts/p0_smoke.py \
+              --fixtures "$fixture/fixtures.json" > "infra-$target.json"
           done
-          echo "Timed out waiting for SSM Staging deploy"
-          exit 1
+          python3 - <<'PY'
+          import json, os
+          env = os.environ
+          with open("smoke.json", "w") as fp:
+              json.dump(dict(level="infra", repo=env["GITHUB_REPOSITORY"], sha=env["GITHUB_SHA"],
+                  run_id=int(env["GITHUB_RUN_ID"]), attempt=int(env["GITHUB_RUN_ATTEMPT"]),
+                  release_id=env["RELEASE_ID"], artifact=dict(id=int(env["ARTIFACT_ID"]), hash=env["ARTIFACT_HASH"]),
+                  observations={t: json.load(open("infra-"+t+".json")) for t in ("staging","production")}), fp)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ needs.build-publish-release.outputs.release_id }}
+          path: smoke.json
+          if-no-files-found: error
 
-  update-web-staging:
-    name: Verify Vercel Staging availability
-    needs: deploy-staging-ec2
+  promote-existing:
+    needs: wait-for-infra-ci
+    if: inputs.release_source == 'promote-existing'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
+      packages: read
     steps:
-      - name: Verify Vercel Git Integration deployment and HTTP availability
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify immutable candidate and smoke
         env:
-          STAGING_WEB_URL: ${{ vars.STAGING_WEB_URL }}
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: python3 scripts/verify_candidate.py staging
+      - name: Block legacy SSM transport
         run: |
-          set -euo pipefail
-          for attempt in $(seq 1 30); do
-            status="$(curl -sS -L --max-time 10 -o /dev/null -w '%{http_code}' "${STAGING_WEB_URL}" || true)"
-            if [[ "${status}" == "200" ]]; then
-              echo "Vercel Staging availability: PASS (HTTP 200, ${STAGING_WEB_URL})."
-              echo "- Vercel Git Integration deploys the staging branch; this gate verifies the branch alias is serving HTTP 200." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "Waiting for Vercel Staging availability (${attempt}/30; HTTP ${status:-no response})"
-            sleep 10
-          done
-          echo "::error::Vercel Staging did not return HTTP 200 within 5 minutes: ${STAGING_WEB_URL}"
+          echo "::error::Thiếu xác minh runtime, biên bản staging và ACK. Không triển khai."
           exit 1

@@ -1,0 +1,96 @@
+import unittest
+from unittest.mock import Mock, patch
+from scripts import release_host as h
+from scripts.release_gateway import addresses
+
+
+class HostTests(unittest.TestCase):
+    def test_no_shell_overrides(self):
+        with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
+            self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
+
+    def test_pgvector_extension_is_provisioned_with_bootstrap_role(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {
+            'POSTGRES_USER': 'bootstrap', 'POSTGRES_DB': 'servicedesk'
+        }}}}
+        version.compose = Mock()
+        version.provision_vector_extension()
+        version.compose.assert_called_once_with(
+            'exec', '-T', 'postgres', 'psql', '-U', 'bootstrap', '-d', 'servicedesk',
+            '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE EXTENSION IF NOT EXISTS vector;'
+        )
+
+    def test_pgvector_provisioning_rejects_missing_bootstrap_identity(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {}}}}
+        version.compose = Mock()
+        with self.assertRaises(ValueError):
+            version.provision_vector_extension()
+        version.compose.assert_not_called()
+
+    def test_ipam(self):
+        self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
+                         ['172.29.240.2','172.29.240.3','172.29.240.4'])
+        with self.assertRaises(ValueError):
+            addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.0/29'})
+
+    def test_rollback_order(self):
+        for failed in ['api-1','api-2','worker']:
+            calls = []
+            def change(version, service):
+                calls.append((version, service))
+                if version == 'B' and service == failed:
+                    raise ValueError()
+            with self.assertRaises(ValueError):
+                h.roll('A','B',h.SERVICES,change,Mock(),Mock())
+            prefix = list(h.SERVICES[:h.SERVICES.index(failed)+1])
+            self.assertEqual(calls, [('B',s) for s in prefix]+[('A',s) for s in reversed(prefix)])
+
+    def test_new_stack_without_ack_stops_writers(self):
+        gateway, version = Mock(), Mock()
+        h.stop_first_install(Mock(),version,gateway)
+        gateway.ready.unlink.assert_called_once_with(missing_ok=True)
+        version.compose.assert_called_once_with("stop","worker","api-1","api-2")
+        gateway.route.assert_called_once_with(())
+
+    def test_foundation_identity(self):
+        config = dict(networks={"n":dict(name="db-net")},volumes={"data":dict(name="pg")},
+                      services={"postgres":dict(networks={"n":{}},volumes=[
+                          dict(target="/db",source="data",type="volume")])})
+        mount = dict(Type="volume",Name="pg",Destination="/db",RW=True)
+        c = dict(NetworkSettings=dict(Networks={"db-net":{}}),Mounts=[mount])
+        h.verify_storage(config,"postgres",c)
+        for key,value in [("Name","other"),("RW",False)]:
+            with patch.dict(mount,{key:value}), self.assertRaises(ValueError):
+                h.verify_storage(config,"postgres",c)
+        with self.assertRaises(ValueError):
+            h.verify_storage(config,"postgres",dict(c, NetworkSettings=dict(Networks={})))
+
+    def test_worker_requires_recent_event_from_current_container(self):
+        version = object.__new__(h.Version)
+        version.project = "test"
+        version.config = dict(services=dict(worker=dict(image="digest")))
+        container = dict(Id="new",Image="id",State=dict(Status="running",StartedAt="2026-01-01T00:00:00Z"),
+                         Config=dict(Image="digest",Env=[],Labels={"com.docker.compose.project":"test",
+                                                                  "com.docker.compose.service":"worker"}))
+        for msg,ok in [("",False),("SLA sweep Failure:",False),("SLA sweep NoWork:",True)]:
+            version.run = Mock(side_effect=[h.json.dumps([container]),"id",msg])
+            with patch.object(h.time,"time",return_value=1900000000.0):
+                self.assertEqual(version.healthy("worker"),ok)
+                version.run.assert_called_with("docker","logs","--since","1899999580.0","new")
+
+    def test_worker_timeout(self):
+        for success in (True,False):
+            now = [0]
+            def sleep(n):
+                now[0] += n
+            with patch.object(h.time,'monotonic',lambda:now[0]), patch.object(h.time,'sleep',sleep):
+                probe = lambda: success and now[0] >= 240
+                if success:
+                    h.wait(probe,420)
+                    self.assertEqual(now[0],240)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        h.wait(probe,420)
+                    self.assertEqual(now[0],420)

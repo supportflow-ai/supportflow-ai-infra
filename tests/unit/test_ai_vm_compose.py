@@ -9,6 +9,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class AiVmComposeTests(unittest.TestCase):
+    def test_ec2_requires_two_independent_tokens(self):
+        tokens = dict(AI_STAGING_S2S_TOKEN="s"*64, AI_PRODUCTION_S2S_TOKEN="p"*64)
+        command = ["docker","compose","--env-file","deploy/ai-runtime.env.example",
+                   "-f","deploy/compose.ai-ec2.yml","config","--format","json"]
+        env = dict(os.environ, AI_IMAGE="ghcr.io/supportflow-ai/ai-service@sha256:"+"e"*64, **tokens)
+        result = subprocess.run(command,env=env,cwd=ROOT,capture_output=True,check=True)
+        service = json.loads(result.stdout)["services"]["ai-service"]
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"],tokens["AI_STAGING_S2S_TOKEN"])
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN"],tokens["AI_PRODUCTION_S2S_TOKEN"])
+        self.assertNotIn("ports", service)
+        for key in tokens:
+            failed = subprocess.run(command,env={**env,key:""},cwd=ROOT,capture_output=True)
+            self.assertNotEqual(failed.returncode,0)
+            self.assertIn(key,failed.stderr.decode())
+
+
     def test_ai_service_binds_only_to_wireguard_address_and_has_no_database_access(self):
         env = dict(os.environ)
         result = subprocess.run(
