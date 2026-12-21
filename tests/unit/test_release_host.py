@@ -9,6 +9,26 @@ class HostTests(unittest.TestCase):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
 
+    def test_pgvector_extension_is_provisioned_with_bootstrap_role(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {
+            'POSTGRES_USER': 'bootstrap', 'POSTGRES_DB': 'servicedesk'
+        }}}}
+        version.compose = Mock()
+        version.provision_vector_extension()
+        version.compose.assert_called_once_with(
+            'exec', '-T', 'postgres', 'psql', '-U', 'bootstrap', '-d', 'servicedesk',
+            '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE EXTENSION IF NOT EXISTS vector;'
+        )
+
+    def test_pgvector_provisioning_rejects_missing_bootstrap_identity(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {}}}}
+        version.compose = Mock()
+        with self.assertRaises(ValueError):
+            version.provision_vector_extension()
+        version.compose.assert_not_called()
+
     def test_ipam(self):
         self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])

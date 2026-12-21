@@ -145,6 +145,17 @@ class Version:
             return bool(re.search(r'SLA sweep (Success|NoWork):',logs))
         return c['State']['Health']['Status']=='healthy'
 
+    def provision_vector_extension(self):
+        # Use the PostgreSQL bootstrap role, never the restricted migrator/application roles.
+        # This idempotent step must precede the EF migration that uses pgvector.
+        postgres = self.config['services']['postgres']['environment']
+        user = postgres.get('POSTGRES_USER')
+        database = postgres.get('POSTGRES_DB')
+        require(isinstance(user, str) and user and isinstance(database, str) and database,
+                'Thiếu PostgreSQL bootstrap identity')
+        self.compose('exec','-T','postgres','psql','-U',user,'-d',database,
+                     '-v','ON_ERROR_STOP=1','-c','CREATE EXTENSION IF NOT EXISTS vector;')
+
     def migrate(self):
         self.compose('run','--rm','--no-deps','migration','migrate')
         self.compose('run','--rm','--no-deps','seed-roles')
@@ -312,6 +323,7 @@ def deploy(target, archive, approval):
     if not ai:
         if not previous:
             new.compose('up','-d','--wait','postgres','clamav')
+        new.provision_vector_extension()
         new.migrate()
     change,replaced = rolling_change(run,project,previous,new,services,gateway,ai)
     phase('rolling')
