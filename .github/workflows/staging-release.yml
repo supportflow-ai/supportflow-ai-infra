@@ -105,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${SOURCE_REPO_READ_TOKEN}" ]]; then
-            echo "::error::Configure repository secret SOURCE_REPO_READ_TOKEN with read-only Contents access to the Backend, Web and AI repositories."
+            echo "::error::Configure SOURCE_REPO_READ_TOKEN as a fine-grained token with Contents: read and Actions: read on the Backend, Web and AI repositories (plus Metadata: read)."
             exit 1
           fi
 
