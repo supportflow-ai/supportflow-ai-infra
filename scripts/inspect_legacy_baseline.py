@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 DIGEST_REF = re.compile(
-    r"^ghcr\\.io/supportflow-ai/[a-z0-9-]+@sha256:[0-9a-f]{64}$"
+    r"^ghcr[.]io/supportflow-ai/[a-z0-9-]+@sha256:[0-9a-f]{64}$"
 )
 PROJECTS = {
     "staging": {
@@ -19,7 +19,7 @@ PROJECTS = {
             "supportflow-staging-api-1-1": ("api-1", "API_IMAGE"),
             "supportflow-staging-api-2-1": ("api-2", "API_IMAGE"),
             "supportflow-staging-worker-1": ("worker", "WORKER_IMAGE"),
-            "supportflow-staging-postgres-1": ("postgres", "DATABASE_IMAGE"),
+            "supportflow-staging-postgres-1": ("postgres", None),
             "supportflow-staging-clamav-1": ("clamav", None),
         },
     },
