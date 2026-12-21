@@ -124,7 +124,7 @@ services:
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "false"
+      KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     healthcheck:
@@ -190,7 +190,7 @@ services:
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "false"
+      KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     healthcheck:
@@ -223,6 +223,14 @@ services:
     logging: *id002
     environment:
       DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
+      Otp__Key: ${OTP_KEY:?Set OTP_KEY (Base64-encoded 32-byte dedicated key)}
+      Email__Smtp__Host: ${SMTP_HOST:?Set SMTP_HOST for production OTP delivery}
+      Email__Smtp__Port: ${SMTP_PORT:-587}
+      Email__Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      Email__Smtp__UserName: ${SMTP_USERNAME:-}
+      Email__Smtp__Password: ${SMTP_PASSWORD:-}
+      Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
+      Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
       Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
       Ai__Enabled: ${AI_ENABLED:-false}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -236,7 +244,7 @@ services:
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
-      KnowledgeIndex__Enabled: "false"
+      KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
     depends_on:
