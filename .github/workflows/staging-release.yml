@@ -73,7 +73,9 @@ jobs:
             core.setFailed(`Timed out waiting for Infra CI for ${sha}`);
 
   build-publish-release:
-    if: inputs.release_source != 'promote-existing'
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.release_source != 'promote-existing'
     name: Verify or publish GHCR digests and assemble immutable release
     needs: wait-for-infra-ci
     runs-on: ubuntu-24.04
@@ -604,7 +606,9 @@ jobs:
 
   promote-existing:
     needs: wait-for-infra-ci
-    if: inputs.release_source == 'promote-existing'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.release_source == 'promote-existing'
     runs-on: ubuntu-latest
     permissions:
       actions: read
