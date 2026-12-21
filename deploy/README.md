@@ -86,13 +86,13 @@ Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không �
 
 ### 3. Chuẩn bị từng release
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; `AI_IMAGE` được triển khai riêng trong project supportflow-ai-runtime dùng chung trên Backend EC2. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; AI Runtime (`AI_IMAGE`) được triển khai riêng trong project `supportflow-ai-runtime` dùng chung trên Backend EC2, không nằm trong Compose Backend release. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
 - `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
-- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. Endpoint cố định http://ai-service:8000 trên supportflow-ai-network nội bộ. Hai backend dùng hai token riêng.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_S2S_BEARER_TOKEN` phải riêng cho từng Backend environment và khớp token đã provision trong AI Runtime. Backend gọi endpoint Docker nội bộ `http://ai-service:8000` trên `supportflow-ai-network`; không cấu hình `AI_SERVICE_BASE_URL` trỏ tới AI VM/WireGuard hoặc hostname public. Hai Backend dùng hai token riêng.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
 Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; NGINX chỉ dùng IP tĩnh của từng replica trong pool đã kiểm chứng. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
@@ -130,7 +130,7 @@ docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.
 # Xác minh bằng scripts/sql/verify_postgres_roles.sql (servicedesk_migrator) và verify_app_runtime_boundaries.sql (servicedesk_app)
 ```
 
-Đợi cả migration và seed kết thúc, xác nhận schema trước khởi động từng API và Worker. Đóng ingress cho đến khi cả hai API khỏe và đúng digest. Lưu riêng deployment ID và SHA Web qua Vercel. Image Web không xác nhận được alias. AI triển khai theo project riêng bên dưới.
+Đợi migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Xác nhận schema trước khi khởi động API/Worker; giữ ingress đóng cho đến khi cả hai API khỏe và đúng digest. Trên Production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Lưu riêng deployment ID và SHA Web qua Vercel; image Web không xác nhận được alias. Backend release workflow không triển khai AI Runtime; shared AI được quản lý riêng bằng workflow AI-only ở phần dưới.
 
 Trước khi pull image hoặc áp migration, xác nhận đúng Docker context, database, volume, bản sao lưu đã thử phục hồi, khả năng tương thích migration với ứng dụng đang chạy và bản quay lui. Khi cần cửa sổ dừng ghi, thực hiện theo phương án Backend đã duyệt. Compose kiểm thứ tự khởi động tiến trình mới; drain lưu lượng của bản cũ cần quản lý riêng. [Runbook Backend](https://github.com/supportflow-ai/ai-it-service-desk/blob/dev/docs/runbooks/backend-refactor-rollout.md) · [Sao lưu và phục hồi](../docs/infra/operations-runbook.md)
 
@@ -164,18 +164,68 @@ AI runtime dùng chung chạy trên Backend EC2 `i-0c0162dcfdec31470` trong Comp
 
 ### 1. Provision secret trên EC2
 
-Tạo `deploy/.env.ai-runtime` trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example). Đặt quyền file `0600`. Hai token phải là hai secret ngẫu nhiên khác nhau, tối thiểu 32 ký tự, và phải khớp chính xác với `AI_S2S_BEARER_TOKEN` trong từng Backend env file:
+Tạo `deploy/.env.ai-runtime` trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example). Đặt quyền file `0600`. Hai token phải là hai secret ngẫu nhiên khác nhau, tối thiểu 32 ký tự. Token Staging phải khớp chính xác `AI_S2S_BEARER_TOKEN` của Backend Staging đang chạy; token Production được giữ riêng để cấu hình Backend Production sau này:
 
 - `AI_STAGING_S2S_TOKEN` khớp `deploy/.env.staging:AI_S2S_BEARER_TOKEN`.
-- `AI_PRODUCTION_S2S_TOKEN` khớp `deploy/.env.production:AI_S2S_BEARER_TOKEN`.
+- `AI_PRODUCTION_S2S_TOKEN` là secret riêng được lưu an toàn trong AI runtime env và secret store; giữ nguyên giá trị này để cấu hình `AI_S2S_BEARER_TOKEN` của Backend Production khi môi trường đó được triển khai. Không cần tạo hoặc khởi động Backend Production trong đợt triển khai AI.
 
 Không dùng lại cùng một token cho hai môi trường. Không commit hoặc in giá trị token vào log/chat. Backend Compose dùng endpoint nội bộ cố định `http://ai-service:8000`; `AI_SERVICE_BASE_URL` cũ (nếu còn trong env file) không còn được sử dụng.
 
-### 2. Triển khai image đã được duyệt
+### 2. Preflight bắt buộc trên EC2 (chỉ đọc)
+
+Không bắt đầu deploy nếu chưa xác minh đủ rollback baseline, hai token và quyền đọc GHCR. Các lệnh dưới đây không in giá trị secret, không pull image và không thay đổi container. Chạy từ gốc repository Infra trên EC2:
+
+```bash
+AI_CONTAINER='supportflow-ai-runtime-ai-service-1'
+AI_IMAGE='ghcr.io/supportflow-ai/ai-service@sha256:<DIGEST_DA_DUYET>'
+STATE_FILE='.deploy-state/ai-runtime/current-images.env'
+
+# Image thực tế đang chạy và trạng thái health.
+sudo docker inspect --format 'image={{.Config.Image}} image_id={{.Image}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$AI_CONTAINER"
+
+# Rollback baseline phải tồn tại và trùng digest container hiện tại.
+if sudo test -f "$STATE_FILE"; then
+  sudo awk -F= '/^AI_IMAGE=/{print "recorded_rollback_image=" $2}' "$STATE_FILE"
+  sudo stat -c 'rollback_state_mode=%a' "$STATE_FILE"
+else
+  echo 'ROLLBACK_STATE=MISSING — STOP, do not deploy.'
+fi
+
+# Chỉ báo trạng thái; không in token và kiểm tra hai giá trị khác nhau.
+sudo python3 - deploy/.env.ai-runtime <<'PY'
+from pathlib import Path
+import sys
+values = {}
+for raw in Path(sys.argv[1]).read_text().splitlines():
+    line = raw.strip()
+    if not line or line.startswith('#') or '=' not in line:
+        continue
+    key, value = line.split('=', 1)
+    values[key.strip()] = value.strip().strip('"').strip("'")
+names = ('AI_STAGING_S2S_TOKEN', 'AI_PRODUCTION_S2S_TOKEN')
+for name in names:
+    value = values.get(name, '')
+    print(f'{name}: configured={"yes" if len(value) >= 32 else "no"}')
+a, b = (values.get(name, '') for name in names)
+print(f'tokens_distinct={"yes" if a and b and a != b else "no"}')
+if not a or not b or len(a) < 32 or len(b) < 32 or a == b:
+    raise SystemExit('AI S2S token preflight failed.')
+PY
+sudo stat -c 'ai_env_mode=%a' deploy/.env.ai-runtime
+
+# Kiểm tra quyền đọc manifest digest trên GHCR bằng Docker credentials hiện có.
+sudo docker manifest inspect "$AI_IMAGE" >/dev/null && echo 'GHCR_DIGEST_READ=OK'
+```
+
+Đối chiếu `recorded_rollback_image` với `image` của container; hai digest phải giống hệt. Cả hai token phải có mặt, tối thiểu 32 ký tự và là hai giá trị khác nhau. Token Staging phải khớp `AI_S2S_BEARER_TOKEN` của Backend Staging. Token Production phải được tạo riêng, lưu an toàn và giữ nguyên giá trị để Backend Production dùng sau này; không cần triển khai Backend Production trong đợt này. Env file phải có mode `600`. Nếu rollback state thiếu/sai, token thiếu/sai, hoặc GHCR manifest inspection thất bại, dừng và xử lý trước khi dispatch workflow.
+
+Script chỉ dùng Docker credential store sẵn có trên EC2 để pull nếu đã đăng nhập; workflow GitHub xác minh GHCR trên runner không tự cấp credential cho Docker daemon EC2. Không truyền token qua command-line argument hoặc chat/log. Cấp quyền `read:packages` cho EC2 theo secret-management policy rồi xác minh lại manifest inspection.
+
+### 3. Triển khai image đã được duyệt
 
 Ứng viên AI xuất phát từ run staging thành công trên nhánh staging. Xác minh release ID, SHA nguồn, attempt, ID và hash artifact, biên bản mức candidate và hợp đồng. Environment production phải có người duyệt. Chưa cấp quyền SSM khi chưa đủ điều kiện P0. Không nhập digest tùy ý và không tiêm lỗi lên runtime dùng chung.
 
-### 3. Resource và health gate
+### 4. Resource và health gate
 
 Compose giới hạn AI runtime ở `1.5 CPU`, `4 GB RAM`, `256 PIDs`; không dùng cấu hình cũ `4 CPU` vốn có thể tranh chấp CPU với Backend trên instance `t3.xlarge`. Đây là giới hạn khởi điểm, cần theo dõi CPU credit, CPU utilization, memory, OOM, latency và thời gian embedding trước khi tăng tải.
 
