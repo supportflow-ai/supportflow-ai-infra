@@ -1,5 +1,5 @@
 # One shared AI runtime on the Backend EC2 host.
-# The runtime is reachable only from Backend containers attached to supportflow-ai-network.
+# Staging and Production use distinct authenticated credentials and classifier providers.
 name: supportflow-ai-runtime
 services:
   ai-service:
@@ -18,7 +18,12 @@ services:
       SUPPORTFLOW_AI_AUTH_ENABLED: "true"
       SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_STAGING_S2S_TOKEN:?Set the Staging S2S token}
       SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN: ${AI_PRODUCTION_S2S_TOKEN:?Set the Production S2S token}
-      SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${AI_CLASSIFIER_PROVIDER:-rule}
+      SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER: ${AI_STAGING_CLASSIFIER_PROVIDER:-ml}
+      SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER: ${AI_PRODUCTION_CLASSIFIER_PROVIDER:-rule}
+      SUPPORTFLOW_AI_CLASSIFIER_MODEL_DIR: /opt/ml-model
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_CONCURRENCY: ${AI_CLASSIFIER_MAX_CONCURRENCY:-2}
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_QUEUE: ${AI_CLASSIFIER_MAX_QUEUE:-16}
+      SUPPORTFLOW_AI_CLASSIFIER_QUEUE_TIMEOUT_S: ${AI_CLASSIFIER_QUEUE_TIMEOUT_S:-3}
       SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-local-e5}
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
     healthcheck:
