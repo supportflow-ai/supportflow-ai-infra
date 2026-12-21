@@ -41,8 +41,8 @@ class BundleTests(unittest.TestCase):
             env = source.read_bytes()
             if target=='ai-runtime':
                 env = (
-                    b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + '\n'
-                    + b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + '\n'
+                    b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + b'\n'
+                    + b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
                     + b'AI_STAGING_CLASSIFIER_PROVIDER=ml\n'
                     + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n'
                     + b'AI_EMBEDDING_PROVIDER=local-e5\n'
