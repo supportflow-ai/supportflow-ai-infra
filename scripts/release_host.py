@@ -105,7 +105,8 @@ class Version:
             require(self.image(service)==ref and ref in refs,'Sai nội suy image')
         if target == AI:
             env = self.config['services']['ai-service']['environment']
-            require(env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule' and
+            require(env['SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER']=='ml' and
+                    env['SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER']=='rule' and
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
                     env['SUPPORTFLOW_AI_SERVICE_TOKEN'] != env['SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN'],
                     'Sai cấu hình AI')
@@ -186,7 +187,8 @@ def shared_ai(run, manifest):
     env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
     require(c['Config']['Image']==ref and c['Image']==run('docker','image','inspect','-f','{{.Id}}',ref).strip()
             and c['State']['Health']['Status']=='healthy'
-            and env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule'
+            and env['SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER']=='ml'
+            and env['SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER']=='rule'
             and env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5', 'Sai AI dùng chung')
 
 
