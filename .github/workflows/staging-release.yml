@@ -109,27 +109,96 @@ jobs:
             exit 1
           fi
 
-      - name: Read-only staging receipts
-        id: reader
+      - name: Resolve latest successful Web Staging artifacts
+        id: web
         if: inputs.web_source == ''
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.STAGING_RECEIPT_READER_ROLE }}
-          aws-region: ap-southeast-2
-          role-duration-seconds: 900
-          output-env-credentials: false
-          output-credentials: true
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          repo = "supportflow-ai/ai-it-service-desk-web"
+          token = os.environ.get("GH_TOKEN", "")
+          if not token:
+              raise SystemExit("SOURCE_REPO_READ_TOKEN is required to resolve Web artifacts")
+
+          def get(path):
+              request = urllib.request.Request(
+                  "https://api.github.com/repos/" + repo + "/" + path,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + token,
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "supportflow-staging-release",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as error:
+                  detail = error.read().decode("utf-8", errors="replace")
+                  raise SystemExit(f"GitHub API {path} failed ({error.code}): {detail}") from error
+
+          runs = get("actions/workflows/ci.yml/runs?branch=staging&event=push&status=success&per_page=100")
+          candidates = [
+              run for run in runs.get("workflow_runs", [])
+              if run.get("path") == ".github/workflows/ci.yml"
+              and run.get("event") == "push"
+              and run.get("head_branch") == "staging"
+              and run.get("status") == "completed"
+              and run.get("conclusion") == "success"
+              and run.get("head_repository", {}).get("full_name") == repo
+          ]
+          if not candidates:
+              raise SystemExit("No successful Web CI run found on staging")
+          run = max(candidates, key=lambda item: item["run_number"])
+          run_id = run["id"]
+          attempt = run["run_attempt"]
+          artifacts = get(f"actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
+          expected = {
+              target: f"web-{target}-{run_id}-{attempt}"
+              for target in ("staging", "production")
+          }
+          resolved = {}
+          for target, name in expected.items():
+              matches = [item for item in artifacts if item.get("name") == name and not item.get("expired")]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one unexpired {name} artifact; found {len(matches)}")
+              artifact = matches[0]
+              digest = artifact.get("digest", "")
+              if not digest.startswith("sha256:") or len(digest) != 71:
+                  raise SystemExit(f"Invalid GitHub artifact digest for {name}")
+              if artifact.get("workflow_run", {}).get("id") != run_id:
+                  raise SystemExit(f"Artifact {name} belongs to another workflow run")
+              resolved[target] = {"id": artifact["id"], "hash": digest.removeprefix("sha256:")}
+
+          pin = {
+              "repo": repo,
+              "run_id": run_id,
+              "attempt": attempt,
+              "ref": run["head_branch"] and "refs/heads/" + run["head_branch"],
+              "sha": run["head_sha"],
+              "staging": resolved["staging"],
+              "production": resolved["production"],
+          }
+          encoded = json.dumps(pin, separators=(",", ":"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("web_source=" + encoded, file=output)
+          print(f"Resolved Web Staging source: {run_id}/{attempt} @ {run['head_sha']}")
+          PY
       - name: Verify Web artifacts
         env:
-          AWS_REGION: ap-southeast-2
-          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
-          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
-          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
-          WEB_SOURCE: ${{ inputs.web_source }}
+          WEB_SOURCE: ${{ inputs.web_source || steps.web.outputs.web_source }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
         run: |
+          set -euo pipefail
+          test -n "$WEB_SOURCE"
           python3 scripts/verify_candidate.py web
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
