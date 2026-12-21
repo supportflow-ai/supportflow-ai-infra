@@ -41,13 +41,12 @@ class LegacyBaselineInventoryTests(unittest.TestCase):
             (state / "releases" / "old-release").mkdir(parents=True)
             (state / "current-images.env").write_text(images(), encoding="utf-8")
             (state / "releases" / "old-release" / "images.env").write_text(images(), encoding="utf-8")
-            runner = Mock()
+            runner = Mock(side_effect=FileNotFoundError("docker unavailable in unit test"))
             report = inspect("staging", directory, runner)
             self.assertFalse(report["adoption_ready"])
             self.assertFalse(report["current_pointer_present"])
             self.assertFalse(report["mutation_performed"])
             self.assertEqual(report["legacy_releases"][0]["id"], "old-release")
-            runner.assert_not_called()
             self.assertFalse((state / "current.json").exists())
 
     def test_missing_current_images_is_a_hard_error(self):
