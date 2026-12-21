@@ -40,7 +40,13 @@ class BundleTests(unittest.TestCase):
             source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='ai-runtime' else 'example.env')
             env = source.read_bytes()
             if target=='ai-runtime':
-                env = b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + b'\nAI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
+                env = (
+                    b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + '\\n'
+                    + b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + '\\n'
+                    + b'AI_STAGING_CLASSIFIER_PROVIDER=ml\\n'
+                    + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\\n'
+                    + b'AI_EMBEDDING_PROVIDER=local-e5\\n'
+                )
             for letter in ('a','b'):
                 manifest = dict(self.manifest, releaseId=letter, images={
                     k:v.split('@')[0]+'@sha256:'+letter*64 for k,v in self.manifest['images'].items()})
