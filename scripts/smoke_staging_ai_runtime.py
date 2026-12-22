@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Runtime smoke for the isolated Staging AI service (Rule, ML and real Embedding)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.request
+
+
+BASE_URL = os.environ.get("STAGING_AI_BASE_URL", "http://ai-service:8000").rstrip("/")
+TOKEN = os.environ["AI_STAGING_S2S_TOKEN"]
+
+
+def request_json(path: str, payload: dict | None = None, *, profile: str | None = None) -> dict:
+    headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+    if profile is not None:
+        headers["X-SupportFlow-Classifier"] = profile
+    request = urllib.request.Request(
+        BASE_URL + path,
+        data=None if payload is None else json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="GET" if payload is None else "POST",
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        if response.status != 200:
+            raise RuntimeError(f"{path} returned HTTP {response.status}")
+        return json.loads(response.read())
+
+
+def wait_ready() -> None:
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(BASE_URL + "/health/live", timeout=3) as response:
+                if response.status == 200:
+                    return
+        except (OSError, urllib.error.HTTPError):
+            time.sleep(2)
+    raise RuntimeError("Staging AI liveness timeout")
+
+
+def smoke_classifiers() -> None:
+    payload = {
+        "requestId": "00000000-0000-0000-0000-000000000001",
+        "ticketId": "00000000-0000-0000-0000-000000000002",
+        "ticketRevision": 1,
+        "inputHash": "e737e044b7ef976a6f2f2e97f1f2aaee633a2205cc16d051316bf2139d5dc02c",
+        "title": "Lỗi VPN",
+        "description": "Cisco AnyConnect không kết nối",
+    }
+    for profile in ("rule", "ml"):
+        result = request_json("/v1/ticket-classifications", payload, profile=profile)
+        assert result["requestId"] == payload["requestId"], (profile, result)
+        assert result["ticketId"] == payload["ticketId"], (profile, result)
+        assert any(
+            item.get("field") == "category" and item.get("value") == "VPN"
+            for item in result["suggestions"]
+        ), (profile, result)
+        print(f"classifier {profile}: PASS")
+
+
+def smoke_embedding() -> None:
+    title = "Staging AI embedding smoke"
+    content = ("Hướng dẫn xử lý kết nối VPN nội bộ. " * 100).strip()
+    source = f"{len(title.encode('utf-8'))}:{title}{len(content.encode('utf-8'))}:{content}"
+    payload = {
+        "requestId": "00000000-0000-0000-0000-000000000011",
+        "articleId": "00000000-0000-0000-0000-000000000012",
+        "articleVersionId": "00000000-0000-0000-0000-000000000013",
+        "versionNumber": 1,
+        "profileId": "kb-e5-small-384-v1",
+        "sourceHash": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "title": title,
+        "content": content,
+    }
+    first = request_json("/v1/knowledge-indexes:prepare", payload)
+    second = request_json("/v1/knowledge-indexes:prepare", payload)
+    assert first["sourceHash"] == payload["sourceHash"]
+    assert first["profileId"] == payload["profileId"]
+    assert first["chunks"], first
+    assert len(first["chunks"]) == len(second["chunks"])
+    for left, right in zip(first["chunks"], second["chunks"], strict=True):
+        vector = left["embedding"]
+        assert left["chunkId"] == right["chunkId"]
+        assert len(vector) == 384 and all(math.isfinite(value) for value in vector)
+        assert abs(sum(value * value for value in vector) - 1.0) < 0.002
+        assert max(abs(a - b) for a, b in zip(vector, right["embedding"], strict=True)) < 1e-5
+    print(f"embedding local-e5: PASS ({len(first['chunks'])} chunks, 384 dimensions)")
+
+
+def main() -> None:
+    wait_ready()
+    ready = request_json("/health/ready")
+    assert ready == {"status": "ready", "classifiers": ["ml", "rule"]}, ready
+    embedding = request_json("/health/embedding")
+    assert embedding == {"status": "ready"}, embedding
+    smoke_classifiers()
+    smoke_embedding()
+    print("Staging AI Runtime smoke: PASS")
+
+
+if __name__ == "__main__":
+    main()
