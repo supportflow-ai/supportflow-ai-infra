@@ -40,6 +40,12 @@ jobs:
         env:
           AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         run: docker compose --env-file deploy/ai-runtime.env.example -f deploy/compose.ai-ec2.yml config --quiet
+      - name: Validate isolated Staging AI runtime Compose syntax
+        env:
+          AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          AI_STAGING_S2S_TOKEN: staging-ci-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          AI_EMBEDDING_CACHE_REVISION: ci-model-cache-v1
+        run: docker compose --env-file deploy/ai-staging-runtime.env.example -f deploy/compose.ai-staging-ec2.yml config --quiet
 
       - name: Validate AWS S3 backup utility
         run: |
@@ -91,6 +97,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/run_smoke_tests.py
           python3 -m py_compile tests/smoke/gateway_routing_test.py
+          python3 -m py_compile scripts/smoke_staging_ai_runtime.py
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
