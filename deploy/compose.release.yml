@@ -268,7 +268,7 @@ networks:
     name: supportflow-${DEPLOY_ENV}-scanner-updates
   ai-runtime:
     external: true
-    name: supportflow-ai-network
+    name: ${AI_RUNTIME_NETWORK_NAME:-supportflow-ai-network}
 volumes:
   clamav-signatures:
     name: supportflow-${DEPLOY_ENV}-clamav-signatures
