@@ -113,17 +113,24 @@ Cấu hình NGINX chỉ nhận Web/API trên listener ứng dụng. Trình duy�
 
 Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hướng HTTP, origin thật và quyền truy cập từ mạng đã định. Kiểm chuỗi proxy để Backend nhận đúng scheme/host trong phạm vi proxy tin cậy. Kiểm trình duyệt tải tệp thật bằng URL ký trên HTTPS, gồm CORS, xác nhận và tải xuống. Kiểm khả năng truy cập cổng trong phạm vi cấu hình được duyệt. Smoke HTTP nội bộ và kiểm cú pháp Compose chỉ là bằng chứng riêng.
 
-## Shared AI Runtime trên Backend EC2
+## AI Runtime tách biệt theo môi trường trên Backend EC2
 
-AI Runtime chạy trong Compose project `supportflow-ai-runtime`, tách khỏi Backend Staging/Production release stack. Runtime chỉ tham gia Docker network internal `supportflow-ai-network`, không publish port 8000, không nối database và không nhận database credentials. Backend API/Worker của mỗi môi trường gọi `http://ai-service:8000`.
+Production tiếp tục dùng runtime hiện tại trên Docker network internal `supportflow-ai-network`; đợt thay đổi này không recreate Production runtime, API hoặc Worker. Staging có Compose project `supportflow-staging-ai-runtime`, external internal network `supportflow-staging-ai-network` và token S2S riêng. Staging API #1, API #2 và Worker chỉ kết nối AI Staging network; Production API/Worker giữ network hiện hữu. Cả hai gọi DNS nội bộ `http://ai-service:8000`, không publish port và AI runtime không được nối database.
 
-Trước mỗi lần thay AI image, đối chiếu image digest đang chạy với `.deploy-state/ai-runtime/current-images.env`; không deploy nếu state file thiếu hoặc không khớp vì script rollback cần `current-images.env` để khôi phục image trước đó. Xác nhận `deploy/.env.ai-runtime` có hai token độc lập, file permission `600`, Staging token khớp Backend Staging và Production token được giữ an toàn cho Backend Production. Kiểm tra quyền đọc GHCR từ Docker daemon EC2; đăng nhập GHCR trên GitHub Actions runner không tự cấp quyền pull cho EC2.
+Staging AI image phải là immutable GHCR digest từ AI Service CI run đã qua quality/docker smoke. Docker build CI tải ML model theo `ml-artifact.lock.json`, kiểm SHA-256 archive, manifest và từng model file; image target `embeddings` đóng gói model classifier ở `/opt/ml-model` cùng local-e5 ở `/opt/models`. Không copy model ZIP thủ công lên EC2, không mount thư mục model host. Cache volume `supportflow-staging-ai-embedding-cache-<revision>` được Docker seed từ image tại lần tạo đầu, mount read-only và đổi revision khi embedding model cache thay đổi.
 
-Workflow AI-only là `.github/workflows/ai-service-deploy.yml`, dispatch trên branch `staging`, dùng immutable digest và approval GitHub Environment `production`. Đây là approval cho shared AI runtime; không phải lệnh deploy Backend Production. Backend release workflow không tự cập nhật AI runtime.
+Staging runtime env là `deploy/.env.ai-staging-runtime`, permission `600`, chỉ chứa Staging token. Không đưa Production token vào file này. `.env.staging` của Backend phải đặt `AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network`; Production không đặt biến và giữ mặc định `supportflow-ai-network`. Kiểm tra image digest và runtime identity trước mọi thay đổi; không dùng tag mutable.
 
-Health gate của container kiểm `/health/ready` và `/health/embedding`. Sau health gate, cần smoke request có xác thực từ từng Backend environment đang được phép hoạt động; container healthy không chứng minh Backend adapter, S2S mapping hoặc luồng ticket đã chạy thành công. Giữ classifier `rule` và embedding `local-e5` theo cấu hình hiện hành trừ khi có release/evaluation riêng được duyệt.
+Sau khi P0 gate được mở và release candidate được xác minh, chạy preflight và runtime smoke theo [runbook Staging AI Runtime](../../deploy/README.md#ai-runtime-staging-riêng-biệt). Smoke phải chứng minh:
+- `/health/ready` liệt kê đúng cả `ml` và `rule`.
+- Classification request xác thực bằng Staging Bearer, lần lượt có header `X-SupportFlow-Classifier: rule` và `ml`, cả hai trả kết quả hợp lệ.
+- `/health/embedding` ready và `/v1/knowledge-indexes:prepare` sinh vector local-e5 thật 384 chiều, chuẩn hóa, kết quả ổn định.
+- API/Worker Staging resolve `ai-service` trên network Staging mới; không expose port AI ra host.
+- Production API/Worker image digest, cấu hình và network membership không thay đổi; Production không tham gia `supportflow-staging-ai-network`, và Production runtime không bị recreate.
 
-Runbook triển khai, preflight chỉ đọc và lệnh kiểm tra không tiết lộ secret nằm tại [Triển khai AI Service cùng Backend trên EC2](../../deploy/README.md#triển-khai-ai-service-cùng-backend-trên-ec2).
+Backend adapter hiện chưa gửi `X-SupportFlow-Classifier`; request classification từ Backend mặc định dùng provider Staging đã cấu hình (ML). Rule được xác minh trực tiếp qua selector header; tích hợp lựa chọn profile theo từng use case cần thay đổi riêng ở repo Backend.
+
+Không triển khai khi candidate, runtime state, biên bản staging hoặc ACK còn thiếu. P0 gate hiện khóa deploy; không bypass bằng lệnh Compose thủ công. Giữ nguyên `.deploy-state/ai-runtime/current-images.env` và các state/backup liên quan; không xóa volume, chạy `down -v`, hoặc sửa Production trong đợt này.
 
 ## 4. Chẩn đoán theo lớp
 
