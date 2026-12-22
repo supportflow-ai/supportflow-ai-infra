@@ -87,10 +87,10 @@ Sau khi P0 release gate được chủ dự án mở và candidate có đầy đ
 Runtime smoke chạy từ một container tạm gắn vào network Staging (script không in token):
 
 ```bash
-docker run --rm --network supportflow-staging-ai-network \\
-  --env-file deploy/.env.ai-staging-runtime \\
-  -e STAGING_AI_BASE_URL=http://ai-service:8000 \\
-  -v "$PWD/scripts/smoke_staging_ai_runtime.py:/smoke.py:ro" \\
+docker run --rm --network supportflow-staging-ai-network \
+  --env-file deploy/.env.ai-staging-runtime \
+  -e STAGING_AI_BASE_URL=http://ai-service:8000 \
+  -v "$PWD/scripts/smoke_staging_ai_runtime.py:/smoke.py:ro" \
   python:3.12-slim python /smoke.py
 ```
 
