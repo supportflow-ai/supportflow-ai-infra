@@ -4,7 +4,7 @@
 
 `deploy/compose.release.yml` nhận hai chuỗi kết nối riêng: `MIGRATOR_DATABASE_CONNECTION_STRING` cho migrate/seed roles và `APP_DATABASE_CONNECTION_STRING` cho API/Worker. `POSTGRES_USER` cùng `POSTGRES_PASSWORD` chỉ dùng để khởi tạo tài khoản quản trị của container PostgreSQL. Tạo trước hai role riêng bằng quy trình quản trị database đã duyệt; role ứng dụng không được sở hữu schema hoặc có quyền DDL. Cấp quyền mặc định để migration tạo bảng/sequence mới mà ứng dụng vẫn dùng được. Đặt các chuỗi kết nối và mật khẩu trong secret manager hoặc env file được bảo vệ, không dùng placeholder trong môi trường triển khai.
 
-Backend và AI Service cùng chạy trên Backend EC2. AI Service là một container dùng chung Staging/Production, chỉ nối vào Docker network internal `supportflow-ai-network`; không publish port 8000, không tham gia ingress, không nối PostgreSQL và không nhận DB credential. API/Worker của từng môi trường được nối thêm vào network này và gọi `http://ai-service:8000`. AI xác thực hai token S2S độc lập: `AI_STAGING_S2S_TOKEN` và `AI_PRODUCTION_S2S_TOKEN`; mỗi Backend env file chỉ giữ token tương ứng. Giữ `AI_ENABLED=false` cho đến khi kiểm tra readiness, embedding, Bearer và luồng Backend hoàn tất.
+Backend và AI Service cùng chạy trên Backend EC2 nhưng Staging và Production dùng hai AI network/runtime riêng. Production tiếp tục dùng runtime/network hiện tại `supportflow-ai-network`; Staging chuyển sang `supportflow-staging-ai-network` và Compose project `supportflow-staging-ai-runtime`. Cả hai runtime chỉ là internal service, không publish port 8000, không tham gia ingress, không nối PostgreSQL và không nhận DB credential. API/Worker gọi `http://ai-service:8000` qua network tương ứng. Staging runtime chỉ nhận `AI_STAGING_S2S_TOKEN`; không đưa Production token vào runtime này. Production runtime hiện hữu không bị thay đổi trong đợt tách Staging.
 
 ## Cấu hình danh tính và hàng đợi OTP
 
@@ -53,6 +53,58 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
 Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+
+## AI Runtime Staging riêng biệt
+
+AI Service CI trên nhánh `staging` build image bất biến từ source SHA. Trước Docker build, CI tải ML model artifact theo `ml-artifact.lock.json`, kiểm tra archive SHA-256, manifest identity, source SHA và checksum từng model file; Docker target `embeddings` đóng gói model vào `/opt/ml-model` và local-e5 cache vào `/opt/models`. Vì vậy EC2 chỉ pull image theo digest do Infra candidate verification xác nhận; không tải ZIP huấn luyện thủ công, không mount model directory từ host và không dùng tag mutable `staging`.
+
+Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), env template [ai-staging-runtime.env.example](ai-staging-runtime.env.example). Tạo external internal network một lần sau khi P0 gate được mở:
+
+```bash
+docker network create --driver bridge --internal supportflow-staging-ai-network
+docker network inspect supportflow-staging-ai-network --format 'Name={{.Name}} Internal={{.Internal}}'
+```
+
+Tạo `deploy/.env.ai-staging-runtime` từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
+
+Trong `.env.staging` của Backend release, đặt:
+
+```dotenv
+AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network
+```
+
+Không đặt biến này trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại. Endpoint vẫn là `http://ai-service:8000`, token Staging phải khớp `AI_STAGING_S2S_TOKEN` của runtime Staging.
+
+Preflight cấu hình (không thay đổi container):
+
+```bash
+docker compose --env-file deploy/.env.ai-staging-runtime -f deploy/compose.ai-staging-ec2.yml config --quiet
+docker compose --env-file deploy/.env.staging --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
+```
+
+Sau khi P0 release gate được chủ dự án mở và candidate có đầy đủ evidence, khởi động Runtime Staging riêng trước, xác minh `/health/ready` trả `{"status":"ready","classifiers":["ml","rule"]}` và `/health/embedding` trả ready, rồi mới recreate Staging API/Worker bằng đúng release manifest và env đã preflight. Không chạy `down`, `down -v`, không recreate Production và không sửa cấu hình Production.
+
+Runtime smoke chạy từ một container tạm gắn vào network Staging (script không in token):
+
+```bash
+docker run --rm --network supportflow-staging-ai-network \\
+  --env-file deploy/.env.ai-staging-runtime \\
+  -e STAGING_AI_BASE_URL=http://ai-service:8000 \\
+  -v "$PWD/scripts/smoke_staging_ai_runtime.py:/smoke.py:ro" \\
+  python:3.12-slim python /smoke.py
+```
+
+Smoke kiểm tra:
+- Bearer Staging hợp lệ và readiness liệt kê cả `ml` + `rule`.
+- Phân loại cùng fixture qua `X-SupportFlow-Classifier: rule` và `ml`, xác nhận category VPN.
+- Embedding local-e5 thực thi thật qua `/v1/knowledge-indexes:prepare`, vector 384 chiều, chuẩn hóa và kết quả ổn định giữa hai lần gọi.
+- API/Worker Staging resolve `ai-service` trên network riêng; không cần expose cổng AI ra host.
+
+Backend adapter hiện gửi Bearer nhưng chưa cấu hình header `X-SupportFlow-Classifier`; do đó luồng phân loại Backend mặc định dùng provider Staging đã cấu hình (ML). Rule vẫn được expose và kiểm thử trực tiếp qua header ở runtime; nếu yêu cầu nghiệp vụ là Backend chọn Rule/ML theo từng use case thì cần thay đổi riêng ở repo Backend trước khi tuyên bố luồng đó đã được tích hợp.
+
+Production non-regression phải đối chiếu trước/sau: image digest của Production API/Worker, env hash không chứa giá trị secret, network membership chỉ còn `supportflow-ai-network` cho AI, endpoint và bearer identity giữ nguyên; Production containers và shared runtime không được recreate. Chỉ sau khi các đối chiếu này cùng smoke Staging đạt mới ghi nhận tách môi trường hoàn tất.
+
+**Release gate hiện tại vẫn khóa deploy** theo [P0 candidate gate](P0-candidate.md). Các lệnh trên là runbook cho sau khi gate được mở; không dùng thay thế hoặc bypass xác minh runtime, staging receipt, ACK và candidate evidence.
 
 ## Staging và production theo digest
 
