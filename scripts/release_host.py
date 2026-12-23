@@ -360,8 +360,9 @@ def deploy(target, archive, approval):
             run('docker','network','inspect',ai_network)
         except subprocess.CalledProcessError:
             run('docker','network','create','--driver','bridge','--internal',ai_network)
-    require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true',
-            'Mạng AI chưa cô lập hoặc chưa tồn tại')
+    require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true' and
+            run('docker','network','inspect','-f','{{.Driver}}',ai_network).strip()=='bridge',
+            'AI network phải là internal bridge network')
     require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
             approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
                                    AI:'ai-service-deploy.yml',STAGING_AI:'staging-ai-runtime-deploy.yml'}[target] and
