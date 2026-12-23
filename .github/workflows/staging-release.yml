@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       release_source:
-        description: 'Nguồn kích hoạt release; AI chỉ tạo candidate vì AI runtime đang dùng chung với Production'
+        description: 'Nguồn kích hoạt release; Staging AI Runtime được tách riêng, Production shared runtime không tự deploy'
         type: choice
         options:
           - application
