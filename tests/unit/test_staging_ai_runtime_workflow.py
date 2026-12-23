@@ -36,11 +36,14 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("bash_login_command(host_start_command())", script)
         self.assertIn("bash_login_command(host_ack_command())", script)
 
-    def test_ssm_failure_receipt_exposes_host_failure_without_secrets(self):
+    def test_ssm_failure_receipt_is_prompt_and_does_not_emit_raw_commands_or_logs(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
-        self.assertIn('"$LINENO" "$BASH_COMMAND" > "$WORK/failed"', script)
-        self.assertIn('tail -n 100 "$WORK/deploy.log" >&2', script)
+        self.assertIn('stage=host_start\\\\n" "$status" "$LINENO" > "$WORK/failed"', script)
+        self.assertIn("printf 'status=%s stage=deploy_ai_runtime_ec2\\\\n' \"$status\" > \"$WORK/failed\"", script)
+        self.assertIn("echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2", script)
         self.assertIn('cat "$FAILED" >&2', script)
+        self.assertNotIn("$BASH_COMMAND", script)
+        self.assertNotIn('tail -n 100 "$WORK/deploy.log"', script)
 
     def test_ssm_orchestrator_scopes_only_staging_ai_runtime(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
