@@ -87,6 +87,9 @@ class ReleaseComposeTests(unittest.TestCase):
         env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
         if environment == "staging":
             env["AI_RUNTIME_NETWORK_NAME"] = "supportflow-staging-ai-network"
+        else:
+            env["AI_ENABLED"] = "false"
+            env["KNOWLEDGE_INDEX_ENABLED"] = "false"
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
