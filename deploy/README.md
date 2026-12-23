@@ -52,20 +52,15 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
-Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+Không deploy Production AI Runtime khi Backend Staging CI chạy. Staging AI Runtime đã có release target riêng; Production shared runtime chỉ được cập nhật qua workflow phê duyệt Production. Backend Staging chỉ được chuyển sau khi Runtime Staging riêng đã được xác minh.
 
 ## AI Runtime Staging riêng biệt
 
 AI Service CI trên nhánh `staging` build image bất biến từ source SHA. Trước Docker build, CI tải ML model artifact theo `ml-artifact.lock.json`, kiểm tra archive SHA-256, manifest identity, source SHA và checksum từng model file; Docker target `embeddings` đóng gói model vào `/opt/ml-model` và local-e5 cache vào `/opt/models`. Vì vậy EC2 chỉ pull image theo digest do Infra candidate verification xác nhận; không tải ZIP huấn luyện thủ công, không mount model directory từ host và không dùng tag mutable `staging`.
 
-Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), env template [ai-staging-runtime.env.example](ai-staging-runtime.env.example). Tạo external internal network một lần sau khi P0 gate được mở:
+Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), env template [ai-staging-runtime.env.example](ai-staging-runtime.env.example). Release Host của target `staging-ai-runtime` sẽ tạo network nếu chưa tồn tại, sau đó bắt buộc xác minh `Internal=true`; nếu network đã tồn tại nhưng không Internal thì dừng. Không cần tạo thủ công và không chạy lệnh tạo network ngoài release transaction.
 
-```bash
-docker network create --driver bridge --internal supportflow-staging-ai-network
-docker network inspect supportflow-staging-ai-network --format 'Name={{.Name}} Internal={{.Internal}}'
-```
-
-Tạo `deploy/.env.ai-staging-runtime` từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
+Tạo `deploy/.env.staging-ai-runtime` trên EC2 từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
 
 Trong `.env.staging` của Backend release, đặt:
 
@@ -78,7 +73,7 @@ Không đặt biến này trong `.env.production`: giá trị mặc định vẫ
 Preflight cấu hình (không thay đổi container):
 
 ```bash
-docker compose --env-file deploy/.env.ai-staging-runtime -f deploy/compose.ai-staging-ec2.yml config --quiet
+docker compose --env-file deploy/.env.staging-ai-runtime -f deploy/compose.ai-staging-ec2.yml config --quiet
 docker compose --env-file deploy/.env.staging --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
 ```
 
