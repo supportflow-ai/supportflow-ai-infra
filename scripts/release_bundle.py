@@ -10,7 +10,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECTS = ('production', 'staging', 'ai-runtime')
+PROJECTS = ('production', 'staging', 'ai-runtime', 'staging-ai-runtime')
 IMAGES = {'servicedesk-api':'API_IMAGE', 'servicedesk-worker':'WORKER_IMAGE',
           'servicedesk-database':'DATABASE_IMAGE', 'servicedesk-web':'WEB_IMAGE',
           'ai-service':'AI_IMAGE'}
@@ -30,12 +30,19 @@ def require(ok, message):
 
 def compose(project):
     require(project in PROJECTS, 'Sai project')
-    return 'deploy/compose.ai-ec2.yml' if project == 'ai-runtime' else 'deploy/compose.release.yml'
+    if project == 'ai-runtime':
+        return 'deploy/compose.ai-ec2.yml'
+    if project == 'staging-ai-runtime':
+        return 'deploy/compose.ai-staging-ec2.yml'
+    return 'deploy/compose.release.yml'
 
 
 def paths(project):
     common = [compose(project), 'scripts/release_host.py', 'scripts/release_bundle.py',
               'scripts/release_gateway.py','scripts/release_decision.py']
+    if project == 'staging-ai-runtime':
+        return common + ['scripts/deploy_ai_runtime_ec2.sh', 'scripts/smoke_staging_ai_runtime.py',
+                        'scripts/ack_staging_ai_runtime.py']
     if project == 'ai-runtime':
         return common + ['scripts/deploy_ai_runtime_ec2.sh']
     return common + ['scripts/deploy_release_ec2.sh', 'scripts/check_admin_count.sh',

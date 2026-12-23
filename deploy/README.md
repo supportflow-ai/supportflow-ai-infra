@@ -52,43 +52,54 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
-Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+Không deploy Production AI Runtime khi Backend Staging CI chạy. Staging AI Runtime đã có release target riêng; Production shared runtime chỉ được cập nhật qua workflow phê duyệt Production. Backend Staging chỉ được chuyển sau khi Runtime Staging riêng đã được xác minh.
 
 ## AI Runtime Staging riêng biệt
 
 AI Service CI trên nhánh `staging` build image bất biến từ source SHA. Trước Docker build, CI tải ML model artifact theo `ml-artifact.lock.json`, kiểm tra archive SHA-256, manifest identity, source SHA và checksum từng model file; Docker target `embeddings` đóng gói model vào `/opt/ml-model` và local-e5 cache vào `/opt/models`. Vì vậy EC2 chỉ pull image theo digest do Infra candidate verification xác nhận; không tải ZIP huấn luyện thủ công, không mount model directory từ host và không dùng tag mutable `staging`.
 
-Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), env template [ai-staging-runtime.env.example](ai-staging-runtime.env.example). Tạo external internal network một lần sau khi P0 gate được mở:
+Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), env template [ai-staging-runtime.env.example](ai-staging-runtime.env.example). Release Host của target `staging-ai-runtime` sẽ tạo network nếu chưa tồn tại, sau đó bắt buộc xác minh `Internal=true`; nếu network đã tồn tại nhưng không Internal thì dừng. Không cần tạo thủ công và không chạy lệnh tạo network ngoài release transaction.
 
-```bash
-docker network create --driver bridge --internal supportflow-staging-ai-network
-docker network inspect supportflow-staging-ai-network --format 'Name={{.Name}} Internal={{.Internal}}'
-```
+Tạo `deploy/.env.staging-ai-runtime` trên EC2 từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
 
-Tạo `deploy/.env.ai-staging-runtime` từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
+### Phát hành AI Runtime Staging qua SSM
+
+Sau khi đã cấu hình đầy đủ SSM/S3 và env host, đặt repository variable `STAGING_AI_DEPLOY_ENABLED=true`. Mỗi push lên `staging` sẽ đợi `staging-release.yml` cùng SHA hoàn tất thành công, tự phát hiện candidate artifact và triển khai AI Runtime Staging. Nếu variable chưa bật, không có auto-deploy. Có thể dispatch thủ công `.github/workflows/staging-ai-runtime-deploy.yml` trên branch `staging`, nhập candidate JSON từ phần **Staging AI Runtime candidate pin** và xác nhận `DEPLOY-STAGING-AI`. Workflow xác minh artifact ZIP, bundle SHA-256, Infra SHA, AI source SHA, AI Service CI thành công và GHCR digest trước khi publish bundle bất biến vào `releases/staging-ai-runtime/<infra_sha>/<bundle_sha>.tar.gz`.
+
+Cấu hình GitHub:
+- Secret `SOURCE_REPO_READ_TOKEN`: token chỉ đọc Actions/Contents của repo `supportflow-ai/ai-service`.
+- Variables `STAGING_AI_DEPLOY_ENABLED`, `AWS_DEPLOY_ROLE_ARN`, `EC2_INSTANCE_ID`, `RELEASE_BUCKET`, `RELEASE_ACCOUNT_ID`.
+- OIDC deploy role cần quyền giới hạn để ghi object vào prefix `releases/staging-ai-runtime/*`, gửi SSM command và đọc trạng thái command cho đúng EC2.
+- EC2 instance profile cần `AmazonSSMManagedInstanceCore` và `s3:GetObject` chỉ trên prefix release Staging AI. Bucket phải private, Block Public Access bật, encryption và versioning bật; không dùng bucket lưu model training hoặc dữ liệu ticket.
+
+Trên EC2, `/opt/supportflow-ai-infra/deploy/.env.staging-ai-runtime` phải tồn tại với mode `600`; `AI_STAGING_S2S_TOKEN` phải khớp chính xác `AI_S2S_BEARER_TOKEN` trong `.env.staging`, và `AI_EMBEDDING_CACHE_REVISION` phải được đặt. Workflow dùng SSM tải bundle theo SHA, kiểm tra lại bundle, triển khai Compose project riêng, chạy smoke tại host và yêu cầu một SSM process độc lập chạy lại Rule/ML/Embedding + auth negative cases rồi ghi ACK. Thiếu smoke/ACK thì host rollback. Luồng này không cần self-hosted isolated runner, không dùng Production fixtures và không recreate Backend API/Worker.
+
+Sau khi workflow thành công, AI Runtime Staging mới chỉ sẵn sàng độc lập; API/Worker Staging vẫn giữ kết nối cũ cho tới khi Backend Staging có release riêng. Không tự chuyển Backend bằng Compose thủ công.
 
 Trong `.env.staging` của Backend release, đặt:
 
 ```dotenv
 AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network
+AI_ENABLED=true
+KNOWLEDGE_INDEX_ENABLED=true
 ```
 
-Không đặt biến này trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại. Endpoint vẫn là `http://ai-service:8000`, token Staging phải khớp `AI_STAGING_S2S_TOKEN` của runtime Staging.
+`AI_S2S_BEARER_TOKEN` phải khớp chính xác `AI_STAGING_S2S_TOKEN` trong env Runtime Staging; `Ai__Endpoint` và `KnowledgeIndex__Endpoint` cùng trỏ `http://ai-service:8000`. Release Host sẽ từ chối Backend Staging nếu một trong hai capability bị tắt hoặc token lệch. Không đặt `AI_RUNTIME_NETWORK_NAME` trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại.
 
 Preflight cấu hình (không thay đổi container):
 
 ```bash
-docker compose --env-file deploy/.env.ai-staging-runtime -f deploy/compose.ai-staging-ec2.yml config --quiet
+docker compose --env-file deploy/.env.staging-ai-runtime -f deploy/compose.ai-staging-ec2.yml config --quiet
 docker compose --env-file deploy/.env.staging --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
 ```
 
-Sau khi P0 release gate được chủ dự án mở và candidate có đầy đủ evidence, khởi động Runtime Staging riêng trước, xác minh `/health/ready` trả `{"status":"ready","classifiers":["ml","rule"]}` và `/health/embedding` trả ready, rồi mới recreate Staging API/Worker bằng đúng release manifest và env đã preflight. Không chạy `down`, `down -v`, không recreate Production và không sửa cấu hình Production.
+Việc tạo network, pull image, khởi động Runtime, smoke và rollback do workflow `staging-ai-runtime-deploy.yml` thực hiện trong một release transaction. Các lệnh Compose bên dưới chỉ dùng preflight `config --quiet`; không chạy `up`, `down` hoặc recreate container thủ công. Backend API/Worker sẽ được chuyển trong một rollout riêng sau khi AI Runtime Staging đã commit.
 
 Runtime smoke chạy từ một container tạm gắn vào network Staging (script không in token):
 
 ```bash
 docker run --rm --network supportflow-staging-ai-network \
-  --env-file deploy/.env.ai-staging-runtime \
+  --env-file deploy/.env.staging-ai-runtime \
   -e STAGING_AI_BASE_URL=http://ai-service:8000 \
   -v "$PWD/scripts/smoke_staging_ai_runtime.py:/smoke.py:ro" \
   python:3.12-slim python /smoke.py

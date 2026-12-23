@@ -1,0 +1,163 @@
+name: Staging AI Runtime Deploy (Staging Only)
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'Candidate JSON from the Staging Release Candidate run summary (optional; auto-discovered if blank)'
+        type: string
+        required: false
+      confirm_staging_ai:
+        description: 'Nhập DEPLOY-STAGING-AI để triển khai riêng AI Runtime Staging'
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: supportflow-staging-ai-runtime-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging-ai-runtime:
+    if: >-
+      (github.event_name == 'push' && vars.STAGING_AI_DEPLOY_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' &&
+       inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI')
+    name: Deploy isolated Staging AI Runtime through SSM
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - name: Checkout the exact dispatched Staging Infra SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR for immutable digest verification
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Discover candidate from successful Staging Release Candidate run
+        id: discover
+        if: github.event_name == 'push' || inputs.candidate == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_INFRA_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/discover_staging_ai_candidate.py
+
+      - name: Verify Staging AI candidate and CI-built model image
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          EXPECTED_INFRA_SHA: ${{ github.sha }}
+          CANDIDATE: ${{ inputs.candidate != '' && inputs.candidate || steps.discover.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_REPO_READ_TOKEN" || {
+            echo "::error::SOURCE_REPO_READ_TOKEN is required for AI Service CI provenance."
+            exit 1
+          }
+          python3 scripts/verify_staging_ai_candidate.py
+
+      - name: Validate Staging deployment variables
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
+          test -n "$ROLE_ARN" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          test -n "$RELEASE_BUCKET" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
+          test -n "$RELEASE_ACCOUNT_ID" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
+          [[ "$RELEASE_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: SupportFlowStagingAIRuntime
+
+      - name: Verify AWS identity and SSM managed instance
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          AWS_REGION: ap-southeast-2
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity
+          STATUS="$(aws ssm describe-instance-information \
+            --region "$AWS_REGION" \
+            --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+            --query 'InstanceInformationList[0].PingStatus' --output text)"
+          test "$STATUS" = "Online" || {
+            echo "::error::Staging EC2 is not SSM Online (status=$STATUS)"
+            exit 1
+          }
+
+      - name: Publish immutable Staging AI runtime bundle
+        env:
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          INFRA_SHA: ${{ steps.candidate.outputs.infra_sha }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_transport.py publish \
+            staging-ai-runtime "$INFRA_SHA" "$BUNDLE_SHA" staging-ai-runtime.tar.gz
+
+      - name: Deploy Staging AI Runtime and collect independent smoke ACK
+        env:
+          AWS_REGION: ap-southeast-2
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          INFRA_SHA: ${{ steps.candidate.outputs.infra_sha }}
+          RELEASE_ID: ${{ steps.candidate.outputs.release_id }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 scripts/deploy_staging_ai_runtime_ssm.py
+
+      - name: Record Staging-only deployment evidence
+        if: success()
+        env:
+          RELEASE_ID: ${{ steps.candidate.outputs.release_id }}
+          AI_SHA: ${{ steps.candidate.outputs.ai_sha }}
+          AI_IMAGE: ${{ steps.candidate.outputs.ai_image }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+        run: |
+          {
+            echo "## Staging AI Runtime deployment"
+            echo "- Result: committed after independent Rule/ML/Embedding and auth smoke."
+            echo "- Release: $RELEASE_ID"
+            echo "- AI source: $AI_SHA"
+            echo "- Immutable image: $AI_IMAGE"
+            echo "- Bundle SHA-256: $BUNDLE_SHA"
+            echo "- Scope: Staging AI Runtime only; Backend and Production were not recreated."
+          } >> "$GITHUB_STEP_SUMMARY"

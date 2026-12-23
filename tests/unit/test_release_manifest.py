@@ -85,6 +85,11 @@ class ReleaseComposeTests(unittest.TestCase):
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
             env.pop(variable, None)
         env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
+        if environment == "staging":
+            env["AI_RUNTIME_NETWORK_NAME"] = "supportflow-staging-ai-network"
+        else:
+            env["AI_ENABLED"] = "false"
+            env["KNOWLEDGE_INDEX_ENABLED"] = "false"
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
@@ -238,7 +243,7 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("staging")
         services = config["services"]
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-staging-ai-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
         for name in ("postgres", "migration", "seed-roles", "clamav"):
@@ -319,8 +324,8 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLAMAV_CONFIG_PATH", result.stderr)
 
-    def test_release_keeps_ai_capabilities_disabled(self):
-        services = self.config("staging")["services"]
+    def test_production_keeps_ai_capabilities_disabled(self):
+        services = self.config("production")["services"]
         for name in ("api-1", "api-2", "worker"):
             environment = services[name]["environment"]
             self.assertEqual(environment["Ai__Enabled"], "false")
@@ -354,9 +359,9 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
             self.assertEqual(config["Ai__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
+            self.assertEqual(config["KnowledgeIndex__Enabled"], "true")
             self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["Ai__Enabled"], "false")
+            self.assertEqual(config["Ai__Enabled"], "true")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 
