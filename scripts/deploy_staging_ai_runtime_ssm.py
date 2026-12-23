@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Orchestrate a Staging-only AI Runtime rollout through AWS SSM."""
+import hashlib
 import json
 import os
 import shlex
@@ -130,10 +131,13 @@ def host_ack_command():
     release_root = f"{base}/.deploy-state/staging-ai-runtime/releases/{env['RELEASE_ID']}/{env['BUNDLE_SHA']}"
     ack = f"{release_root}/scripts/ack_staging_ai_runtime.py"
     state = f"{base}/.deploy-state/staging-ai-runtime"
+    owner = ["supportflow-ai/supportflow-ai-infra", "staging-ai-runtime-deploy.yml",
+             "staging-ai-runtime", int(env["RUN_ID"]), int(env["RUN_ATTEMPT"])]
+    job_hash = hashlib.sha256(json.dumps(owner).encode()).hexdigest()
+    ready = f"{state}/runs/{job_hash}/ready.json"
     return f"""set -euo pipefail
 ACK={q(ack)}
-JOB_HASH="$(python3 -c 'import hashlib,json; print(hashlib.sha256(json.dumps([{q('supportflow-ai/supportflow-ai-infra')},{q('staging-ai-runtime-deploy.yml')},{q('staging-ai-runtime')},{int(env['RUN_ID'])},{int(env['RUN_ATTEMPT'])}]).encode()).hexdigest())')"
-READY={q(state)}/runs/"$JOB_HASH"/ready.json
+READY={q(ready)}
 PENDING={q(state)}/pending.json
 for attempt in $(seq 1 300); do
   if [ -f "$READY" ]; then break; fi
