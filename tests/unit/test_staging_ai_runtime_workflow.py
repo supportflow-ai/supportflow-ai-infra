@@ -46,8 +46,8 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
 
     def test_ssm_failure_receipt_is_prompt_and_does_not_emit_raw_commands_or_logs(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
-        self.assertIn('stage=%s\\\\n" "$status" "$LINENO" "$STAGE" > "$WORK/failed"', script)
-        self.assertIn("printf 'status=%s stage=deploy_ai_runtime_ec2\\\\n' \"$status\" > \"$WORK/failed\"", script)
+        self.assertIn('stage=%s\\\n" "$status" "$LINENO" "$STAGE" > "$WORK/failed"', script)
+        self.assertIn("printf 'status=%s stage=deploy_ai_runtime_ec2\\\n' \"$status\" > \"$WORK/failed\"", script)
         self.assertIn("echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2", script)
         self.assertIn('cat "$FAILED" >&2', script)
         self.assertNotIn("$BASH_COMMAND", script)
@@ -61,7 +61,7 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
             source = Path(directory) / ".env.staging"
             destination = Path(directory) / ".env.staging-ai-runtime"
             source.write_text(
-                f"AI_S2S_BEARER_TOKEN={token}\\n", encoding="utf-8"
+                f"AI_S2S_BEARER_TOKEN={token}\n", encoding="utf-8"
             )
             result = subprocess.run(
                 [sys.executable, str(helper), str(source), str(destination), "stg-12345-1"],
@@ -79,7 +79,7 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / ".env.staging"
             destination = Path(directory) / ".env.staging-ai-runtime"
-            source.write_text("AI_S2S_BEARER_TOKEN=short\\n", encoding="utf-8")
+            source.write_text("AI_S2S_BEARER_TOKEN=short\n", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(helper), str(source), str(destination), "stg-12345-1"],
                 capture_output=True, text=True,
