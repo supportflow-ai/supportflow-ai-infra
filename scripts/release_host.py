@@ -390,7 +390,7 @@ def deploy(target, archive, approval):
     new.compose('pull')
     if not ai:
         if target == 'staging':
-            staging_ai(run,new.manifest)
+            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
             shared_ai(run,new.manifest)
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
