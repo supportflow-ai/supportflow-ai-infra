@@ -16,6 +16,11 @@ def aws(*args):
     return result.stdout.strip()
 
 
+def bash_login_command(script):
+    """Run deployment scripts with Bash; SSM RunShellScript defaults to /bin/sh."""
+    return "bash -lc " + shlex.quote(script)
+
+
 def send(instance, region, comment, commands, timeout):
     command_id = aws(
         "ssm", "send-command", "--region", region, "--instance-ids", instance,
@@ -165,12 +170,12 @@ def main():
     if any(not env.get(key) for key in required):
         raise SystemExit("Missing Staging AI SSM deployment input")
     instance, region = env["EC2_INSTANCE_ID"], env["AWS_REGION"]
-    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [host_start_command()], 900)
+    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [bash_login_command(host_start_command())], 900)
     ack_id = None
     ack_error = None
     try:
         ack_id = send(instance, region, "SupportFlow Staging AI independent smoke and ACK",
-                      [host_ack_command()], 900)
+                      [bash_login_command(host_ack_command())], 900)
         wait(instance, region, ack_id, 890)
     except Exception as error:
         ack_error = error
