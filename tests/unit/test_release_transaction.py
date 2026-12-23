@@ -49,7 +49,8 @@ class TransactionTests(unittest.TestCase):
         self.commands = Mock()
         self.commands.return_value = 'true'
         self.commands.side_effect = lambda *args: (
-            datetime.now(timezone.utc).isoformat() if args[-1].endswith('worker-1') else 'true')
+            datetime.now(timezone.utc).isoformat() if args[-1].endswith('worker-1') else
+            'bridge' if '{{.Driver}}' in args else 'true')
         for name,value in [('BASE',self.base),('Version',Mock(side_effect=[self.old,self.new])),
                            ('Gateway',Mock(return_value=self.gateway)),('shared_ai',Mock()),('staging_ai',Mock()),
                            ('Commands',Mock(return_value=self.commands))]:
