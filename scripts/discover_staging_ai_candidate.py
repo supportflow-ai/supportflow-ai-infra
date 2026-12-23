@@ -34,7 +34,7 @@ def discover():
     query = urllib.parse.urlencode({
         "branch": "staging", "event": "push", "head_sha": sha, "per_page": 20,
     })
-    deadline = time.monotonic() + 900
+    deadline = time.monotonic() + 1800
     selected = None
     while time.monotonic() < deadline:
         result = api(f"actions/workflows/staging-release.yml/runs?{query}")
