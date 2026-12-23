@@ -68,6 +68,7 @@ ARCHIVE="$WORK/payload.tar.gz"
 mkdir -p "$(dirname "$WORK")"
 if [ -e "$WORK" ]; then echo 'Incoming release directory already exists' >&2; exit 1; fi
 mkdir -m 700 "$WORK" "$WORK/bootstrap"
+trap 'status=$?; printf "failed\\n" > "$WORK/failed"; exit "$status"' ERR
 test -f "$BASE/deploy/.env.staging-ai-runtime"
 test "$(stat -c '%a' "$BASE/deploy/.env.staging-ai-runtime")" = 600
 aws s3api get-object --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
@@ -120,6 +121,7 @@ temp.write_text(json.dumps(approval, sort_keys=True))
 temp.chmod(0o600)
 os.replace(temp, approval_path)
 PY
+touch "$WORK/started"
 DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh"
 """
 
@@ -135,11 +137,14 @@ def host_ack_command():
              "staging-ai-runtime", int(env["RUN_ID"]), int(env["RUN_ATTEMPT"])]
     job_hash = hashlib.sha256(json.dumps(owner).encode()).hexdigest()
     ready = f"{state}/runs/{job_hash}/ready.json"
+    work = f"{base}/.deploy-state/staging-ai-runtime/incoming/{env['RUN_ID']}-{env['RUN_ATTEMPT']}"
     return f"""set -euo pipefail
 ACK={q(ack)}
 READY={q(ready)}
+FAILED={q(work + '/failed')}
 PENDING={q(state)}/pending.json
 for attempt in $(seq 1 300); do
+  if [ -f "$FAILED" ]; then echo 'Staging AI deployment failed before ready' >&2; exit 1; fi
   if [ -f "$READY" ]; then break; fi
   if [ -f "$PENDING" ] && python3 -c 'import json,sys; raise SystemExit(0 if json.load(open(sys.argv[1])).get("phase")=="restored" else 1)' "$PENDING"; then
     echo 'Staging AI deployment rolled back before ACK' >&2
