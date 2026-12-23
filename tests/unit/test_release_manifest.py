@@ -85,6 +85,8 @@ class ReleaseComposeTests(unittest.TestCase):
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
             env.pop(variable, None)
         env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
+        if environment == "staging":
+            env["AI_RUNTIME_NETWORK_NAME"] = "supportflow-staging-ai-network"
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
@@ -238,7 +240,7 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("staging")
         services = config["services"]
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-staging-ai-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
         for name in ("postgres", "migration", "seed-roles", "clamav"):
