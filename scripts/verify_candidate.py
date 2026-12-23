@@ -250,7 +250,7 @@ def candidate(pin, production):
     manifest(release, lock, contract, rid)
     require(lock["web"] == web["sha"], "Web source")
     verify_web(web)
-    for project in ("staging", "production", "ai-runtime"):
+    for project in ("staging", "production", "ai-runtime", "staging-ai-runtime"):
         meta = release_bundle.verify(files[project + ".tar.gz"], pin["bundles"][project], project)
         require(meta["infra_sha"] == pin["sha"]
                 and meta["hashes"]["release.json"] == digest(json.dumps(release, sort_keys=True).encode()),
