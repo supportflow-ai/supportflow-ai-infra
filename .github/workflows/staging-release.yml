@@ -94,6 +94,9 @@ jobs:
       database_image: ${{ steps.release.outputs.database_image }}
       web_image: ${{ steps.release.outputs.web_image }}
       ai_image: ${{ steps.release.outputs.ai_image }}
+      bundle_staging: ${{ steps.release.outputs.bundle_staging }}
+      bundle_production: ${{ steps.release.outputs.bundle_production }}
+      bundle_ai_runtime: ${{ steps.release.outputs.bundle_ai_runtime }}
       bundle_staging_ai_runtime: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
     steps:
       - name: Checkout infrastructure at tested SHA
@@ -565,7 +568,10 @@ jobs:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_HASH: ${{ steps.upload.outputs.artifact-digest }}
           RELEASE_ID: ${{ steps.release.outputs.release_id }}
-          BUNDLE_HASH: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
+          BUNDLE_STAGING: ${{ steps.release.outputs.bundle_staging }}
+          BUNDLE_PRODUCTION: ${{ steps.release.outputs.bundle_production }}
+          BUNDLE_AI_RUNTIME: ${{ steps.release.outputs.bundle_ai_runtime }}
+          BUNDLE_STAGING_AI_RUNTIME: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
         shell: bash
         run: |
           set -euo pipefail
@@ -582,7 +588,12 @@ jobs:
                   "id": int(os.environ["ARTIFACT_ID"]),
                   "hash": os.environ["ARTIFACT_HASH"].removeprefix("sha256:"),
               },
-              "bundles": {"staging-ai-runtime": os.environ["BUNDLE_HASH"]},
+              "bundles": {
+                  "staging": os.environ["BUNDLE_STAGING"],
+                  "production": os.environ["BUNDLE_PRODUCTION"],
+                  "ai-runtime": os.environ["BUNDLE_AI_RUNTIME"],
+                  "staging-ai-runtime": os.environ["BUNDLE_STAGING_AI_RUNTIME"],
+              },
           }
           print("Staging AI Runtime candidate pin (input to staging-ai-runtime-deploy.yml):")
           print(json.dumps(pin, separators=(",", ":")))
