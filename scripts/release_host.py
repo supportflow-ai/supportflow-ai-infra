@@ -373,7 +373,8 @@ def deploy(target, archive, approval):
             staging_ai(run,new.manifest)
         else:
             shared_ai(run,new.manifest)
-    record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity)
+    record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
+                   ai=new.manifest['images']['ai-service'] if ai else None)
     web = None if ai else approval['web']
     if not ai:
         require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
