@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Orchestrate a Staging-only AI Runtime rollout through AWS SSM."""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+
+def aws(*args):
+    result = subprocess.run(["aws", *args], capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise RuntimeError("AWS CLI operation failed: " + result.stderr.strip()[-1200:])
+    return result.stdout.strip()
+
+
+def send(instance, region, comment, commands, timeout):
+    command_id = aws(
+        "ssm", "send-command", "--region", region, "--instance-ids", instance,
+        "--document-name", "AWS-RunShellScript", "--comment", comment,
+        "--timeout-seconds", str(timeout), "--parameters", json.dumps({"commands": commands}),
+        "--query", "Command.CommandId", "--output", "text",
+    )
+    if not command_id or command_id == "None":
+        raise RuntimeError("SSM did not return a CommandId")
+    return command_id
+
+
+def wait(instance, region, command_id, timeout):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            value = json.loads(aws(
+                "ssm", "get-command-invocation", "--region", region,
+                "--command-id", command_id, "--instance-id", instance, "--output", "json",
+            ))
+            last = value
+        except RuntimeError as error:
+            if "InvocationDoesNotExist" not in str(error):
+                raise
+            time.sleep(3)
+            continue
+        status = value.get("Status")
+        if status == "Success":
+            return value
+        if status in ("Failed", "TimedOut", "Cancelled", "Cancelling"):
+            detail = (value.get("StandardErrorContent") or value.get("StandardOutputContent") or "")[-1600:]
+            raise RuntimeError(f"SSM command {status}: {detail}")
+        time.sleep(4)
+    raise TimeoutError(f"Timed out waiting for SSM command {command_id}; last={last and last.get('Status')}")
+
+
+def host_start_command():
+    env = os.environ
+    q = shlex.quote
+    base = "/opt/supportflow-ai-infra"
+    run_key = f"{env['RUN_ID']}-{env['RUN_ATTEMPT']}"
+    work = f"{base}/.deploy-state/staging-ai-runtime/incoming/{run_key}"
+    key = f"releases/staging-ai-runtime/{env['INFRA_SHA']}/{env['BUNDLE_SHA']}.tar.gz"
+    return f"""set -euo pipefail
+umask 077
+BASE={q(base)}
+WORK={q(work)}
+ARCHIVE="$WORK/payload.tar.gz"
+mkdir -p "$(dirname "$WORK")"
+if [ -e "$WORK" ]; then echo 'Incoming release directory already exists' >&2; exit 1; fi
+mkdir -m 700 "$WORK" "$WORK/bootstrap"
+test -f "$BASE/deploy/.env.staging-ai-runtime"
+test "$(stat -c '%a' "$BASE/deploy/.env.staging-ai-runtime")" = 600
+aws s3api get-object --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
+printf '%s  %s\\n' {q(env['BUNDLE_SHA'])} "$ARCHIVE" | sha256sum -c -
+tar -xzf "$ARCHIVE" -C "$WORK/bootstrap"
+PYTHONPATH="$WORK/bootstrap/scripts" python3 - "$ARCHIVE" "$WORK/verified" "$WORK/approval.json" <<'PY'
+import hashlib, json, os, stat, sys
+from pathlib import Path
+import release_bundle
+archive, verified, approval_path = map(Path, sys.argv[1:])
+digest = {q(env['BUNDLE_SHA'])}
+meta = release_bundle.verify(archive.read_bytes(), digest, "staging-ai-runtime", verified)
+if meta["infra_sha"] != {q(env['INFRA_SHA'])}:
+    raise SystemExit("Infra SHA mismatch")
+(verified / "payload.tar.gz").write_bytes(archive.read_bytes())
+base = Path({q(base)})
+state = base / ".deploy-state" / "staging-ai-runtime"
+current = state / "current.json"
+env_file = base / "deploy" / ".env.staging-ai-runtime"
+mode = stat.S_IMODE(env_file.stat().st_mode)
+if mode != 0o600:
+    raise SystemExit("Staging AI env file must have mode 600")
+values = {{}}
+for raw in env_file.read_text().splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    name, value = line.split("=", 1)
+    values[name.strip()] = value.strip().strip('"').strip("'")
+token = values.get("AI_STAGING_S2S_TOKEN", "")
+if len(token) < 32 or values.get("AI_STAGING_CLASSIFIER_PROVIDER", "ml") != "ml" or not values.get("AI_EMBEDDING_CACHE_REVISION"):
+    raise SystemExit("Staging AI runtime env preflight failed")
+baseline = json.loads(current.read_bytes()) if current.is_file() else None
+approval = {{
+    "project": "staging-ai-runtime",
+    "baseline": baseline,
+    "first_install": baseline is None,
+    "schema_compatible": True,
+    "sha256": digest,
+    "infra_sha": meta["infra_sha"],
+    "release_id": {q(env['RELEASE_ID'])},
+    "config_sha256": hashlib.sha256(env_file.read_bytes()).hexdigest(),
+    "repo": "supportflow-ai/supportflow-ai-infra",
+    "workflow": "staging-ai-runtime-deploy.yml",
+    "run_id": {int(env['RUN_ID'])},
+    "run_attempt": {int(env['RUN_ATTEMPT'])},
+}}
+temp = approval_path.with_suffix(".tmp")
+temp.write_text(json.dumps(approval, sort_keys=True))
+temp.chmod(0o600)
+os.replace(temp, approval_path)
+PY
+DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh"
+"""
+
+
+def host_ack_command():
+    env = os.environ
+    q = shlex.quote
+    base = "/opt/supportflow-ai-infra"
+    release_root = f"{base}/.deploy-state/staging-ai-runtime/releases/{env['RELEASE_ID']}/{env['BUNDLE_SHA']}"
+    ack = f"{release_root}/scripts/ack_staging_ai_runtime.py"
+    return f"""set -euo pipefail
+ACK={q(ack)}
+for attempt in $(seq 1 150); do
+  if [ -f "$ACK" ]; then break; fi
+  sleep 2
+done
+test -f "$ACK"
+python3 "$ACK" --release-id {q(env['RELEASE_ID'])} --bundle-sha256 {q(env['BUNDLE_SHA'])} --run-id {int(env['RUN_ID'])} --run-attempt {int(env['RUN_ATTEMPT'])}
+"""
+
+
+def main():
+    env = os.environ
+    required = ("EC2_INSTANCE_ID", "AWS_REGION", "RELEASE_BUCKET", "RELEASE_ACCOUNT_ID",
+                "INFRA_SHA", "RELEASE_ID", "BUNDLE_SHA", "RUN_ID", "RUN_ATTEMPT")
+    if any(not env.get(key) for key in required):
+        raise SystemExit("Missing Staging AI SSM deployment input")
+    instance, region = env["EC2_INSTANCE_ID"], env["AWS_REGION"]
+    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [host_start_command()], 600)
+    ack_id = None
+    ack_error = None
+    try:
+        ack_id = send(instance, region, "SupportFlow Staging AI independent smoke and ACK",
+                      [host_ack_command()], 600)
+        wait(instance, region, ack_id, 590)
+    except Exception as error:
+        ack_error = error
+    deploy_error = None
+    try:
+        wait(instance, region, deploy_id, 650)
+    except Exception as error:
+        deploy_error = error
+    if ack_error:
+        raise SystemExit(f"Independent Staging AI smoke/ACK failed; deploy result: {deploy_error or 'pending'}; {ack_error}")
+    if deploy_error:
+        raise SystemExit(f"Staging AI deployment failed: {deploy_error}")
+    print(f"Staging AI Runtime deployment committed. SSM deploy={deploy_id}, ACK={ack_id}")
+
+
+if __name__ == "__main__":
+    main()
