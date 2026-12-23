@@ -354,15 +354,6 @@ def deploy(target, archive, approval):
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
-    ai_network = 'supportflow-staging-ai-network' if target in ('staging', STAGING_AI) else 'supportflow-ai-network'
-    if target == STAGING_AI:
-        try:
-            run('docker','network','inspect',ai_network)
-        except subprocess.CalledProcessError:
-            run('docker','network','create','--driver','bridge','--internal',ai_network)
-    require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true' and
-            run('docker','network','inspect','-f','{{.Driver}}',ai_network).strip()=='bridge',
-            'AI network phải là internal bridge network')
     require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
             approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
                                    AI:'ai-service-deploy.yml',STAGING_AI:'staging-ai-runtime-deploy.yml'}[target] and
@@ -388,6 +379,18 @@ def deploy(target, archive, approval):
     if target == 'production':
         require(new.config['networks']['ai-runtime']['name']=='supportflow-ai-network',
                 'Production AI network không được thay đổi')
+    if target == STAGING_AI:
+        require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
+                'AI Runtime Staging dùng sai network')
+    ai_network = 'supportflow-staging-ai-network' if target in ('staging', STAGING_AI) else 'supportflow-ai-network'
+    if target == STAGING_AI:
+        try:
+            run('docker','network','inspect',ai_network)
+        except subprocess.CalledProcessError:
+            run('docker','network','create','--driver','bridge','--internal',ai_network)
+    require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true' and
+            run('docker','network','inspect','-f','{{.Driver}}',ai_network).strip()=='bridge',
+            'AI network phải là internal bridge network')
     gateway = None
     if not ai:
         if target == 'staging':
