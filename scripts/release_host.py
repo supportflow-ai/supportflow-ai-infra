@@ -198,8 +198,19 @@ class Version:
 
 
 def compare_foundation(old,new):
-    for key in ('networks','volumes'):
-        require(old.config[key]==new.config[key],'Mạng hoặc volume đã đổi')
+    old_networks = dict(old.config['networks'])
+    new_networks = dict(new.config['networks'])
+    if new.target == 'staging':
+        old_ai = old_networks.pop('ai-runtime')
+        new_ai = new_networks.pop('ai-runtime')
+        require(old_ai['name']=='supportflow-ai-network' and
+                new_ai['name']=='supportflow-staging-ai-network' and
+                old_ai.get('external') is True and new_ai.get('external') is True,
+                'AI network Staging chuyển đổi không hợp lệ')
+    else:
+        require(old_networks==new_networks,'Mạng đã đổi')
+    require(old_networks==new_networks and old.config['volumes']==new.config['volumes'],
+            'Mạng nền hoặc volume đã đổi')
     for svc in FOUNDATION:
         require(old.config['services'][svc]==new.config['services'][svc] and old.healthy(svc),
                 'Dịch vụ nền cần bảo trì')
