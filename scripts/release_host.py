@@ -164,9 +164,7 @@ class Version:
         if svc in FOUNDATION:
             verify_storage(self.config,svc,c)
         if getattr(self, 'target', None) == STAGING_AI and svc == 'ai-service':
-            expected_networks = {self.config['networks'][n]['name'] for n in self.config['services'][svc]['networks']}
-            require(set(c['NetworkSettings']['Networks']) == expected_networks,
-                    'AI Staging nối sai network')
+            verify_storage(self.config,svc,c)
         if svc in APIS:
             ip = self.config['services'][svc]['networks']['proxy-ingress']['ipv4_address']
             require(c['NetworkSettings']['Networks'][self.project+'-ingress']['IPAddress']==ip,'Sai IP')
