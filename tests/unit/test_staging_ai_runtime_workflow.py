@@ -36,6 +36,12 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("bash_login_command(host_start_command())", script)
         self.assertIn("bash_login_command(host_ack_command())", script)
 
+    def test_ssm_failure_receipt_exposes_host_failure_without_secrets(self):
+        script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
+        self.assertIn('"$LINENO" "$BASH_COMMAND" > "$WORK/failed"', script)
+        self.assertIn('tail -n 100 "$WORK/deploy.log" >&2', script)
+        self.assertIn('cat "$FAILED" >&2', script)
+
     def test_ssm_orchestrator_scopes_only_staging_ai_runtime(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
         self.assertIn("staging-ai-runtime", script)
