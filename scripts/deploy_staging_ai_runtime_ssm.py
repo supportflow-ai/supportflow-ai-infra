@@ -127,12 +127,12 @@ temp.chmod(0o600)
 os.replace(temp, approval_path)
 PY
 touch "$WORK/started"
-DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh" > "$WORK/deploy.log" 2>&1 || {
+DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
   echo 'Staging AI release_host.py failed; last 100 log lines:' >&2
   tail -n 100 "$WORK/deploy.log" >&2
   exit "$status"
-}
+}}
 """
 
 
