@@ -321,8 +321,8 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLAMAV_CONFIG_PATH", result.stderr)
 
-    def test_release_keeps_ai_capabilities_disabled(self):
-        services = self.config("staging")["services"]
+    def test_production_keeps_ai_capabilities_disabled(self):
+        services = self.config("production")["services"]
         for name in ("api-1", "api-2", "worker"):
             environment = services[name]["environment"]
             self.assertEqual(environment["Ai__Enabled"], "false")
