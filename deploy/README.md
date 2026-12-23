@@ -62,6 +62,20 @@ Staging Compose là [compose.ai-staging-ec2.yml](compose.ai-staging-ec2.yml), en
 
 Tạo `deploy/.env.staging-ai-runtime` trên EC2 từ template, đặt token Staging riêng, cache revision và immutable `AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:...` lấy từ candidate đã xác minh; đặt quyền file `600`. Không đưa token vào command line, shell history, Git hay log. Cache volume có tên gắn với `AI_EMBEDDING_CACHE_REVISION`; Docker copy-up cache local-e5 đã đóng gói trong image vào volume trống ở lần tạo đầu tiên. Volume được mount read-only để tránh thay đổi model cache; khi model/cache đổi, tăng revision để tạo cache volume mới, không xóa volume cũ.
 
+### Phát hành AI Runtime Staging qua SSM
+
+Chạy workflow `.github/workflows/staging-ai-runtime-deploy.yml` trên branch `staging`, nhập candidate JSON từ phần **Staging AI Runtime candidate pin** của run `staging-release.yml` và xác nhận chính xác `DEPLOY-STAGING-AI`. Workflow xác minh artifact ZIP, bundle SHA-256, Infra SHA, AI source SHA, AI Service CI thành công và GHCR digest trước khi publish bundle bất biến vào `releases/staging-ai-runtime/<infra_sha>/<bundle_sha>.tar.gz`.
+
+Cấu hình GitHub:
+- Secret `SOURCE_REPO_READ_TOKEN`: token chỉ đọc Actions/Contents của repo `supportflow-ai/ai-service`.
+- Variables `AWS_DEPLOY_ROLE_ARN`, `EC2_INSTANCE_ID`, `RELEASE_BUCKET`, `RELEASE_ACCOUNT_ID`.
+- OIDC deploy role cần quyền giới hạn để ghi object vào prefix `releases/staging-ai-runtime/*`, gửi SSM command và đọc trạng thái command cho đúng EC2.
+- EC2 instance profile cần `AmazonSSMManagedInstanceCore` và `s3:GetObject` chỉ trên prefix release Staging AI. Bucket phải private, Block Public Access bật, encryption và versioning bật; không dùng bucket lưu model training hoặc dữ liệu ticket.
+
+Trên EC2, `/opt/supportflow-ai-infra/deploy/.env.staging-ai-runtime` phải tồn tại với mode `600`; `AI_STAGING_S2S_TOKEN` phải khớp chính xác `AI_S2S_BEARER_TOKEN` trong `.env.staging`, và `AI_EMBEDDING_CACHE_REVISION` phải được đặt. Workflow dùng SSM tải bundle theo SHA, kiểm tra lại bundle, triển khai Compose project riêng, chạy smoke tại host và yêu cầu một SSM process độc lập chạy lại Rule/ML/Embedding + auth negative cases rồi ghi ACK. Thiếu smoke/ACK thì host rollback. Luồng này không cần self-hosted isolated runner, không dùng Production fixtures và không recreate Backend API/Worker.
+
+Sau khi workflow thành công, AI Runtime Staging mới chỉ sẵn sàng độc lập; API/Worker Staging vẫn giữ kết nối cũ cho tới khi Backend Staging có release riêng. Không tự chuyển Backend bằng Compose thủ công.
+
 Trong `.env.staging` của Backend release, đặt:
 
 ```dotenv
