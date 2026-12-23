@@ -32,7 +32,7 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
 
     def test_ssm_commands_are_explicitly_wrapped_in_bash(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
-        self.assertIn('return "bash -lc " + shlex.quote(script)', script)
+        self.assertIn('return "bash -c " + shlex.quote(script)', script)
         self.assertIn("bash_login_command(host_start_command())", script)
         self.assertIn("bash_login_command(host_ack_command())", script)
 
