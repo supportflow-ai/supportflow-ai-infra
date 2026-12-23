@@ -237,6 +237,11 @@ def staging_ai(run, manifest, expected_token=None):
     ref = manifest['images']['ai-service']
     env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
     networks = c['NetworkSettings']['Networks']
+    model_mounts = [mount for mount in c['Mounts'] if mount['Destination']=='/opt/models']
+    require(len(model_mounts)==1 and model_mounts[0]['Type']=='volume' and
+            model_mounts[0]['RW'] is False and
+            model_mounts[0]['Name'].startswith('supportflow-staging-ai-embedding-cache-'),
+            'Sai embedding cache mount Staging')
     require(c['Config']['Image']==ref and c['Image']==run('docker','image','inspect','-f','{{.Id}}',ref).strip()
             and c['State']['Health']['Status']=='healthy'
             and env.get('SUPPORTFLOW_AI_ENVIRONMENT')=='staging'
