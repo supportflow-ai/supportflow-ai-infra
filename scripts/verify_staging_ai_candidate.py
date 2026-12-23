@@ -44,6 +44,7 @@ def verify(pin):
     source_token = os.environ["SOURCE_REPO_READ_TOKEN"]
     require(pin["repo"] == REPO and pin["ref"] == "refs/heads/staging", "Candidate repository/ref")
     require(re.fullmatch(r"[0-9a-f]{40}", pin["sha"]), "Infra SHA")
+    require(pin["sha"] == os.environ["EXPECTED_INFRA_SHA"], "Candidate must match the dispatched Staging commit")
     require(type(pin["run_id"]) is int and pin["run_id"] > 0 and
             type(pin["attempt"]) is int and pin["attempt"] > 0, "Workflow identity")
     release_id = f"stg-{pin['run_id']}-{pin['attempt']}"
