@@ -537,7 +537,7 @@ jobs:
           dir="artifacts/release/$RELEASE_ID"
           cp web-source.json "$dir/"
           if [[ -f staging-anchor.json ]]; then cp staging-anchor.json "$dir/"; fi
-          for project in staging production ai-runtime; do
+          for project in staging production ai-runtime staging-ai-runtime; do
             python3 scripts/release_bundle.py pack "$dir/release.json" "$project" "$dir/$project.tar.gz"
           done
 
