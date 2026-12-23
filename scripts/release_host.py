@@ -217,6 +217,9 @@ def staging_ai(run, manifest):
             and env.get('SUPPORTFLOW_AI_AUTH_ENABLED')=='true'
             and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
+            and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
+            and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-staging-ai-runtime'
+            and c['Config']['Labels'].get('com.docker.compose.service')=='ai-service'
             and set(networks)=={'supportflow-staging-ai-network'}, 'Sai AI Runtime Staging độc lập')
 
 
