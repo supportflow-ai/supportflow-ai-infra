@@ -73,7 +73,7 @@ ARCHIVE="$WORK/payload.tar.gz"
 mkdir -p "$(dirname "$WORK")"
 if [ -e "$WORK" ]; then echo 'Incoming release directory already exists' >&2; exit 1; fi
 mkdir -m 700 "$WORK" "$WORK/bootstrap"
-trap 'status=$?; printf "status=%s line=%s command=%s\\n" "$status" "$LINENO" "$BASH_COMMAND" > "$WORK/failed"; exit "$status"' ERR
+trap 'status=$?; printf "status=%s line=%s stage=host_start\\n" "$status" "$LINENO" > "$WORK/failed"; exit "$status"' ERR
 test -f "$BASE/deploy/.env.staging-ai-runtime"
 test "$(stat -c '%a' "$BASE/deploy/.env.staging-ai-runtime")" = 600
 aws s3api get-object --region {q(env['AWS_REGION'])} --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
@@ -129,8 +129,8 @@ PY
 touch "$WORK/started"
 DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
-  echo 'Staging AI release_host.py failed; last 100 log lines:' >&2
-  tail -n 100 "$WORK/deploy.log" >&2
+  printf 'status=%s stage=deploy_ai_runtime_ec2\\n' "$status" > "$WORK/failed"
+  echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2
   exit "$status"
 }}
 """
