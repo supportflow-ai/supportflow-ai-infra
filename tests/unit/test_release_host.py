@@ -50,6 +50,12 @@ class HostTests(unittest.TestCase):
             'HostConfig': {'PortBindings': None},
             'State': {'Health': {'Status': 'healthy'}},
             'NetworkSettings': {'Networks': {'supportflow-staging-ai-network': {'IPAddress': '172.31.0.2'}}},
+            'Mounts': [{
+                'Destination': '/opt/models',
+                'Type': 'volume',
+                'RW': False,
+                'Name': 'supportflow-staging-ai-embedding-cache-local-e5-v1',
+            }],
         }
         run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
         h.staging_ai(run, {'images': {'ai-service': ref}})
