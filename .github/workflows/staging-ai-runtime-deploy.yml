@@ -1,16 +1,19 @@
 name: Staging AI Runtime Deploy (Staging Only)
 
 on:
+  push:
+    branches: [staging]
   workflow_dispatch:
     inputs:
       candidate:
-        description: 'Candidate JSON from the Staging Release Candidate run summary'
+        description: 'Candidate JSON from the Staging Release Candidate run summary (optional; auto-discovered if blank)'
         type: string
-        required: true
+        required: false
       confirm_staging_ai:
         description: 'Nhập DEPLOY-STAGING-AI để triển khai riêng AI Runtime Staging'
         type: string
-        required: true
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -20,7 +23,10 @@ concurrency:
 
 jobs:
   deploy-staging-ai-runtime:
-    if: github.ref == 'refs/heads/staging' && inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI'
+    if: >-
+      (github.event_name == 'push' && vars.STAGING_AI_DEPLOY_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' &&
+       inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI')
     name: Deploy isolated Staging AI Runtime through SSM
     environment: staging
     runs-on: ubuntu-24.04
@@ -47,13 +53,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      - name: Discover candidate from successful Staging Release Candidate run
+        id: discover
+        if: github.event_name == 'push' || inputs.candidate == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_INFRA_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/discover_staging_ai_candidate.py
+
       - name: Verify Staging AI candidate and CI-built model image
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
           EXPECTED_INFRA_SHA: ${{ github.sha }}
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ inputs.candidate != '' && inputs.candidate || steps.discover.outputs.candidate }}
         run: |
           set -euo pipefail
           test -n "$SOURCE_REPO_READ_TOKEN" || {
