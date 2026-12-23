@@ -47,6 +47,7 @@ class HostTests(unittest.TestCase):
                 },
             },
             'Image': 'sha256:container',
+            'HostConfig': {'PortBindings': None},
             'State': {'Health': {'Status': 'healthy'}},
             'NetworkSettings': {'Networks': {'supportflow-staging-ai-network': {'IPAddress': '172.31.0.2'}}},
         }
