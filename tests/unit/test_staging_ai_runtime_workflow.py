@@ -1,5 +1,7 @@
 from pathlib import Path
 import os
+import runpy
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,26 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/release_transport.py publish", workflow)
         self.assertIn("scripts/deploy_staging_ai_runtime_ssm.py", workflow)
         self.assertNotIn("production-deploy.yml", workflow)
+
+
+    def test_host_start_command_preserves_shell_parameter_expansion(self):
+        script_path = ROOT / "scripts/deploy_staging_ai_runtime_ssm.py"
+        env = {
+            "RUN_ID": "12345",
+            "RUN_ATTEMPT": "1",
+            "INFRA_SHA": "a" * 40,
+            "BUNDLE_SHA": "b" * 64,
+            "AWS_REGION": "ap-southeast-2",
+            "RELEASE_BUCKET": "release-bucket",
+            "RELEASE_ACCOUNT_ID": "123456789012",
+            "RELEASE_ID": "stg-12345-1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            module = runpy.run_path(str(script_path), run_name="staging_ai_ssm_test")
+            command = module["host_start_command"]()
+        self.assertIn('trap \'rm -rf "${AWS_TMP:-}"\' EXIT', command)
+        self.assertIn('AWS_TMP="$(mktemp -d)"', command)
+        self.assertNotIn("${{AWS_TMP:-}}", command)
 
     def test_ssm_commands_are_explicitly_wrapped_in_bash(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
