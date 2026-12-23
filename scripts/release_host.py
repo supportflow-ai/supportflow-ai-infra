@@ -422,7 +422,7 @@ def deploy(target, archive, approval):
             atomic(gateway.ready,b'ready\n',0o644)
         if gateway:
             gateway.probe(APIS)
-        timeout = min(120,run.end-time.monotonic())
+        timeout = min(360 if target == STAGING_AI else 120,run.end-time.monotonic())
         decision = dict(record,nonce=secrets.token_hex(32),deadline=time.time()+timeout,
                         web=web,ai=new.manifest['images']['ai-service'])
         phase('ready')
