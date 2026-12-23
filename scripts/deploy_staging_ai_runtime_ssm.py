@@ -18,7 +18,7 @@ def aws(*args):
 
 def bash_login_command(script):
     """Run deployment scripts with Bash; SSM RunShellScript defaults to /bin/sh."""
-    return "bash -lc " + shlex.quote(script)
+    return "bash -c " + shlex.quote(script)
 
 
 def send(instance, region, comment, commands, timeout):
