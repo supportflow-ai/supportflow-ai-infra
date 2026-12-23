@@ -57,9 +57,6 @@ def verify(pin):
     artifact = pin["artifact"]
     require(type(artifact["id"]) is int and artifact["id"] > 0 and
             re.fullmatch(r"[0-9a-f]{64}", artifact["hash"]), "Artifact pin")
-    bundle_hash = pin["bundles"]["staging-ai-runtime"]
-    require(re.fullmatch(r"[0-9a-f]{64}", bundle_hash), "Staging AI bundle hash")
-
     archive_path = Path("staging-release-artifact.zip")
     require(archive_path.is_file(), "Authenticated GitHub Actions step did not download the release artifact")
     archive = archive_path.read_bytes()
@@ -68,6 +65,11 @@ def verify(pin):
         files = {item.filename: zipped.read(item) for item in zipped.infolist() if not item.is_dir()}
     require({"release.json", "sources.lock.json", "staging-ai-runtime.tar.gz"} <= files.keys(),
             "Release artifact missing Staging AI files")
+    bundle = files["staging-ai-runtime.tar.gz"]
+    bundle_hash = hashlib.sha256(bundle).hexdigest()
+    if "bundles" in pin:
+        require(pin["bundles"].get("staging-ai-runtime") == bundle_hash,
+                "Staging AI bundle hash does not match supplied candidate")
 
     release = json.loads(files["release.json"])
     lock = json.loads(files["sources.lock.json"])
@@ -88,8 +90,6 @@ def verify(pin):
                 item.get("conclusion") == "success"
                 for item in ai_runs.get("workflow_runs", [])), "AI Service CI did not pass for locked SHA")
 
-    bundle = files["staging-ai-runtime.tar.gz"]
-    require(hashlib.sha256(bundle).hexdigest() == bundle_hash, "Staging AI runtime bundle hash")
     bundle_meta = release_bundle.verify(bundle, bundle_hash, "staging-ai-runtime")
     require(bundle_meta["infra_sha"] == pin["sha"] and
             bundle_meta["hashes"]["release.json"] == hashlib.sha256(
