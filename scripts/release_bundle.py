@@ -42,7 +42,8 @@ def paths(project):
               'scripts/release_gateway.py','scripts/release_decision.py']
     if project == 'staging-ai-runtime':
         return common + ['scripts/deploy_ai_runtime_ec2.sh', 'scripts/smoke_staging_ai_runtime.py',
-                        'scripts/ack_staging_ai_runtime.py']
+                        'scripts/ack_staging_ai_runtime.py',
+                        'scripts/bootstrap_staging_ai_runtime_env.py']
     if project == 'ai-runtime':
         return common + ['scripts/deploy_ai_runtime_ec2.sh']
     return common + ['scripts/deploy_release_ec2.sh', 'scripts/check_admin_count.sh',

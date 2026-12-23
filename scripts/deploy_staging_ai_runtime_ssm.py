@@ -72,15 +72,34 @@ WORK={q(work)}
 ARCHIVE="$WORK/payload.tar.gz"
 mkdir -p "$(dirname "$WORK")"
 if [ -e "$WORK" ]; then echo 'Incoming release directory already exists' >&2; exit 1; fi
-mkdir -m 700 "$WORK" "$WORK/bootstrap"
-trap 'status=$?; printf "status=%s line=%s stage=host_start\\n" "$status" "$LINENO" > "$WORK/failed"; exit "$status"' ERR
-test -f "$BASE/deploy/.env.staging-ai-runtime"
-test "$(stat -c '%a' "$BASE/deploy/.env.staging-ai-runtime")" = 600
+mkdir -m 700 "$WORK"
+mkdir -m 700 "$WORK/bootstrap"
+STAGE=host_start
+trap 'status=$?; printf "status=%s line=%s stage=%s\\n" "$status" "$LINENO" "$STAGE" > "$WORK/failed"; exit "$status"' ERR
+STAGE=aws_cli_bootstrap
+if ! command -v aws >/dev/null 2>&1; then
+  command -v curl >/dev/null 2>&1
+  command -v unzip >/dev/null 2>&1
+  case "$(uname -m)" in
+    x86_64) AWS_ARCH=x86_64 ;;
+    aarch64|arm64) AWS_ARCH=aarch64 ;;
+    *) echo 'Unsupported EC2 architecture for AWS CLI v2' >&2; exit 1 ;;
+  esac
+  AWS_TMP="$(mktemp -d)"
+  trap 'rm -rf "${AWS_TMP:-}"' EXIT
+  curl --fail --silent --show-error --location "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_ARCH.zip" -o "$AWS_TMP/awscliv2.zip"
+  unzip -q "$AWS_TMP/awscliv2.zip" -d "$AWS_TMP"
+  "$AWS_TMP/aws/install"
+  rm -rf "$AWS_TMP"
+fi
+aws --version >/dev/null
+STAGE=release_download
 aws s3api get-object --region {q(env['AWS_REGION'])} --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
 printf '%s  %s\\n' {q(env['BUNDLE_SHA'])} "$ARCHIVE" | sha256sum -c -
 tar -xzf "$ARCHIVE" -C "$WORK/bootstrap"
+STAGE=release_verify
 PYTHONPATH="$WORK/bootstrap/scripts" python3 - "$ARCHIVE" "$WORK/verified" "$WORK/approval.json" <<'PY'
-import hashlib, json, os, stat, sys
+import hashlib, json, os, stat, subprocess, sys
 from pathlib import Path
 import release_bundle
 archive, verified, approval_path = map(Path, sys.argv[1:])
@@ -93,6 +112,10 @@ base = Path({q(base)})
 state = base / ".deploy-state" / "staging-ai-runtime"
 current = state / "current.json"
 env_file = base / "deploy" / ".env.staging-ai-runtime"
+subprocess.run([
+    sys.executable, str(verified / "scripts" / "bootstrap_staging_ai_runtime_env.py"),
+    str(base / "deploy" / ".env.staging"), str(env_file), {q(env['RELEASE_ID'])}
+], check=True)
 mode = stat.S_IMODE(env_file.stat().st_mode)
 if mode != 0o600:
     raise SystemExit("Staging AI env file must have mode 600")
