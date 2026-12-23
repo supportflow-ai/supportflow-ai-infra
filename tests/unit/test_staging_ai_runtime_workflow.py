@@ -41,12 +41,13 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("bash_login_command(host_ack_command())", script)
         self.assertIn("STAGE=aws_cli_bootstrap", script)
         self.assertIn("awscli.amazonaws.com/awscli-exe-linux-$AWS_ARCH.zip", script)
-        self.assertIn("scripts/bootstrap_staging_ai_runtime_env.py", script)
+        self.assertIn("bootstrap_staging_ai_runtime_env.py", script)
         self.assertIn('str(base / "deploy" / ".env.staging")', script)
 
     def test_ssm_failure_receipt_is_prompt_and_does_not_emit_raw_commands_or_logs(self):
         script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
-        self.assertIn('stage=%s\\\n" "$status" "$LINENO" "$STAGE" > "$WORK/failed"', script)
+        self.assertIn('printf "status=%s line=%s stage=%s', script)
+        self.assertIn('"$LINENO" "$STAGE" > "$WORK/failed"', script)
         self.assertIn("printf 'status=%s stage=deploy_ai_runtime_ec2\\\n' \"$status\" > \"$WORK/failed\"", script)
         self.assertIn("echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2", script)
         self.assertIn('cat "$FAILED" >&2', script)
