@@ -64,11 +64,11 @@ Tạo `deploy/.env.staging-ai-runtime` trên EC2 từ template, đặt token Sta
 
 ### Phát hành AI Runtime Staging qua SSM
 
-Chạy workflow `.github/workflows/staging-ai-runtime-deploy.yml` trên branch `staging`, nhập candidate JSON từ phần **Staging AI Runtime candidate pin** của run `staging-release.yml` và xác nhận chính xác `DEPLOY-STAGING-AI`. Workflow xác minh artifact ZIP, bundle SHA-256, Infra SHA, AI source SHA, AI Service CI thành công và GHCR digest trước khi publish bundle bất biến vào `releases/staging-ai-runtime/<infra_sha>/<bundle_sha>.tar.gz`.
+Sau khi đã cấu hình đầy đủ SSM/S3 và env host, đặt repository variable `STAGING_AI_DEPLOY_ENABLED=true`. Mỗi push lên `staging` sẽ đợi `staging-release.yml` cùng SHA hoàn tất thành công, tự phát hiện candidate artifact và triển khai AI Runtime Staging. Nếu variable chưa bật, không có auto-deploy. Có thể dispatch thủ công `.github/workflows/staging-ai-runtime-deploy.yml` trên branch `staging`, nhập candidate JSON từ phần **Staging AI Runtime candidate pin** và xác nhận `DEPLOY-STAGING-AI`. Workflow xác minh artifact ZIP, bundle SHA-256, Infra SHA, AI source SHA, AI Service CI thành công và GHCR digest trước khi publish bundle bất biến vào `releases/staging-ai-runtime/<infra_sha>/<bundle_sha>.tar.gz`.
 
 Cấu hình GitHub:
 - Secret `SOURCE_REPO_READ_TOKEN`: token chỉ đọc Actions/Contents của repo `supportflow-ai/ai-service`.
-- Variables `AWS_DEPLOY_ROLE_ARN`, `EC2_INSTANCE_ID`, `RELEASE_BUCKET`, `RELEASE_ACCOUNT_ID`.
+- Variables `STAGING_AI_DEPLOY_ENABLED`, `AWS_DEPLOY_ROLE_ARN`, `EC2_INSTANCE_ID`, `RELEASE_BUCKET`, `RELEASE_ACCOUNT_ID`.
 - OIDC deploy role cần quyền giới hạn để ghi object vào prefix `releases/staging-ai-runtime/*`, gửi SSM command và đọc trạng thái command cho đúng EC2.
 - EC2 instance profile cần `AmazonSSMManagedInstanceCore` và `s3:GetObject` chỉ trên prefix release Staging AI. Bucket phải private, Block Public Access bật, encryption và versioning bật; không dùng bucket lưu model training hoặc dữ liệu ticket.
 
