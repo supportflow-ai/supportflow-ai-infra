@@ -9,7 +9,10 @@ import urllib.request
 import zipfile
 import io
 
-from scripts import release_bundle
+if __package__:
+    from . import release_bundle
+else:
+    import release_bundle
 
 
 REPO = "supportflow-ai/supportflow-ai-infra"
@@ -95,8 +98,6 @@ def verify(pin):
             bundle_meta["hashes"]["release.json"] == hashlib.sha256(
                 json.dumps(release, sort_keys=True).encode()).hexdigest(),
             "Staging AI bundle provenance")
-    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
-        pass
     Path("staging-ai-runtime.tar.gz").write_bytes(bundle)
     subprocess.run(["docker", "buildx", "imagetools", "inspect", image],
                    check=True, stdout=subprocess.DEVNULL)
