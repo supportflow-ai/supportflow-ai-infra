@@ -306,6 +306,11 @@ def deploy(target, archive, approval):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
     ai_network = 'supportflow-staging-ai-network' if target in ('staging', STAGING_AI) else 'supportflow-ai-network'
+    if target == STAGING_AI:
+        try:
+            run('docker','network','inspect',ai_network)
+        except subprocess.CalledProcessError:
+            run('docker','network','create','--driver','bridge','--internal',ai_network)
     require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true',
             'Mạng AI chưa cô lập hoặc chưa tồn tại')
     if target == 'staging':
