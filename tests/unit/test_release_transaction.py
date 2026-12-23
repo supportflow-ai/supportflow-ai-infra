@@ -36,7 +36,7 @@ class TransactionTests(unittest.TestCase):
         self.old.env.read_bytes.return_value = b'CONFIG=A'
         self.new = Mock(manifest=manifest)
         for v in (self.old,self.new):
-            v.config = dict(networks={},volumes={},services={'postgres':{},'clamav':{}})
+            v.config = dict(networks={'ai-runtime': {'name':'supportflow-staging-ai-network'}},volumes={},services={'postgres':{},'clamav':{}})
             v.healthy.return_value = True
         self.gateway = Mock()
         self.commands = Mock()
@@ -44,7 +44,7 @@ class TransactionTests(unittest.TestCase):
         self.commands.side_effect = lambda *args: (
             datetime.now(timezone.utc).isoformat() if args[-1].endswith('worker-1') else 'true')
         for name,value in [('BASE',self.base),('Version',Mock(side_effect=[self.old,self.new])),
-                           ('Gateway',Mock(return_value=self.gateway)),('shared_ai',Mock()),
+                           ('Gateway',Mock(return_value=self.gateway)),('shared_ai',Mock()),('staging_ai',Mock()),
                            ('Commands',Mock(return_value=self.commands))]:
             ctx = patch.object(h,name,value)
             ctx.start()
