@@ -112,13 +112,16 @@ class Version:
                     env['SUPPORTFLOW_AI_SERVICE_TOKEN'] != env['SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN'],
                     'Sai cấu hình AI dùng chung')
         if target == STAGING_AI:
-            env = self.config['services']['ai-service']['environment']
+            service = self.config['services']['ai-service']
+            env = service['environment']
             require(env['SUPPORTFLOW_AI_ENVIRONMENT']=='staging' and
                     env['SUPPORTFLOW_AI_AUTH_ENABLED']=='true' and
                     env['SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER']=='ml' and
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
-                    'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env,
-                    'Sai cấu hình AI Staging độc lập')
+                    'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env and
+                    not service.get('ports') and
+                    not any('DATABASE' in key or 'POSTGRES' in key for key in env),
+                    'Sai cấu hình hoặc ranh giới AI Staging độc lập')
         if target == 'staging':
             for service in ('api-1','api-2','worker'):
                 env = self.config['services'][service]['environment']
@@ -165,6 +168,8 @@ class Version:
             verify_storage(self.config,svc,c)
         if getattr(self, 'target', None) == STAGING_AI and svc == 'ai-service':
             verify_storage(self.config,svc,c)
+            require(not c['HostConfig'].get('PortBindings'),
+                    'AI Staging không được publish port ra host')
         if svc in APIS:
             ip = self.config['services'][svc]['networks']['proxy-ingress']['ipv4_address']
             require(c['NetworkSettings']['Networks'][self.project+'-ingress']['IPAddress']==ip,'Sai IP')
@@ -239,6 +244,8 @@ def staging_ai(run, manifest, expected_token=None):
             and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
+            and not any('DATABASE' in key or 'POSTGRES' in key for key in env)
+            and not c['HostConfig'].get('PortBindings')
             and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-staging-ai-runtime'
             and c['Config']['Labels'].get('com.docker.compose.service')=='ai-service'
