@@ -328,12 +328,6 @@ def deploy(target, archive, approval):
             run('docker','network','create','--driver','bridge','--internal',ai_network)
     require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true',
             'Mạng AI chưa cô lập hoặc chưa tồn tại')
-    if target == 'staging':
-        require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
-                'Backend Staging chưa chuyển sang AI network riêng')
-    if target == 'production':
-        require(new.config['networks']['ai-runtime']['name']=='supportflow-ai-network',
-                'Production AI network không được thay đổi')
     require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
             approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
                                    AI:'ai-service-deploy.yml',STAGING_AI:'staging-ai-runtime-deploy.yml'}[target] and
@@ -353,6 +347,12 @@ def deploy(target, archive, approval):
     atomic(root/'env.sha',b.sha(env).encode())
     new = Version(root,target,digest,run)
     require(new.manifest['releaseId']==rid,'Sai release ID')
+    if target == 'staging':
+        require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
+                'Backend Staging chưa chuyển sang AI network riêng')
+    if target == 'production':
+        require(new.config['networks']['ai-runtime']['name']=='supportflow-ai-network',
+                'Production AI network không được thay đổi')
     gateway = None
     if not ai:
         if target == 'staging':
