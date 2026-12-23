@@ -29,6 +29,70 @@ class HostTests(unittest.TestCase):
             version.provision_vector_extension()
         version.compose.assert_not_called()
 
+    def test_staging_ai_runtime_requires_immutable_image_and_private_network(self):
+        ref = 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'a' * 64
+        container = {
+            'Config': {
+                'Image': ref,
+                'Env': [
+                    'SUPPORTFLOW_AI_ENVIRONMENT=staging',
+                    'SUPPORTFLOW_AI_AUTH_ENABLED=true',
+                    'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=ml',
+                    'SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5',
+                    'SUPPORTFLOW_AI_SERVICE_TOKEN=' + 'x' * 48,
+                ],
+                'Labels': {
+                    'com.docker.compose.project': 'supportflow-staging-ai-runtime',
+                    'com.docker.compose.service': 'ai-service',
+                },
+            },
+            'Image': 'sha256:container',
+            'HostConfig': {'PortBindings': None},
+            'State': {'Health': {'Status': 'healthy'}},
+            'NetworkSettings': {'Networks': {'supportflow-staging-ai-network': {'IPAddress': '172.31.0.2'}}},
+            'Mounts': [{
+                'Destination': '/opt/models',
+                'Type': 'volume',
+                'RW': False,
+                'Name': 'supportflow-staging-ai-embedding-cache-local-e5-v1',
+            }],
+        }
+        run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
+        h.staging_ai(run, {'images': {'ai-service': ref}})
+        run.assert_any_call('docker', 'inspect', 'supportflow-staging-ai-runtime-ai-service-1')
+        bad = dict(container)
+        bad['NetworkSettings'] = {'Networks': {'supportflow-ai-network': {}}}
+        run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
+        with self.assertRaises(ValueError):
+            h.staging_ai(run, {'images': {'ai-service': ref}})
+
+    def test_backend_staging_rollout_allows_only_ai_network_cutover(self):
+        old = Mock()
+        old.target = "staging"
+        new = Mock()
+        new.target = "staging"
+        old.config = {
+            "networks": {
+                "app": {"name": "supportflow-staging-network"},
+                "ai-runtime": {"name": "supportflow-ai-network", "external": True},
+            },
+            "volumes": {"db": {"name": "supportflow-staging-db"}},
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        new.config = {
+            "networks": {
+                "app": {"name": "supportflow-staging-network"},
+                "ai-runtime": {"name": "supportflow-staging-ai-network", "external": True},
+            },
+            "volumes": {"db": {"name": "supportflow-staging-db"}},
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        old.healthy.return_value = True
+        h.compare_foundation(old, new)
+        new.config["networks"]["app"]["name"] = "unexpected"
+        with self.assertRaises(ValueError):
+            h.compare_foundation(old, new)
+
     def test_ipam(self):
         self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])
@@ -70,10 +134,13 @@ class HostTests(unittest.TestCase):
     def test_worker_requires_recent_event_from_current_container(self):
         version = object.__new__(h.Version)
         version.project = "test"
-        version.config = dict(services=dict(worker=dict(image="digest")))
+        version.target = "staging"
+        version.config = dict(networks={"ai-runtime": {"name": "supportflow-staging-ai-network"}},
+                              services=dict(worker=dict(image="digest")))
         container = dict(Id="new",Image="id",State=dict(Status="running",StartedAt="2026-01-01T00:00:00Z"),
                          Config=dict(Image="digest",Env=[],Labels={"com.docker.compose.project":"test",
-                                                                  "com.docker.compose.service":"worker"}))
+                                                                  "com.docker.compose.service":"worker"}),
+                         NetworkSettings={"Networks": {"supportflow-staging-ai-network": {}}})
         for msg,ok in [("",False),("SLA sweep Failure:",False),("SLA sweep NoWork:",True)]:
             version.run = Mock(side_effect=[h.json.dumps([container]),"id",msg])
             with patch.object(h.time,"time",return_value=1900000000.0):

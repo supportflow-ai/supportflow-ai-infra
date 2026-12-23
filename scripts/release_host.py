@@ -21,6 +21,7 @@ require = b.require
 SERVICES = (*APIS, 'worker')
 FOUNDATION = ('postgres', 'clamav')
 AI = 'ai-runtime'
+STAGING_AI = 'staging-ai-runtime'
 BASE = Path('/opt/supportflow-ai-infra')
 
 
@@ -96,7 +97,7 @@ class Version:
         self.manifest = json.loads((root/'release.json').read_bytes())
         self.file = root/b.compose(target)
         self.config = json.loads(self.compose('config','--format','json'))
-        mapping = {'ai-service':'ai-service'} if target == AI else {
+        mapping = {'ai-service':'ai-service'} if target in (AI, STAGING_AI) else {
             'api-1':'servicedesk-api','api-2':'servicedesk-api','worker':'servicedesk-worker',
             'migration':'servicedesk-database','seed-roles':'servicedesk-database'}
         refs = set(self.compose('config','--images').splitlines())
@@ -109,7 +110,26 @@ class Version:
                     env['SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER']=='rule' and
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
                     env['SUPPORTFLOW_AI_SERVICE_TOKEN'] != env['SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN'],
-                    'Sai cấu hình AI')
+                    'Sai cấu hình AI dùng chung')
+        if target == STAGING_AI:
+            service = self.config['services']['ai-service']
+            env = service['environment']
+            require(env['SUPPORTFLOW_AI_ENVIRONMENT']=='staging' and
+                    env['SUPPORTFLOW_AI_AUTH_ENABLED']=='true' and
+                    env['SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER']=='ml' and
+                    env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
+                    'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env and
+                    not service.get('ports') and
+                    not any('DATABASE' in key or 'POSTGRES' in key for key in env),
+                    'Sai cấu hình hoặc ranh giới AI Staging độc lập')
+        if target == 'staging':
+            for service in ('api-1','api-2','worker'):
+                env = self.config['services'][service]['environment']
+                require(env['Ai__Enabled']=='true' and env['KnowledgeIndex__Enabled']=='true' and
+                        env['Ai__Endpoint']=='http://ai-service:8000' and
+                        env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
+                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
+                        'Staging Backend chưa bật đủ AI/Knowledge Index hoặc sai token')
 
     def compose(self,*args):
         return self.run('docker','compose','--project-name',self.project,
@@ -119,6 +139,18 @@ class Version:
 
     def image(self,svc):
         return self.config['services'][svc]['image']
+
+    def smoke_staging_ai(self):
+        require(self.target == STAGING_AI, 'Smoke chỉ áp dụng cho AI Staging')
+        container = json.loads(self.run('docker','inspect','supportflow-staging-ai-runtime-ai-service-1'))[0]
+        network = container['NetworkSettings']['Networks'].get('supportflow-staging-ai-network')
+        require(network and network.get('IPAddress'), 'Không tìm thấy IP AI Staging trên network riêng')
+        env = dict(item.split('=',1) for item in container['Config']['Env'] if '=' in item)
+        token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
+        require(len(token) >= 32, 'Thiếu Staging S2S token')
+        self.run('python3',str(self.root/'scripts/smoke_staging_ai_runtime.py'),
+                 extra={'STAGING_AI_BASE_URL':'http://'+network['IPAddress']+':8000',
+                        'AI_STAGING_S2S_TOKEN':token})
 
     def healthy(self,svc):
         name = f'{self.project}-{svc}-1'
@@ -134,9 +166,17 @@ class Version:
         require(all(actual.get(k)==v for k,v in expected.items()), 'Sai cấu hình container')
         if svc in FOUNDATION:
             verify_storage(self.config,svc,c)
+        if getattr(self, 'target', None) == STAGING_AI and svc == 'ai-service':
+            verify_storage(self.config,svc,c)
+            require(not c['HostConfig'].get('PortBindings'),
+                    'AI Staging không được publish port ra host')
         if svc in APIS:
             ip = self.config['services'][svc]['networks']['proxy-ingress']['ipv4_address']
             require(c['NetworkSettings']['Networks'][self.project+'-ingress']['IPAddress']==ip,'Sai IP')
+        if self.target in ('staging','production') and svc in (*APIS, 'worker'):
+            ai_network = self.config['networks']['ai-runtime']['name']
+            require(ai_network in c['NetworkSettings']['Networks'],
+                    'Backend không tham gia đúng AI network')
         if c['State']['Status'] != 'running':
             return False
         if svc == 'worker':
@@ -169,8 +209,19 @@ class Version:
 
 
 def compare_foundation(old,new):
-    for key in ('networks','volumes'):
-        require(old.config[key]==new.config[key],'Mạng hoặc volume đã đổi')
+    old_networks = dict(old.config['networks'])
+    new_networks = dict(new.config['networks'])
+    if new.target == 'staging':
+        old_ai = old_networks.pop('ai-runtime')
+        new_ai = new_networks.pop('ai-runtime')
+        require(old_ai['name']=='supportflow-ai-network' and
+                new_ai['name']=='supportflow-staging-ai-network' and
+                old_ai.get('external') is True and new_ai.get('external') is True,
+                'AI network Staging chuyển đổi không hợp lệ')
+    else:
+        require(old_networks==new_networks,'Mạng đã đổi')
+    require(old_networks==new_networks and old.config['volumes']==new.config['volumes'],
+            'Mạng nền hoặc volume đã đổi')
     for svc in FOUNDATION:
         require(old.config['services'][svc]==new.config['services'][svc] and old.healthy(svc),
                 'Dịch vụ nền cần bảo trì')
@@ -178,6 +229,32 @@ def compare_foundation(old,new):
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def staging_ai(run, manifest, expected_token=None):
+    name = 'supportflow-staging-ai-runtime-ai-service-1'
+    c = json.loads(run('docker','inspect',name))[0]
+    ref = manifest['images']['ai-service']
+    env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
+    networks = c['NetworkSettings']['Networks']
+    model_mounts = [mount for mount in c['Mounts'] if mount['Destination']=='/opt/models']
+    require(len(model_mounts)==1 and model_mounts[0]['Type']=='volume' and
+            model_mounts[0]['RW'] is False and
+            model_mounts[0]['Name'].startswith('supportflow-staging-ai-embedding-cache-'),
+            'Sai embedding cache mount Staging')
+    require(c['Config']['Image']==ref and c['Image']==run('docker','image','inspect','-f','{{.Id}}',ref).strip()
+            and c['State']['Health']['Status']=='healthy'
+            and env.get('SUPPORTFLOW_AI_ENVIRONMENT')=='staging'
+            and env.get('SUPPORTFLOW_AI_AUTH_ENABLED')=='true'
+            and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
+            and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
+            and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
+            and not any('DATABASE' in key or 'POSTGRES' in key for key in env)
+            and not c['HostConfig'].get('PortBindings')
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
+            and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-staging-ai-runtime'
+            and c['Config']['Labels'].get('com.docker.compose.service')=='ai-service'
+            and set(networks)=={'supportflow-staging-ai-network'}, 'Sai AI Runtime Staging độc lập')
 
 
 def shared_ai(run, manifest):
@@ -261,7 +338,7 @@ def deploy(target, archive, approval):
     releases = state/'releases'
     releases.mkdir(parents=True,exist_ok=True)
     project = 'supportflow-'+target
-    ai = target==AI
+    ai = target in (AI, STAGING_AI)
     services = ('ai-service',) if ai else SERVICES
     previous = None
     if prior:
@@ -277,11 +354,9 @@ def deploy(target, archive, approval):
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
-    require(run('docker','network','inspect','-f','{{.Internal}}','supportflow-ai-network').strip()=='true',
-            'Mạng AI chưa cô lập')
     require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
             approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
-                                   AI:'ai-service-deploy.yml'}[target] and
+                                   AI:'ai-service-deploy.yml',STAGING_AI:'staging-ai-runtime-deploy.yml'}[target] and
             all(type(approval[k]) is int and approval[k]>0 for k in ('run_id','run_attempt')),
             'Sai định danh lượt triển khai')
     identity = [approval[k] for k in ('repo','workflow','project','run_id','run_attempt')]
@@ -298,17 +373,42 @@ def deploy(target, archive, approval):
     atomic(root/'env.sha',b.sha(env).encode())
     new = Version(root,target,digest,run)
     require(new.manifest['releaseId']==rid,'Sai release ID')
+    if target == 'staging':
+        require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
+                'Backend Staging chưa chuyển sang AI network riêng')
+    if target == 'production':
+        require(new.config['networks']['ai-runtime']['name']=='supportflow-ai-network',
+                'Production AI network không được thay đổi')
+    if target == STAGING_AI:
+        require(new.config['networks']['staging-ai']['name']=='supportflow-staging-ai-network',
+                'AI Runtime Staging dùng sai network')
+    ai_network = 'supportflow-staging-ai-network' if target in ('staging', STAGING_AI) else 'supportflow-ai-network'
+    if target == STAGING_AI:
+        try:
+            run('docker','network','inspect',ai_network)
+        except subprocess.CalledProcessError:
+            run('docker','network','create','--driver','bridge','--internal',ai_network)
+    require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true' and
+            run('docker','network','inspect','-f','{{.Driver}}',ai_network).strip()=='bridge',
+            'AI network phải là internal bridge network')
     gateway = None
     if not ai:
-        shared_ai(run,new.manifest)
+        if target == 'staging':
+            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+        else:
+            shared_ai(run,new.manifest)
         if previous:
             compare_foundation(previous,new)
         gateway = Gateway(target,run)
         gateway.check(root,new.config,bool(previous),approval['nginx_sha256'])
     new.compose('pull')
     if not ai:
-        shared_ai(run,new.manifest)
-    record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity)
+        if target == 'staging':
+            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+        else:
+            shared_ai(run,new.manifest)
+    record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
+                   ai=new.manifest['images']['ai-service'] if ai else None)
     web = None if ai else approval['web']
     if not ai:
         require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
@@ -331,12 +431,14 @@ def deploy(target, archive, approval):
     phase('rolling')
 
     def finish():
+        if target == STAGING_AI:
+            new.smoke_staging_ai()
         if gateway and not previous:
             gateway.route(APIS)
             atomic(gateway.ready,b'ready\n',0o644)
         if gateway:
             gateway.probe(APIS)
-        timeout = min(120,run.end-time.monotonic())
+        timeout = min(360 if target == STAGING_AI else 120,run.end-time.monotonic())
         decision = dict(record,nonce=secrets.token_hex(32),deadline=time.time()+timeout,
                         web=web,ai=new.manifest['images']['ai-service'])
         phase('ready')
@@ -346,7 +448,10 @@ def deploy(target, archive, approval):
         require(read(ack)==dict(decision,result='success'),'Sai ACK')
         require(all(new.healthy(s) for s in services),'Lỗi sau smoke')
         if gateway:
-            shared_ai(run,new.manifest)
+            if target == 'staging':
+                staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+            else:
+                shared_ai(run,new.manifest)
             gateway.probe(APIS)
         atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
 
@@ -355,6 +460,8 @@ def deploy(target, archive, approval):
             if not replaced:
                 run.end = time.monotonic()+120
             require(all(previous.healthy(s) for s in services),'Không phục hồi được A')
+            if target == STAGING_AI:
+                previous.smoke_staging_ai()
             if gateway:
                 gateway.route(APIS)
                 gateway.probe(APIS)

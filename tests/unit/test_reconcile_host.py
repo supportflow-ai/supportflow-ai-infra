@@ -99,6 +99,30 @@ class HostReconcileTests(unittest.TestCase):
             self.assertTrue(self.pending.exists())
             self.swap.assert_not_called()
 
+    def test_staging_ai_runtime_reconciles_without_touching_web_alias(self):
+        owner = ['supportflow-ai/supportflow-ai-infra','staging-ai-runtime-deploy.yml',
+                 'staging-ai-runtime',9,1]
+        state = self.root/'staging-ai-runtime'
+        job = state/'runs'/sha(json.dumps(owner).encode())
+        job.mkdir(parents=True)
+        pending = state/'pending.json'
+        current = state/'current.json'
+        ai = 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'a' * 64
+        record = dict(owner=owner,before=None,after=None,baseline=None,phase='restored',
+                      id='stg-ai-1',sha256='b'*64,config_sha256='c'*64,ai=ai)
+        pending.write_text(json.dumps(record))
+        runtime, smoke = Mock(return_value=True), Mock(return_value=True)
+        alias, swap = Mock(side_effect=AssertionError('AI runtime must not change Web alias')), Mock()
+        result = reconcile_host(self.root,owner,runtime,alias,swap,smoke,self.root)
+        self.assertEqual(result,'verify')
+        self.assertFalse(pending.exists())
+        saved = json.loads((job/'result.json').read_text())
+        self.assertEqual(saved['phase'],'restored')
+        runtime.assert_called_once_with('staging-ai-runtime',None)
+        smoke.assert_called_once_with('staging-ai-runtime',None)
+        alias.assert_not_called()
+        swap.assert_not_called()
+
     def test_locked_host_waits(self):
         import fcntl
         with (self.root/'supportflow-release.lock').open('a') as handle:

@@ -37,7 +37,7 @@ class BundleTests(unittest.TestCase):
         from unittest.mock import patch
         import os
         for target in b.PROJECTS:
-            source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='ai-runtime' else 'example.env')
+            source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
             env = source.read_bytes()
             if target=='ai-runtime':
                 env = (
@@ -59,7 +59,7 @@ class BundleTests(unittest.TestCase):
                 with patch.object(h,'BASE',b.ROOT), patch.dict(os.environ,
                         {v:self.manifest['images'][k] for k,v in b.IMAGES.items()}):
                     version = h.Version(root,target,b.sha(data),h.Commands())
-                    self.assertTrue(version.image('ai-service' if target=='ai-runtime' else 'api-1').endswith(letter*64))
+                    self.assertTrue(version.image('ai-service' if target in ('ai-runtime','staging-ai-runtime') else 'api-1').endswith(letter*64))
 
     def test_foreign_image(self):
         self.manifest['images']['ai-service'] = 'other:latest'

@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       release_source:
-        description: 'Nguồn kích hoạt release; AI chỉ tạo candidate vì AI runtime đang dùng chung với Production'
+        description: 'Nguồn kích hoạt release; Staging AI Runtime được tách riêng, Production shared runtime không tự deploy'
         type: choice
         options:
           - application
@@ -94,6 +94,10 @@ jobs:
       database_image: ${{ steps.release.outputs.database_image }}
       web_image: ${{ steps.release.outputs.web_image }}
       ai_image: ${{ steps.release.outputs.ai_image }}
+      bundle_staging: ${{ steps.release.outputs.bundle_staging }}
+      bundle_production: ${{ steps.release.outputs.bundle_production }}
+      bundle_ai_runtime: ${{ steps.release.outputs.bundle_ai_runtime }}
+      bundle_staging_ai_runtime: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
     steps:
       - name: Checkout infrastructure at tested SHA
         uses: actions/checkout@v4
@@ -537,9 +541,18 @@ jobs:
           dir="artifacts/release/$RELEASE_ID"
           cp web-source.json "$dir/"
           if [[ -f staging-anchor.json ]]; then cp staging-anchor.json "$dir/"; fi
-          for project in staging production ai-runtime; do
+          for project in staging production ai-runtime staging-ai-runtime; do
             python3 scripts/release_bundle.py pack "$dir/release.json" "$project" "$dir/$project.tar.gz"
           done
+
+          python3 - <<'PY'
+          import hashlib, os, pathlib
+          root = pathlib.Path("artifacts/release", os.environ["RELEASE_ID"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for project in ("staging", "production", "ai-runtime", "staging-ai-runtime"):
+                  digest = hashlib.sha256((root / f"{project}.tar.gz").read_bytes()).hexdigest()
+                  print(f"bundle_{project.replace('-', '_')}={digest}", file=output)
+          PY
 
       - name: Upload immutable release candidate
         id: upload
@@ -549,6 +562,45 @@ jobs:
           path: artifacts/release/${{ steps.release.outputs.release_id }}/
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish Staging AI candidate pin
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_HASH: ${{ steps.upload.outputs.artifact-digest }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+          BUNDLE_STAGING: ${{ steps.release.outputs.bundle_staging }}
+          BUNDLE_PRODUCTION: ${{ steps.release.outputs.bundle_production }}
+          BUNDLE_AI_RUNTIME: ${{ steps.release.outputs.bundle_ai_runtime }}
+          BUNDLE_STAGING_AI_RUNTIME: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          pin = {
+              "repo": os.environ["GITHUB_REPOSITORY"],
+              "ref": os.environ["GITHUB_REF"],
+              "sha": os.environ["GITHUB_SHA"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "release_id": os.environ["RELEASE_ID"],
+              "artifact": {
+                  "id": int(os.environ["ARTIFACT_ID"]),
+                  "hash": os.environ["ARTIFACT_HASH"].removeprefix("sha256:"),
+              },
+              "bundles": {
+                  "staging": os.environ["BUNDLE_STAGING"],
+                  "production": os.environ["BUNDLE_PRODUCTION"],
+                  "ai-runtime": os.environ["BUNDLE_AI_RUNTIME"],
+                  "staging-ai-runtime": os.environ["BUNDLE_STAGING_AI_RUNTIME"],
+              },
+          }
+          print("Staging AI Runtime candidate pin (input to staging-ai-runtime-deploy.yml):")
+          print(json.dumps(pin, separators=(",", ":")))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Staging AI Runtime candidate pin\n\n")
+              summary.write("```json\n" + json.dumps(pin, indent=2) + "\n```\n")
+          PY
 
 
   isolated-smoke:
