@@ -86,7 +86,7 @@ if ! command -v aws >/dev/null 2>&1; then
     *) echo 'Unsupported EC2 architecture for AWS CLI v2' >&2; exit 1 ;;
   esac
   AWS_TMP="$(mktemp -d)"
-  trap 'rm -rf "${AWS_TMP:-}"' EXIT
+  trap 'rm -rf "${{AWS_TMP:-}}"' EXIT
   curl --fail --silent --show-error --location "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_ARCH.zip" -o "$AWS_TMP/awscliv2.zip"
   unzip -q "$AWS_TMP/awscliv2.zip" -d "$AWS_TMP"
   "$AWS_TMP/aws/install"
