@@ -380,7 +380,7 @@ def deploy(target, archive, approval):
         require(new.config['networks']['ai-runtime']['name']=='supportflow-ai-network',
                 'Production AI network không được thay đổi')
     if target == STAGING_AI:
-        require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
+        require(new.config['networks']['staging-ai']['name']=='supportflow-staging-ai-network',
                 'AI Runtime Staging dùng sai network')
     ai_network = 'supportflow-staging-ai-network' if target in ('staging', STAGING_AI) else 'supportflow-ai-network'
     if target == STAGING_AI:
