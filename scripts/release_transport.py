@@ -19,6 +19,11 @@ def location(project, commit, digest):
     return f'releases/{project}/{commit}/{digest}.tar.gz'
 
 
+def _aws(args):
+    return subprocess.run(args, timeout=120, check=True,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+
 def transfer(action, project, commit, digest, file):
     key = location(project,commit,digest)
     args = ['aws','s3api',action,'--bucket',os.environ['RELEASE_BUCKET'],
@@ -27,13 +32,29 @@ def transfer(action, project, commit, digest, file):
         meta = b.verify(file.read_bytes(),digest,project)
         b.require(meta['infra_sha']==commit,'Sai nguồn Infra')
         args.extend(['--if-none-match','*','--body',str(file)])
-    else:
-        b.require(action=='get-object' and not file.exists(),'Không ghi đè gói')
-        args.append(str(file))
-    subprocess.run(args,timeout=120,check=True,stdout=subprocess.DEVNULL)
-    if action=='get-object':
-        meta = b.verify(file.read_bytes(),digest,project)
-        b.require(meta['infra_sha']==commit,'Sai nguồn Infra')
+        try:
+            _aws(args)
+            return
+        except subprocess.CalledProcessError as exc:
+            # S3 conditional create is immutable. A 412 means the key already
+            # exists; accept it only after downloading and verifying its bytes.
+            error = (exc.stderr or '') + ' ' + str(exc.output or '')
+            if 'PreconditionFailed' not in error and '412' not in error:
+                raise
+        with tempfile.TemporaryDirectory(prefix='release-existing-') as tmp:
+            existing = Path(tmp) / 'existing.tar.gz'
+            download = ['aws','s3api','get-object','--bucket',os.environ['RELEASE_BUCKET'],
+                        '--expected-bucket-owner',os.environ['RELEASE_ACCOUNT_ID'],
+                        '--key',key,str(existing)]
+            _aws(download)
+            existing_meta = b.verify(existing.read_bytes(),digest,project)
+            b.require(existing_meta['infra_sha']==commit,'Bundle S3 hiện hữu sai nguồn Infra')
+        return
+    b.require(action=='get-object' and not file.exists(),'Không ghi đè gói')
+    args.append(str(file))
+    _aws(args)
+    meta = b.verify(file.read_bytes(),digest,project)
+    b.require(meta['infra_sha']==commit,'Sai nguồn Infra')
 
 
 def prepare(approval, work):
