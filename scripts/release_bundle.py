@@ -40,7 +40,9 @@ def compose(project):
 def paths(project):
     common = [compose(project), 'scripts/release_host.py', 'scripts/release_bundle.py',
               'scripts/release_gateway.py','scripts/release_decision.py']
-    if project in ('ai-runtime', 'staging-ai-runtime'):
+    if project == 'staging-ai-runtime':
+        return common + ['scripts/deploy_ai_runtime_ec2.sh', 'scripts/smoke_staging_ai_runtime.py']
+    if project == 'ai-runtime':
         return common + ['scripts/deploy_ai_runtime_ec2.sh']
     return common + ['scripts/deploy_release_ec2.sh', 'scripts/check_admin_count.sh',
                      'deploy/compose.gateway.yml', *STATIC]
