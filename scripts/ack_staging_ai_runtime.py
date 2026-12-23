@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Independent Staging AI smoke and ACK writer, invoked only through SSM."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+BASE = Path("/opt/supportflow-ai-infra")
+PROJECT = "staging-ai-runtime"
+WORKFLOW = "staging-ai-runtime-deploy.yml"
+REPO = "supportflow-ai/supportflow-ai-infra"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--release-id", required=True)
+    parser.add_argument("--bundle-sha256", required=True)
+    parser.add_argument("--run-id", required=True, type=int)
+    parser.add_argument("--run-attempt", required=True, type=int)
+    args = parser.parse_args()
+    if len(args.bundle_sha256) != 64 or any(c not in "0123456789abcdef" for c in args.bundle_sha256):
+        raise SystemExit("Invalid bundle digest")
+
+    owner = [REPO, WORKFLOW, PROJECT, args.run_id, args.run_attempt]
+    state = BASE / ".deploy-state" / PROJECT
+    job = state / "runs" / sha(json.dumps(owner).encode())
+    root = state / "releases" / args.release_id / args.bundle_sha256
+    ready_path = job / "ready.json"
+    result_path = job / "result.json"
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if ready_path.is_file():
+            break
+        if result_path.is_file():
+            raise SystemExit("Deployment completed without an ACK window")
+        time.sleep(2)
+    else:
+        raise SystemExit("Timed out waiting for Staging AI ready receipt")
+
+    ready = json.loads(ready_path.read_bytes())
+    if ready.get("owner") != owner or ready.get("ai") is None:
+        raise SystemExit("Staging AI ready receipt identity mismatch")
+
+    name = "supportflow-staging-ai-runtime-ai-service-1"
+    container = json.loads(subprocess.check_output(["docker", "inspect", name], text=True))[0]
+    if container["Config"]["Image"] != ready["ai"]:
+        raise SystemExit("Staging AI container digest differs from ready receipt")
+    network = container["NetworkSettings"]["Networks"].get("supportflow-staging-ai-network")
+    if not network or not network.get("IPAddress"):
+        raise SystemExit("Staging AI container is not on the dedicated network")
+    env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
+    token = env.get("SUPPORTFLOW_AI_SERVICE_TOKEN", "")
+    if len(token) < 32:
+        raise SystemExit("Staging AI service token is not configured")
+
+    smoke = root / "scripts" / "smoke_staging_ai_runtime.py"
+    subprocess.run(
+        [sys.executable, str(smoke)],
+        env={**os.environ, "STAGING_AI_BASE_URL": "http://" + network["IPAddress"] + ":8000",
+             "AI_STAGING_S2S_TOKEN": token},
+        check=True, timeout=240,
+    )
+
+    sys.path.insert(0, str(root / "scripts"))
+    from release_decision import deliver
+    deliver(job, {"ready": ready, "smoke": "success", "ai": ready["ai"]})
+    print("Staging AI independent smoke and ACK: SUCCESS")
+
+
+if __name__ == "__main__":
+    main()
