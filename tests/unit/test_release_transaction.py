@@ -36,7 +36,14 @@ class TransactionTests(unittest.TestCase):
         self.old.env.read_bytes.return_value = b'CONFIG=A'
         self.new = Mock(manifest=manifest)
         for v in (self.old,self.new):
-            v.config = dict(networks={'ai-runtime': {'name':'supportflow-staging-ai-network'}},volumes={},services={'postgres':{},'clamav':{}})
+            v.config = dict(
+                networks={'ai-runtime': {'name':'supportflow-staging-ai-network'}},
+                volumes={},
+                services={
+                    'postgres':{},'clamav':{},
+                    'api-1': {'environment': {'Ai__BearerToken': 'synthetic-staging-token'}},
+                },
+            )
             v.healthy.return_value = True
         self.gateway = Mock()
         self.commands = Mock()
