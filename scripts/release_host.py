@@ -162,6 +162,10 @@ class Version:
         if svc in APIS:
             ip = self.config['services'][svc]['networks']['proxy-ingress']['ipv4_address']
             require(c['NetworkSettings']['Networks'][self.project+'-ingress']['IPAddress']==ip,'Sai IP')
+        if self.target in ('staging','production') and svc in (*APIS, 'worker'):
+            ai_network = self.config['networks']['ai-runtime']['name']
+            require(ai_network in c['NetworkSettings']['Networks'],
+                    'Backend không tham gia đúng AI network')
         if c['State']['Status'] != 'running':
             return False
         if svc == 'worker':
