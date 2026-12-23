@@ -129,6 +129,18 @@ class Version:
     def image(self,svc):
         return self.config['services'][svc]['image']
 
+    def smoke_staging_ai(self):
+        require(self.target == STAGING_AI, 'Smoke chỉ áp dụng cho AI Staging')
+        container = json.loads(self.run('docker','inspect','supportflow-staging-ai-runtime-ai-service-1'))[0]
+        network = container['NetworkSettings']['Networks'].get('supportflow-staging-ai-network')
+        require(network and network.get('IPAddress'), 'Không tìm thấy IP AI Staging trên network riêng')
+        env = dict(item.split('=',1) for item in container['Config']['Env'] if '=' in item)
+        token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
+        require(len(token) >= 32, 'Thiếu Staging S2S token')
+        self.run('python3',str(self.root/'scripts/smoke_staging_ai_runtime.py'),
+                 extra={'STAGING_AI_BASE_URL':'http://'+network['IPAddress']+':8000',
+                        'AI_STAGING_S2S_TOKEN':token})
+
     def healthy(self,svc):
         name = f'{self.project}-{svc}-1'
         c = json.loads(self.run('docker','inspect',name))[0]
@@ -377,6 +389,8 @@ def deploy(target, archive, approval):
     phase('rolling')
 
     def finish():
+        if target == STAGING_AI:
+            new.smoke_staging_ai()
         if gateway and not previous:
             gateway.route(APIS)
             atomic(gateway.ready,b'ready\n',0o644)
@@ -404,6 +418,8 @@ def deploy(target, archive, approval):
             if not replaced:
                 run.end = time.monotonic()+120
             require(all(previous.healthy(s) for s in services),'Không phục hồi được A')
+            if target == STAGING_AI:
+                previous.smoke_staging_ai()
             if gateway:
                 gateway.route(APIS)
                 gateway.probe(APIS)
