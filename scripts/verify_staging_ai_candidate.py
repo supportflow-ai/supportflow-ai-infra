@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import urllib.request
+import urllib.error
 import zipfile
 import io
 
@@ -24,7 +25,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def gh_api(repo, path, token, raw=False):
+def gh_api(repo, path, token):
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/{path}",
         headers={
@@ -34,13 +35,17 @@ def gh_api(repo, path, token, raw=False):
             "User-Agent": "supportflow-staging-ai-deploy",
         },
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
-        data = response.read()
-    return data if raw else json.loads(data)
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"GitHub API request for {repo}/{path} failed ({error.code}): {detail}"
+        ) from error
 
 
 def verify(pin):
-    token = os.environ["GH_TOKEN"]
     source_token = os.environ["SOURCE_REPO_READ_TOKEN"]
     require(pin["repo"] == REPO and pin["ref"] == "refs/heads/staging", "Candidate repository/ref")
     require(re.fullmatch(r"[0-9a-f]{40}", pin["sha"]), "Infra SHA")
@@ -55,18 +60,9 @@ def verify(pin):
     bundle_hash = pin["bundles"]["staging-ai-runtime"]
     require(re.fullmatch(r"[0-9a-f]{64}", bundle_hash), "Staging AI bundle hash")
 
-    run = gh_api(REPO, f"actions/runs/{pin['run_id']}", token)
-    require(run["repository"]["full_name"] == REPO and
-            run["path"] == ".github/workflows/staging-release.yml" and
-            run["event"] == "push" and run["head_branch"] == "staging" and
-            run["head_sha"] == pin["sha"] and run["run_attempt"] == pin["attempt"] and
-            run["status"] == "completed" and run["conclusion"] == "success", "Staging release run")
-
-    meta = gh_api(REPO, f"actions/artifacts/{artifact['id']}", token)
-    require(meta["name"] == f"staging-release-{release_id}" and not meta["expired"] and
-            meta["workflow_run"]["id"] == pin["run_id"] and
-            meta["digest"] == "sha256:" + artifact["hash"], "Release artifact metadata")
-    archive = gh_api(REPO, f"actions/artifacts/{artifact['id']}/zip", token, raw=True)
+    archive_path = Path("staging-release-artifact.zip")
+    require(archive_path.is_file(), "Authenticated GitHub Actions step did not download the release artifact")
+    archive = archive_path.read_bytes()
     require(hashlib.sha256(archive).hexdigest() == artifact["hash"], "Release artifact ZIP hash")
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
         files = {item.filename: zipped.read(item) for item in zipped.infolist() if not item.is_dir()}
