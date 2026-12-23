@@ -45,7 +45,7 @@ jobs:
           AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           AI_STAGING_S2S_TOKEN: staging-ci-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           AI_EMBEDDING_CACHE_REVISION: ci-model-cache-v1
-        run: docker compose --env-file deploy/ai-staging-runtime.env.example -f deploy/compose.ai-staging-ec2.yml config --quiet
+        run: docker compose --env-file deploy/.env.staging-ai-runtime.example -f deploy/compose.ai-staging-ec2.yml config --quiet
 
       - name: Validate AWS S3 backup utility
         run: |
