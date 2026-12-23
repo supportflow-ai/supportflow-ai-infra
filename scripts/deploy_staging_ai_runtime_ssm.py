@@ -61,6 +61,7 @@ def wait(instance, region, command_id, timeout):
 def host_start_command():
     env = os.environ
     q = shlex.quote
+    py = json.dumps
     base = "/opt/supportflow-ai-infra"
     run_key = f"{env['RUN_ID']}-{env['RUN_ATTEMPT']}"
     work = f"{base}/.deploy-state/staging-ai-runtime/incoming/{run_key}"
@@ -103,18 +104,18 @@ import hashlib, json, os, stat, subprocess, sys
 from pathlib import Path
 import release_bundle
 archive, verified, approval_path = map(Path, sys.argv[1:])
-digest = {q(env['BUNDLE_SHA'])}
+digest = {py(env['BUNDLE_SHA'])}
 meta = release_bundle.verify(archive.read_bytes(), digest, "staging-ai-runtime", verified)
-if meta["infra_sha"] != {q(env['INFRA_SHA'])}:
+if meta["infra_sha"] != {py(env['INFRA_SHA'])}:
     raise SystemExit("Infra SHA mismatch")
 (verified / "payload.tar.gz").write_bytes(archive.read_bytes())
-base = Path({q(base)})
+base = Path({py(base)})
 state = base / ".deploy-state" / "staging-ai-runtime"
 current = state / "current.json"
 env_file = base / "deploy" / ".env.staging-ai-runtime"
 subprocess.run([
     sys.executable, str(verified / "scripts" / "bootstrap_staging_ai_runtime_env.py"),
-    str(base / "deploy" / ".env.staging"), str(env_file), {q(env['RELEASE_ID'])}
+    str(base / "deploy" / ".env.staging"), str(env_file), {py(env['RELEASE_ID'])}
 ], check=True)
 mode = stat.S_IMODE(env_file.stat().st_mode)
 if mode != 0o600:
@@ -137,7 +138,7 @@ approval = {{
     "schema_compatible": True,
     "sha256": digest,
     "infra_sha": meta["infra_sha"],
-    "release_id": {q(env['RELEASE_ID'])},
+    "release_id": {py(env['RELEASE_ID'])},
     "config_sha256": hashlib.sha256(env_file.read_bytes()).hexdigest(),
     "repo": "supportflow-ai/supportflow-ai-infra",
     "workflow": "staging-ai-runtime-deploy.yml",

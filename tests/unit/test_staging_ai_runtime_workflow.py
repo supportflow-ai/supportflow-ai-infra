@@ -119,5 +119,28 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("production", script.lower())
 
 
+    def test_host_start_command_embeds_valid_python_string_literals(self):
+        script_path = ROOT / "scripts/deploy_staging_ai_runtime_ssm.py"
+        env = {
+            "RUN_ID": "12345",
+            "RUN_ATTEMPT": "1",
+            "INFRA_SHA": "a" * 40,
+            "BUNDLE_SHA": "b" * 64,
+            "AWS_REGION": "ap-southeast-2",
+            "RELEASE_BUCKET": "release-bucket",
+            "RELEASE_ACCOUNT_ID": "123456789012",
+            "RELEASE_ID": "stg-12345-1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            module = runpy.run_path(str(script_path), run_name="staging_ai_ssm_literal_test")
+            command = module["host_start_command"]()
+        self.assertIn('digest = "b' + 'b' * 63 + '"', command)
+        self.assertIn('meta["infra_sha"] != "a' + 'a' * 39 + '"', command)
+        self.assertIn('base = Path("/opt/supportflow-ai-infra")', command)
+        self.assertIn('"release_id": "stg-12345-1"', command)
+        python_payload = command.split("<<'PY'\\n", 1)[1].split("\\nPY\\n", 1)[0]
+        compile(python_payload, "<generated-ssm-bootstrap>", "exec")
+
+
 if __name__ == "__main__":
     unittest.main()
