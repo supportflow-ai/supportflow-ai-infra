@@ -71,7 +71,7 @@ mkdir -m 700 "$WORK" "$WORK/bootstrap"
 trap 'status=$?; printf "failed\\n" > "$WORK/failed"; exit "$status"' ERR
 test -f "$BASE/deploy/.env.staging-ai-runtime"
 test "$(stat -c '%a' "$BASE/deploy/.env.staging-ai-runtime")" = 600
-aws s3api get-object --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
+aws s3api get-object --region {q(env['AWS_REGION'])} --bucket {q(env['RELEASE_BUCKET'])} --expected-bucket-owner {q(env['RELEASE_ACCOUNT_ID'])} --key {q(key)} "$ARCHIVE" >/dev/null
 printf '%s  %s\\n' {q(env['BUNDLE_SHA'])} "$ARCHIVE" | sha256sum -c -
 tar -xzf "$ARCHIVE" -C "$WORK/bootstrap"
 PYTHONPATH="$WORK/bootstrap/scripts" python3 - "$ARCHIVE" "$WORK/verified" "$WORK/approval.json" <<'PY'
