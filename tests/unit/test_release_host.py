@@ -128,7 +128,9 @@ class HostTests(unittest.TestCase):
         version = object.__new__(h.Version)
         version.project = "test"
         version.target = "staging"
-        version.config = dict(services=dict(worker=dict(image="digest")))
+        version.config = dict(networks={"ai-runtime": {"name": "supportflow-staging-ai-network"}},
+                              services=dict(worker=dict(image="digest")))
+        container["NetworkSettings"] = {"Networks": {"supportflow-staging-ai-network": {}}}
         container = dict(Id="new",Image="id",State=dict(Status="running",StartedAt="2026-01-01T00:00:00Z"),
                          Config=dict(Image="digest",Env=[],Labels={"com.docker.compose.project":"test",
                                                                   "com.docker.compose.service":"worker"}))
