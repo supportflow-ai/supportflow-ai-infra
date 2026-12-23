@@ -31,6 +31,25 @@ def request_json(path: str, payload: dict | None = None, *, profile: str | None 
         return json.loads(response.read())
 
 
+def expect_unauthorized(path: str, payload: dict) -> None:
+    for token in (None, "invalid-staging-token"):
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(
+            BASE_URL + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                raise RuntimeError(f"{path} accepted {'missing' if token is None else 'invalid'} token: HTTP {response.status}")
+        except urllib.error.HTTPError as error:
+            if error.code != 401:
+                raise RuntimeError(f"{path} returned HTTP {error.code} for unauthorized request") from None
+
+
 def wait_ready() -> None:
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -52,6 +71,7 @@ def smoke_classifiers() -> None:
         "title": "Lỗi VPN",
         "description": "Cisco AnyConnect không kết nối",
     }
+    expect_unauthorized("/v1/ticket-classifications", payload)
     for profile in ("rule", "ml"):
         result = request_json("/v1/ticket-classifications", payload, profile=profile)
         assert result["requestId"] == payload["requestId"], (profile, result)
@@ -77,6 +97,7 @@ def smoke_embedding() -> None:
         "title": title,
         "content": content,
     }
+    expect_unauthorized("/v1/knowledge-indexes:prepare", payload)
     first = request_json("/v1/knowledge-indexes:prepare", payload)
     second = request_json("/v1/knowledge-indexes:prepare", payload)
     assert first["sourceHash"] == payload["sourceHash"]
