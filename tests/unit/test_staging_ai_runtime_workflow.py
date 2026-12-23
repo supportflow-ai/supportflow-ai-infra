@@ -138,7 +138,7 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn('meta["infra_sha"] != "a' + 'a' * 39 + '"', command)
         self.assertIn('base = Path("/opt/supportflow-ai-infra")', command)
         self.assertIn('"release_id": "stg-12345-1"', command)
-        python_payload = command.split("<<'PY'\\n", 1)[1].split("\\nPY\\n", 1)[0]
+        python_payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(python_payload, "<generated-ssm-bootstrap>", "exec")
 
 
