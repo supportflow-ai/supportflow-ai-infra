@@ -137,10 +137,10 @@ class HostTests(unittest.TestCase):
         version.target = "staging"
         version.config = dict(networks={"ai-runtime": {"name": "supportflow-staging-ai-network"}},
                               services=dict(worker=dict(image="digest")))
-        container["NetworkSettings"] = {"Networks": {"supportflow-staging-ai-network": {}}}
         container = dict(Id="new",Image="id",State=dict(Status="running",StartedAt="2026-01-01T00:00:00Z"),
                          Config=dict(Image="digest",Env=[],Labels={"com.docker.compose.project":"test",
-                                                                  "com.docker.compose.service":"worker"}))
+                                                                  "com.docker.compose.service":"worker"}),
+                         NetworkSettings={"Networks": {"supportflow-staging-ai-network": {}}})
         for msg,ok in [("",False),("SLA sweep Failure:",False),("SLA sweep NoWork:",True)]:
             version.run = Mock(side_effect=[h.json.dumps([container]),"id",msg])
             with patch.object(h.time,"time",return_value=1900000000.0):
