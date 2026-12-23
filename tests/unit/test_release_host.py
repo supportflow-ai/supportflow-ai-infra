@@ -29,6 +29,36 @@ class HostTests(unittest.TestCase):
             version.provision_vector_extension()
         version.compose.assert_not_called()
 
+    def test_staging_ai_runtime_requires_immutable_image_and_private_network(self):
+        ref = 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'a' * 64
+        container = {
+            'Config': {
+                'Image': ref,
+                'Env': [
+                    'SUPPORTFLOW_AI_ENVIRONMENT=staging',
+                    'SUPPORTFLOW_AI_AUTH_ENABLED=true',
+                    'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=ml',
+                    'SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5',
+                    'SUPPORTFLOW_AI_SERVICE_TOKEN=' + 'x' * 48,
+                ],
+                'Labels': {
+                    'com.docker.compose.project': 'supportflow-staging-ai-runtime',
+                    'com.docker.compose.service': 'ai-service',
+                },
+            },
+            'Image': 'sha256:container',
+            'State': {'Health': {'Status': 'healthy'}},
+            'NetworkSettings': {'Networks': {'supportflow-staging-ai-network': {'IPAddress': '172.31.0.2'}}},
+        }
+        run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
+        h.staging_ai(run, {'images': {'ai-service': ref}})
+        run.assert_any_call('docker', 'inspect', 'supportflow-staging-ai-runtime-ai-service-1')
+        bad = dict(container)
+        bad['NetworkSettings'] = {'Networks': {'supportflow-ai-network': {}}}
+        run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
+        with self.assertRaises(ValueError):
+            h.staging_ai(run, {'images': {'ai-service': ref}})
+
     def test_ipam(self):
         self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])
