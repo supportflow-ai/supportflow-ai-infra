@@ -119,6 +119,14 @@ class Version:
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
                     'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env,
                     'Sai cấu hình AI Staging độc lập')
+        if target == 'staging':
+            for service in ('api-1','api-2','worker'):
+                env = self.config['services'][service]['environment']
+                require(env['Ai__Enabled']=='true' and env['KnowledgeIndex__Enabled']=='true' and
+                        env['Ai__Endpoint']=='http://ai-service:8000' and
+                        env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
+                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
+                        'Staging Backend chưa bật đủ AI/Knowledge Index hoặc sai token')
 
     def compose(self,*args):
         return self.run('docker','compose','--project-name',self.project,
@@ -220,7 +228,7 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def staging_ai(run, manifest):
+def staging_ai(run, manifest, expected_token=None):
     name = 'supportflow-staging-ai-runtime-ai-service-1'
     c = json.loads(run('docker','inspect',name))[0]
     ref = manifest['images']['ai-service']
@@ -233,6 +241,7 @@ def staging_ai(run, manifest):
             and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-staging-ai-runtime'
             and c['Config']['Labels'].get('com.docker.compose.service')=='ai-service'
             and set(networks)=={'supportflow-staging-ai-network'}, 'Sai AI Runtime Staging độc lập')
@@ -371,7 +380,7 @@ def deploy(target, archive, approval):
     gateway = None
     if not ai:
         if target == 'staging':
-            staging_ai(run,new.manifest)
+            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
             shared_ai(run,new.manifest)
         if previous:
@@ -426,7 +435,7 @@ def deploy(target, archive, approval):
         require(all(new.healthy(s) for s in services),'Lỗi sau smoke')
         if gateway:
             if target == 'staging':
-                staging_ai(run,new.manifest)
+                staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
             else:
                 shared_ai(run,new.manifest)
             gateway.probe(APIS)
