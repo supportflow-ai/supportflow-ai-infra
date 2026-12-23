@@ -21,6 +21,7 @@ def sha(data):
 
 
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-id", required=True)
     parser.add_argument("--bundle-sha256", required=True)
