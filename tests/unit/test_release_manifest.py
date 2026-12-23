@@ -356,9 +356,9 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
             self.assertEqual(config["Ai__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
+            self.assertEqual(config["KnowledgeIndex__Enabled"], "true")
             self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["Ai__Enabled"], "false")
+            self.assertEqual(config["Ai__Enabled"], "true")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 
