@@ -155,7 +155,7 @@ class Version:
         require(all(actual.get(k)==v for k,v in expected.items()), 'Sai cấu hình container')
         if svc in FOUNDATION:
             verify_storage(self.config,svc,c)
-        if self.target == STAGING_AI and svc == 'ai-service':
+        if getattr(self, 'target', None) == STAGING_AI and svc == 'ai-service':
             expected_networks = {self.config['networks'][n]['name'] for n in self.config['services'][svc]['networks']}
             require(set(c['NetworkSettings']['Networks']) == expected_networks,
                     'AI Staging nối sai network')
