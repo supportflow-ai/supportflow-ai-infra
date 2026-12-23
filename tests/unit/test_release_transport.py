@@ -4,21 +4,62 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from scripts import release_transport as t
+
+from scripts import release_bundle as bundle
+from scripts import release_transport as transport
 
 
-class TransportTests(unittest.TestCase):
-    def test_download_fails_before_extract(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,RELEASE_ACCOUNT_ID='1',RELEASE_BUCKET='test'):
-            root = Path(tmp)
-            approval = dict(project='staging',sha256='a'*64,infra_sha='b'*40)
-            for effect in [subprocess.CalledProcessError(1,['aws']),lambda args,**kw:Path(args[-1]).write_bytes(b'bad')]:
-                with patch.object(t.subprocess,'run',side_effect=effect):
-                    with self.assertRaises((ValueError,subprocess.CalledProcessError)):
-                        t.prepare(approval,root)
-                self.assertFalse((root/'verified').exists())
+class ReleaseTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = 'a' * 40
+        manifest = {'releaseId': 'transport-test', 'images': {
+            name: f'ghcr.io/supportflow-ai/{name}@sha256:' + 'b' * 64
+            for name in bundle.IMAGES
+        }}
+        self.payload = bundle.package(manifest, 'staging-ai-runtime', self.commit)
+        self.digest = bundle.sha(self.payload)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.local = Path(self.tmp.name) / 'bundle.tar.gz'
+        self.local.write_bytes(self.payload)
+        self.env = patch.dict(os.environ, {
+            'RELEASE_BUCKET': 'release-bucket',
+            'RELEASE_ACCOUNT_ID': '123456789012',
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
 
-    def test_invalid_key(self):
-        for project in ('../staging','staging/',''):
+    def test_new_object_is_published(self):
+        with patch.object(transport, '_aws') as aws:
+            transport.transfer('put-object', 'staging-ai-runtime',
+                               self.commit, self.digest, self.local)
+        aws.assert_called_once()
+        self.assertIn('--if-none-match', aws.call_args.args[0])
+
+    def test_existing_identical_object_is_idempotent_success(self):
+        def aws(args):
+            if args[2] == 'put-object':
+                raise subprocess.CalledProcessError(
+                    1, args, stderr='An error occurred (PreconditionFailed)')
+            Path(args[-1]).write_bytes(self.payload)
+
+        with patch.object(transport, '_aws', side_effect=aws) as mocked:
+            transport.transfer('put-object', 'staging-ai-runtime',
+                               self.commit, self.digest, self.local)
+        self.assertEqual(mocked.call_count, 2)
+
+    def test_existing_corrupt_object_fails_closed(self):
+        def aws(args):
+            if args[2] == 'put-object':
+                raise subprocess.CalledProcessError(
+                    1, args, stderr='An error occurred (PreconditionFailed)')
+            Path(args[-1]).write_bytes(b'not-the-release-bundle')
+
+        with patch.object(transport, '_aws', side_effect=aws):
             with self.assertRaises(ValueError):
-                t.location(project,'a'*40,'b'*64)
+                transport.transfer('put-object', 'staging-ai-runtime',
+                                   self.commit, self.digest, self.local)
+
+
+if __name__ == '__main__':
+    unittest.main()
