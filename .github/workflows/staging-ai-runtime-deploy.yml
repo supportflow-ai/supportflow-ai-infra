@@ -53,23 +53,111 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Discover candidate from successful Staging Release Candidate run
+      - name: Discover and authenticate Staging AI candidate with GitHub Actions API
         id: discover
-        if: github.event_name == 'push' || inputs.candidate == ''
+        uses: actions/github-script@v7
         env:
-          GH_TOKEN: ${{ github.token }}
           EXPECTED_INFRA_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          python3 scripts/discover_staging_ai_candidate.py
+          CANDIDATE_INPUT: ${{ inputs.candidate }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const expectedSha = process.env.EXPECTED_INFRA_SHA;
+            const supplied = process.env.CANDIDATE_INPUT || '';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            let pin;
+
+            if (supplied.trim()) {
+              try { pin = JSON.parse(supplied); }
+              catch (_) { core.setFailed('Candidate input is not valid JSON'); return; }
+            } else {
+              let selected = null;
+              for (let attempt = 1; attempt <= 180; attempt++) {
+                const response = await github.rest.actions.listWorkflowRuns({
+                  owner, repo, workflow_id: 'staging-release.yml',
+                  branch: 'staging', event: 'push', head_sha: expectedSha, per_page: 100
+                });
+                const matches = response.data.workflow_runs
+                  .filter(run => run.path === '.github/workflows/staging-release.yml'
+                    && run.head_branch === 'staging' && run.head_sha === expectedSha
+                    && run.event === 'push');
+                if (matches.length) {
+                  selected = matches[0];
+                  if (selected.status === 'completed') break;
+                }
+                core.info(`Waiting for Staging Release Candidate for ${expectedSha} (${attempt}/180)`);
+                await new Promise(resolve => setTimeout(resolve, 10000));
+              }
+              if (!selected || selected.status !== 'completed')
+                throw new Error('Staging Release Candidate did not complete for this Infra SHA');
+              if (selected.conclusion !== 'success')
+                throw new Error(`Staging Release Candidate failed: ${selected.conclusion}`);
+              pin = {
+                repo: `${owner}/${repo}`,
+                ref: 'refs/heads/staging',
+                sha: expectedSha,
+                run_id: selected.id,
+                attempt: selected.run_attempt,
+                release_id: `stg-${selected.id}-${selected.run_attempt}`
+              };
+            }
+
+            if (pin.repo !== `${owner}/${repo}` || pin.ref !== 'refs/heads/staging'
+                || pin.sha !== expectedSha || !Number.isInteger(pin.run_id)
+                || !Number.isInteger(pin.attempt)
+                || pin.release_id !== `stg-${pin.run_id}-${pin.attempt}`)
+              throw new Error('Candidate repository, ref, SHA, or run identity mismatch');
+
+            const runResponse = await github.rest.actions.getWorkflowRun({
+              owner, repo, run_id: pin.run_id
+            });
+            const run = runResponse.data;
+            if (run.path !== '.github/workflows/staging-release.yml'
+                || run.event !== 'push' || run.head_branch !== 'staging'
+                || run.head_sha !== expectedSha || run.run_attempt !== pin.attempt
+                || run.status !== 'completed' || run.conclusion !== 'success')
+              throw new Error('Candidate does not reference the successful Staging Release Candidate run');
+
+            const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
+              owner, repo, run_id: pin.run_id, per_page: 100
+            });
+            const expectedName = `staging-release-${pin.release_id}`;
+            const artifacts = artifactsResponse.data.artifacts.filter(item =>
+              item.name === expectedName && !item.expired
+              && item.workflow_run?.id === pin.run_id);
+            if (artifacts.length !== 1)
+              throw new Error(`Expected exactly one unexpired artifact ${expectedName}; found ${artifacts.length}`);
+            const artifact = artifacts[0];
+            const digest = artifact.digest || '';
+            if (!/^sha256:[0-9a-f]{64}$/.test(digest))
+              throw new Error('GitHub artifact does not expose a valid SHA-256 digest');
+            if (pin.artifact && (pin.artifact.id !== artifact.id
+                || pin.artifact.hash !== digest.slice(7)))
+              throw new Error('Candidate artifact pin does not match GitHub metadata');
+
+            const download = await github.rest.actions.downloadArtifact({
+              owner, repo, artifact_id: artifact.id, archive_format: 'zip'
+            });
+            const archive = Buffer.from(download.data);
+            const actualHash = crypto.createHash('sha256').update(archive).digest('hex');
+            if (actualHash !== digest.slice(7))
+              throw new Error('Downloaded Staging release artifact SHA-256 mismatch');
+
+            pin.artifact = { id: artifact.id, hash: actualHash };
+            fs.writeFileSync('staging-release-artifact.zip', archive);
+            core.setOutput('candidate', JSON.stringify(pin));
+            await core.summary.addHeading('Authenticated Staging AI candidate')
+              .addCodeBlock(JSON.stringify(pin, null, 2), 'json').write();
 
       - name: Verify Staging AI candidate and CI-built model image
         id: candidate
         env:
-          GH_TOKEN: ${{ github.token }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
           EXPECTED_INFRA_SHA: ${{ github.sha }}
-          CANDIDATE: ${{ inputs.candidate != '' && inputs.candidate || steps.discover.outputs.candidate }}
+          CANDIDATE: ${{ steps.discover.outputs.candidate }}
         run: |
           set -euo pipefail
           test -n "$SOURCE_REPO_READ_TOKEN" || {
