@@ -129,12 +129,21 @@ def host_ack_command():
     base = "/opt/supportflow-ai-infra"
     release_root = f"{base}/.deploy-state/staging-ai-runtime/releases/{env['RELEASE_ID']}/{env['BUNDLE_SHA']}"
     ack = f"{release_root}/scripts/ack_staging_ai_runtime.py"
+    state = f"{base}/.deploy-state/staging-ai-runtime"
     return f"""set -euo pipefail
 ACK={q(ack)}
-for attempt in $(seq 1 150); do
-  if [ -f "$ACK" ]; then break; fi
+JOB_HASH="$(python3 -c 'import hashlib,json; print(hashlib.sha256(json.dumps([{q('supportflow-ai/supportflow-ai-infra')},{q('staging-ai-runtime-deploy.yml')},{q('staging-ai-runtime')},{int(env['RUN_ID'])},{int(env['RUN_ATTEMPT'])}]).encode()).hexdigest())')"
+READY={q(state)}/runs/"$JOB_HASH"/ready.json
+PENDING={q(state)}/pending.json
+for attempt in $(seq 1 300); do
+  if [ -f "$READY" ]; then break; fi
+  if [ -f "$PENDING" ] && python3 -c 'import json,sys; raise SystemExit(0 if json.load(open(sys.argv[1])).get("phase")=="restored" else 1)' "$PENDING"; then
+    echo 'Staging AI deployment rolled back before ACK' >&2
+    exit 1
+  fi
   sleep 2
 done
+test -f "$READY"
 test -f "$ACK"
 python3 "$ACK" --release-id {q(env['RELEASE_ID'])} --bundle-sha256 {q(env['BUNDLE_SHA'])} --run-id {int(env['RUN_ID'])} --run-attempt {int(env['RUN_ATTEMPT'])}
 """
@@ -147,18 +156,18 @@ def main():
     if any(not env.get(key) for key in required):
         raise SystemExit("Missing Staging AI SSM deployment input")
     instance, region = env["EC2_INSTANCE_ID"], env["AWS_REGION"]
-    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [host_start_command()], 600)
+    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [host_start_command()], 900)
     ack_id = None
     ack_error = None
     try:
         ack_id = send(instance, region, "SupportFlow Staging AI independent smoke and ACK",
-                      [host_ack_command()], 600)
-        wait(instance, region, ack_id, 590)
+                      [host_ack_command()], 900)
+        wait(instance, region, ack_id, 890)
     except Exception as error:
         ack_error = error
     deploy_error = None
     try:
-        wait(instance, region, deploy_id, 650)
+        wait(instance, region, deploy_id, 950)
     except Exception as error:
         deploy_error = error
     if ack_error:
