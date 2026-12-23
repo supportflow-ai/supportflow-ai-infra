@@ -91,7 +91,7 @@ docker compose --env-file deploy/.env.staging-ai-runtime -f deploy/compose.ai-st
 docker compose --env-file deploy/.env.staging --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml config --quiet
 ```
 
-Sau khi P0 release gate được chủ dự án mở và candidate có đầy đủ evidence, khởi động Runtime Staging riêng trước, xác minh `/health/ready` trả `{"status":"ready","classifiers":["ml","rule"]}` và `/health/embedding` trả ready, rồi mới recreate Staging API/Worker bằng đúng release manifest và env đã preflight. Không chạy `down`, `down -v`, không recreate Production và không sửa cấu hình Production.
+Việc tạo network, pull image, khởi động Runtime, smoke và rollback do workflow `staging-ai-runtime-deploy.yml` thực hiện trong một release transaction. Các lệnh Compose bên dưới chỉ dùng preflight `config --quiet`; không chạy `up`, `down` hoặc recreate container thủ công. Backend API/Worker sẽ được chuyển trong một rollout riêng sau khi AI Runtime Staging đã commit.
 
 Runtime smoke chạy từ một container tạm gắn vào network Staging (script không in token):
 
