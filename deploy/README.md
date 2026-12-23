@@ -80,9 +80,11 @@ Trong `.env.staging` của Backend release, đặt:
 
 ```dotenv
 AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network
+AI_ENABLED=true
+KNOWLEDGE_INDEX_ENABLED=true
 ```
 
-Không đặt biến này trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại. Endpoint vẫn là `http://ai-service:8000`, token Staging phải khớp `AI_STAGING_S2S_TOKEN` của runtime Staging.
+`AI_S2S_BEARER_TOKEN` phải khớp chính xác `AI_STAGING_S2S_TOKEN` trong env Runtime Staging; `Ai__Endpoint` và `KnowledgeIndex__Endpoint` cùng trỏ `http://ai-service:8000`. Release Host sẽ từ chối Backend Staging nếu một trong hai capability bị tắt hoặc token lệch. Không đặt `AI_RUNTIME_NETWORK_NAME` trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại.
 
 Preflight cấu hình (không thay đổi container):
 
