@@ -45,8 +45,8 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          username: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
+          password: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
 
       - name: Discover and authenticate Staging AI candidate with GitHub Actions API
         id: discover
