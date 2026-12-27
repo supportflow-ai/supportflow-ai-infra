@@ -82,13 +82,23 @@ jobs:
               raise SystemExit(f"Timed out waiting for Backend CI staging@{sha}")
           PY
 
-      - name: Set up Docker Buildx and login to GHCR
+      - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+      - name: Require cross-repository GHCR read credentials
+        env:
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GHCR_READ_TOKEN" || {
+            echo "::error::GHCR_READ_TOKEN is required; GITHUB_TOKEN from Infra cannot be assumed to read Backend packages."
+            exit 1
+          }
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_READ_USER || github.actor }}
-          password: ${{ secrets.GHCR_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
+          password: ${{ secrets.GHCR_READ_TOKEN }}
 
       - name: Resolve immutable Backend image digests from exact SHA tags
         id: resolve
@@ -102,7 +112,7 @@ jobs:
             local tag="ghcr.io/supportflow-ai/${image}:sha-${SOURCE_SHA}"
             local digest=""
             for attempt in $(seq 1 30); do
-              if docker buildx imagetools inspect "$tag" > inspect.txt 2>/dev/null; then
+              if docker buildx imagetools inspect "$tag" > inspect.txt 2>inspect.err; then
                 digest="$(awk '/^Digest: sha256:/ {print $2; exit}' inspect.txt)"
                 if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
                   printf '%s\n' "ghcr.io/supportflow-ai/${image}@${digest}"
@@ -112,7 +122,8 @@ jobs:
               echo "Waiting for $tag ($attempt/30)" >&2
               sleep 10
             done
-            echo "::error::Cannot resolve immutable digest for $tag"
+            echo "::error::Cannot resolve immutable digest for $tag; last registry response:"
+            cat inspect.err >&2 || true
             return 1
           }
           API_IMAGE="$(resolve_digest servicedesk-api)"
