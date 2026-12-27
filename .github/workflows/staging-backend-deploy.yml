@@ -11,7 +11,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: supportflow-staging-backend-deploy
+  group: supportflow-staging-ec2-deploy
   cancel-in-progress: false
 
 jobs:
