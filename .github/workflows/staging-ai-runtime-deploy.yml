@@ -1,12 +1,10 @@
 name: Staging AI Runtime Deploy (Staging Only)
 
 on:
-  push:
-    branches: [staging]
   workflow_dispatch:
     inputs:
       candidate:
-        description: 'Candidate JSON from the Staging Release Candidate run summary (optional; auto-discovered if blank)'
+        description: 'AI-only candidate JSON from staging-ai-candidate.yml (optional; auto-discovered if blank)'
         type: string
         required: false
       confirm_staging_ai:
@@ -23,10 +21,7 @@ concurrency:
 
 jobs:
   deploy-staging-ai-runtime:
-    if: >-
-      (github.event_name == 'push' && vars.STAGING_AI_DEPLOY_ENABLED == 'true') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' &&
-       inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI')
+    if: github.ref == 'refs/heads/staging' && inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI'
     name: Deploy isolated Staging AI Runtime through SSM
     environment: staging
     runs-on: ubuntu-24.04
@@ -68,11 +63,10 @@ jobs:
             const supplied = process.env.CANDIDATE_INPUT || '';
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const isPush = context.eventName === 'push';
-            const workflowId = isPush ? 'staging-release.yml' : 'staging-ai-candidate.yml';
-            const workflowPath = isPush ? '.github/workflows/staging-release.yml' : '.github/workflows/staging-ai-candidate.yml';
-            const artifactPrefix = isPush ? 'staging-release-' : 'staging-ai-release-';
-            const expectedEvent = isPush ? 'push' : 'workflow_dispatch';
+            const workflowId = 'staging-ai-candidate.yml';
+            const workflowPath = '.github/workflows/staging-ai-candidate.yml';
+            const artifactPrefix = 'staging-ai-release-';
+            const expectedEvent = 'workflow_dispatch';
             let pin;
 
             if (supplied.trim()) {
