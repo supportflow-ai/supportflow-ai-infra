@@ -21,7 +21,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: supportflow-production-deploy
+  group: supportflow-production-ec2-deploy
   cancel-in-progress: false
 
 jobs:
