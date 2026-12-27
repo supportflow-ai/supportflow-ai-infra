@@ -202,6 +202,7 @@ jobs:
         env:
           WEB_SOURCE: ${{ inputs.web_source || steps.web_source.outputs.web_source }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          SOURCE_REPO_ACTIONS_READ_TOKEN: ${{ secrets.SOURCE_REPO_ACTIONS_READ_TOKEN }}
         run: |
           set -euo pipefail
           test -n "$WEB_SOURCE"
@@ -625,6 +626,7 @@ jobs:
       - name: Verify Web pair and run infra smoke
         env:
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          SOURCE_REPO_ACTIONS_READ_TOKEN: ${{ secrets.SOURCE_REPO_ACTIONS_READ_TOKEN }}
           TEST_DAEMON_ID: ${{ vars.ISOLATED_DOCKER_ID }}
           ARTIFACT_ID: ${{ needs.build-publish-release.outputs.artifact_id }}
           ARTIFACT_HASH: ${{ needs.build-publish-release.outputs.artifact_hash }}
