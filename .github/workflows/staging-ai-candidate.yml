@@ -115,17 +115,32 @@ jobs:
           TAG="ghcr.io/supportflow-ai/ai-service:sha-$SOURCE_SHA"
           for attempt in $(seq 1 30); do
             if docker buildx imagetools inspect "$TAG" > inspect.txt 2>inspect.err; then
-              DIGEST="$(awk '/^Digest: sha256:/ {print $2; exit}' inspect.txt)"
+              # Parse the digest token without depending on exact Buildx formatting.
+              DIGEST="$(grep -Eo 'sha256:[0-9a-f]{64}' inspect.txt | head -n 1 || true)"
               if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
                 echo "ai_image=ghcr.io/supportflow-ai/ai-service@$DIGEST" >> "$GITHUB_OUTPUT"
                 exit 0
+              fi
+              echo "::warning::Registry inspect succeeded but no SHA-256 digest was parsed for $TAG."
+              sed -n '1,80p' inspect.txt >&2 || true
+            else
+              inspect_status=$?
+              echo "Registry inspect failed for $TAG (exit $inspect_status)." >&2
+              sed -n '1,80p' inspect.err >&2 || true
+              sed -n '1,80p' inspect.txt >&2 || true
+              if grep -Eqi 'unauthorized|denied|forbidden|403' inspect.err inspect.txt; then
+                echo "::error::GHCR denied read access to $TAG. Verify SOURCE_REPO_READ_TOKEN has read:packages and package access."
+                exit 1
               fi
             fi
             echo "Waiting for immutable AI image $TAG ($attempt/30)"
             sleep 10
           done
-          echo "::error::Could not resolve AI image digest for $TAG; last registry response:"
-          cat inspect.err >&2 || true
+          echo "::error::Could not resolve AI image digest for $TAG after 30 attempts."
+          echo "Last registry stdout:" >&2
+          sed -n '1,120p' inspect.txt >&2 || true
+          echo "Last registry stderr:" >&2
+          sed -n '1,120p' inspect.err >&2 || true
           exit 1
 
       - name: Assemble AI-only manifest and verified deployment bundle
