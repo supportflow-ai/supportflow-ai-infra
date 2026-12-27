@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import urllib.request
 import urllib.error
 import zipfile
@@ -79,16 +80,30 @@ def verify(pin):
     image = release["images"]["ai-service"]
     require(re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image),
             "AI image digest")
+    require(lock.get("digests", {}).get("ai-service") == image.rsplit("@", 1)[1],
+            "AI image digest does not match sources.lock.json")
     ai_sha = release["sources"]["ai-service"]
 
-    ai_runs = gh_api(AI_REPO,
-        f"actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha={ai_sha}",
-        source_token)
-    require(any(item.get("path") == ".github/workflows/ci.yml" and
-                item.get("head_branch") == "staging" and item.get("event") == "push" and
-                item.get("head_sha") == ai_sha and item.get("status") == "completed" and
-                item.get("conclusion") == "success"
-                for item in ai_runs.get("workflow_runs", [])), "AI Service CI did not pass for locked SHA")
+    ai_ci_path = f"actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha={ai_sha}"
+    ai_ci_passed = False
+    for attempt in range(1, 181):
+        ai_runs = gh_api(AI_REPO, ai_ci_path, source_token)
+        matching = [
+            item for item in ai_runs.get("workflow_runs", [])
+            if item.get("path") == ".github/workflows/ci.yml"
+            and item.get("head_branch") == "staging"
+            and item.get("event") == "push"
+            and item.get("head_sha") == ai_sha
+        ]
+        completed = [item for item in matching if item.get("status") == "completed"]
+        if completed:
+            require(completed[0].get("conclusion") == "success",
+                    f"AI Service CI failed for locked SHA: {completed[0].get('conclusion')}")
+            ai_ci_passed = True
+            break
+        print(f"Waiting for AI Service CI to finish for {ai_sha} ({attempt}/180)")
+        time.sleep(10)
+    require(ai_ci_passed, "Timed out waiting for AI Service CI for locked SHA")
 
     bundle_meta = release_bundle.verify(bundle, bundle_hash, "staging-ai-runtime")
     require(bundle_meta["infra_sha"] == pin["sha"] and
