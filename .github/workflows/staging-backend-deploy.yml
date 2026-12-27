@@ -109,7 +109,7 @@ jobs:
                   return 0
                 fi
               fi
-              echo "Waiting for $tag ($attempt/30)"
+              echo "Waiting for $tag ($attempt/30)" >&2
               sleep 10
             done
             echo "::error::Cannot resolve immutable digest for $tag"
