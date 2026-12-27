@@ -93,7 +93,7 @@ jobs:
           rid = os.environ.get("INPUT_RELEASE_ID", "").strip()
           mapping = {}
           if rid:
-              if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", rid):
+              if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit("release_id không hợp lệ.")
               manifest_path = pathlib.Path("releases") / rid / "release.json"
               if not manifest_path.is_file():
