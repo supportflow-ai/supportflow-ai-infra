@@ -217,9 +217,9 @@ jobs:
           REMOTE_SCRIPT="$(cat <<REMOTE
           set -euo pipefail
           TMP_SCRIPT="/tmp/deploy_backend_staging_${GITHUB_RUN_ID}.sh"
-          trap 'rm -f "${TMP_SCRIPT}"' EXIT
-          echo "${SCRIPT_B64}" | base64 -d > "${TMP_SCRIPT}"
-          chmod 700 "${TMP_SCRIPT}"
+          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
+          echo "${SCRIPT_B64}" | base64 -d > "\${TMP_SCRIPT}"
+          chmod 700 "\${TMP_SCRIPT}"
           export DEPLOY_ENV="staging"
           export RELEASE_ID="${RELEASE_ID}"
           export API_IMAGE="${API_IMAGE}"
@@ -228,7 +228,7 @@ jobs:
           export HEALTH_URL="${HEALTH_URL}"
           export GHCR_READ_USER="${GHCR_READ_USER}"
           export GHCR_READ_TOKEN="${GHCR_READ_TOKEN}"
-          bash "${TMP_SCRIPT}"
+          bash "\${TMP_SCRIPT}"
           REMOTE
           )"
           PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
