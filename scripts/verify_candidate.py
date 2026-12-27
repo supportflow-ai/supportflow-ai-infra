@@ -30,7 +30,11 @@ def digest(data):
 
 
 def api(repo, path, raw=False):
-    token = os.environ["SOURCE_REPO_READ_TOKEN" if repo == WEB else "GH_TOKEN"]
+    if repo == WEB:
+        token = os.environ.get("SOURCE_REPO_ACTIONS_READ_TOKEN", "")
+        require(bool(token), "SOURCE_REPO_ACTIONS_READ_TOKEN is required for Web Actions artifact download")
+    else:
+        token = os.environ["GH_TOKEN"]
     data = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/{path}"],
                                    env={"GH_TOKEN": token, "PATH": os.environ["PATH"], "HOME": os.environ["HOME"]})
     return data if raw else json.loads(data)
