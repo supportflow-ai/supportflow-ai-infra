@@ -78,12 +78,12 @@ jobs:
               for (let attempt = 1; attempt <= 180; attempt++) {
                 const response = await github.rest.actions.listWorkflowRuns({
                   owner, repo, workflow_id: 'staging-release.yml',
-                  branch: 'staging', event: 'push', head_sha: expectedSha, per_page: 100
+                  branch: 'staging', event: 'workflow_dispatch', head_sha: expectedSha, per_page: 100
                 });
                 const matches = response.data.workflow_runs
                   .filter(run => run.path === '.github/workflows/staging-release.yml'
                     && run.head_branch === 'staging' && run.head_sha === expectedSha
-                    && run.event === 'push');
+                    && run.event === 'workflow_dispatch');
                 if (matches.length) {
                   selected = matches[0];
                   if (selected.status === 'completed') break;
@@ -116,7 +116,7 @@ jobs:
             });
             const run = runResponse.data;
             if (run.path !== '.github/workflows/staging-release.yml'
-                || run.event !== 'push' || run.head_branch !== 'staging'
+                || run.event !== 'workflow_dispatch' || run.head_branch !== 'staging'
                 || run.head_sha !== expectedSha || run.run_attempt !== pin.attempt
                 || run.status !== 'completed' || run.conclusion !== 'success')
               throw new Error('Candidate does not reference the successful Staging Release Candidate run');
