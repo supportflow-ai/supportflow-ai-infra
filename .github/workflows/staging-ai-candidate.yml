@@ -1,0 +1,201 @@
+name: Staging AI Runtime Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Exact AI Service Staging commit whose CI and image must be verified'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: supportflow-staging-ai-candidate
+  cancel-in-progress: false
+
+jobs:
+  build-ai-candidate:
+    name: Verify AI CI and package AI-only immutable runtime bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      release_id: ${{ steps.bundle.outputs.release_id }}
+      ai_image: ${{ steps.bundle.outputs.ai_image }}
+      bundle_sha256: ${{ steps.bundle.outputs.bundle_sha256 }}
+    steps:
+      - name: Checkout trusted Infra scripts at dispatched SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate Infra branch and AI source SHA
+        id: source
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/staging" ]] || {
+            echo "::error::Staging AI candidate must run from Infra staging."
+            exit 1
+          }
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::source_sha must be a full 40-character SHA."
+            exit 1
+          }
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for successful AI Staging CI on exact SHA
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          sha = os.environ["SOURCE_SHA"]
+          token = os.environ["SOURCE_REPO_READ_TOKEN"]
+          if not token:
+              raise SystemExit("SOURCE_REPO_READ_TOKEN is required")
+          url = f"https://api.github.com/repos/supportflow-ai/ai-service/actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha={sha}&per_page=100"
+          for attempt in range(1, 181):
+              request = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + token,
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  runs = json.load(response).get("workflow_runs", [])
+              matches = [r for r in runs if r.get("path") == ".github/workflows/ci.yml"
+                         and r.get("head_branch") == "staging" and r.get("event") == "push"
+                         and r.get("head_sha") == sha]
+              completed = [r for r in matches if r.get("status") == "completed"]
+              if completed:
+                  if completed[0].get("conclusion") != "success":
+                      raise SystemExit(f"AI CI failed for staging@{sha}: {completed[0].get('conclusion')}")
+                  print(f"AI CI passed for {sha}: run {completed[0]['id']}")
+                  break
+              print(f"Waiting for AI CI staging@{sha} ({attempt}/180)")
+              time.sleep(10)
+          else:
+              raise SystemExit(f"Timed out waiting for AI CI staging@{sha}")
+          PY
+
+      - name: Set up Docker Buildx and login to GHCR
+        uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ vars.GHCR_READ_USER || github.actor }}
+          password: ${{ secrets.GHCR_READ_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Resolve immutable AI image digest from exact SHA tag
+        id: image
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="ghcr.io/supportflow-ai/ai-service:sha-$SOURCE_SHA"
+          for attempt in $(seq 1 30); do
+            if docker buildx imagetools inspect "$TAG" > inspect.txt 2>/dev/null; then
+              DIGEST="$(awk '/^Digest: sha256:/ {print $2; exit}' inspect.txt)"
+              if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "ai_image=ghcr.io/supportflow-ai/ai-service@$DIGEST" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            echo "Waiting for immutable AI image $TAG ($attempt/30)"
+            sleep 10
+          done
+          echo "::error::Could not resolve AI image digest for $TAG"
+          exit 1
+
+      - name: Assemble AI-only manifest and verified deployment bundle
+        id: bundle
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          AI_IMAGE: ${{ steps.image.outputs.ai_image }}
+          RELEASE_ID: stg-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "artifacts/release/$RELEASE_ID"
+          export RELEASE_ID
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          root = pathlib.Path("artifacts/release") / os.environ["RELEASE_ID"]
+          sha = os.environ["SOURCE_SHA"]
+          image = os.environ["AI_IMAGE"]
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit("Invalid AI source SHA")
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+              raise SystemExit("AI image must be pinned by digest")
+          release = {
+              "schemaVersion": 1,
+              "releaseId": os.environ["RELEASE_ID"],
+              "sources": {"ai-service": sha},
+              "images": {"ai-service": image},
+          }
+          digest = image.rsplit("@", 1)[1]
+          lock = {"aiService": sha, "digests": {"ai-service": digest}}
+          (root / "release.json").write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
+          (root / "sources.lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+          PY
+          python3 scripts/release_bundle.py pack \
+            "artifacts/release/$RELEASE_ID/release.json" \
+            staging-ai-runtime \
+            "artifacts/release/$RELEASE_ID/staging-ai-runtime.tar.gz"
+          BUNDLE_SHA="$(sha256sum "artifacts/release/$RELEASE_ID/staging-ai-runtime.tar.gz" | awk '{print $1}')"
+          {
+            echo "release_id=$RELEASE_ID"
+            echo "ai_image=$AI_IMAGE"
+            echo "bundle_sha256=$BUNDLE_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload AI-only immutable candidate
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-ai-release-${{ steps.bundle.outputs.release_id }}
+          path: artifacts/release/${{ steps.bundle.outputs.release_id }}/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish authenticated candidate pin
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_HASH: ${{ steps.upload.outputs.artifact-digest }}
+          RELEASE_ID: ${{ steps.bundle.outputs.release_id }}
+          BUNDLE_SHA: ${{ steps.bundle.outputs.bundle_sha256 }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          pin = {
+              "repo": os.environ["GITHUB_REPOSITORY"],
+              "ref": os.environ["GITHUB_REF"],
+              "sha": os.environ["GITHUB_SHA"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "release_id": os.environ["RELEASE_ID"],
+              "artifact": {
+                  "id": int(os.environ["ARTIFACT_ID"]),
+                  "hash": os.environ["ARTIFACT_HASH"].removeprefix("sha256:"),
+              },
+              "bundles": {"staging-ai-runtime": os.environ["BUNDLE_SHA"]},
+              "ai_source_sha": os.environ["SOURCE_SHA"],
+          }
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## AI-only Staging candidate pin\n\n")
+              summary.write("```json\n" + json.dumps(pin, indent=2) + "\n```\n")
+          print(json.dumps(pin, separators=(",", ":")))
+          PY
