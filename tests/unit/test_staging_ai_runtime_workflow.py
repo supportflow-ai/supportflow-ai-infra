@@ -27,7 +27,7 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("github.rest.actions.listWorkflowRuns", workflow)
         self.assertIn("github.rest.actions.downloadArtifact", workflow)
         self.assertIn("actions: read", workflow)
-        self.assertIn("Downloaded Staging release artifact SHA-256 mismatch", workflow)
+        self.assertIn("Downloaded Staging AI candidate artifact SHA-256 mismatch", workflow)
         self.assertIn("scripts/verify_staging_ai_candidate.py", workflow)
         verifier = (ROOT / "scripts/verify_staging_ai_candidate.py").read_text(encoding="utf-8")
         self.assertIn("staging-release-artifact.zip", verifier)
