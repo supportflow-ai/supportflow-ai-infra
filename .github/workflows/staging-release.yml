@@ -603,6 +603,7 @@ jobs:
           PY
 
 
+
   isolated-smoke:
     needs: build-publish-release
     if: vars.ISOLATED_SMOKE_READY == 'true'

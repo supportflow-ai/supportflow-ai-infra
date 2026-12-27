@@ -61,6 +61,19 @@ class BundleTests(unittest.TestCase):
                     version = h.Version(root,target,b.sha(data),h.Commands())
                     self.assertTrue(version.image('ai-service' if target in ('ai-runtime','staging-ai-runtime') else 'api-1').endswith(letter*64))
 
+    def test_staging_ai_runtime_accepts_component_only_manifest(self):
+        manifest = {'releaseId': 'AI-only', 'images': {
+            'ai-service': 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'c'*64}}
+        data = b.package(manifest, 'staging-ai-runtime', 'a'*40)
+        meta = b.verify(data, b.sha(data), 'staging-ai-runtime')
+        self.assertEqual(meta['project'], 'staging-ai-runtime')
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            files = {m.name: archive.extractfile(m).read() for m in archive}
+        self.assertIn(b'AI_IMAGE=ghcr.io/supportflow-ai/ai-service@sha256:', files['images.env'])
+        self.assertNotIn(b'API_IMAGE=', files['images.env'])
+        with self.assertRaises(ValueError):
+            b.package(manifest, 'staging', 'a'*40)
+
     def test_foreign_image(self):
         self.manifest['images']['ai-service'] = 'other:latest'
         with self.assertRaises(ValueError):
