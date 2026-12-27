@@ -135,7 +135,7 @@ jobs:
           image = os.environ["AI_IMAGE"]
           if not re.fullmatch(r"[0-9a-f]{40}", sha):
               raise SystemExit("Invalid AI source SHA")
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
               raise SystemExit("AI image must be pinned by digest")
           release = {
               "schemaVersion": 1,
@@ -145,8 +145,8 @@ jobs:
           }
           digest = image.rsplit("@", 1)[1]
           lock = {"aiService": sha, "digests": {"ai-service": digest}}
-          (root / "release.json").write_text(json.dumps(release, indent=2) + "\\n", encoding="utf-8")
-          (root / "sources.lock.json").write_text(json.dumps(lock, indent=2) + "\\n", encoding="utf-8")
+          (root / "release.json").write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
+          (root / "sources.lock.json").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
           PY
           python3 scripts/release_bundle.py pack \
             "artifacts/release/$RELEASE_ID/release.json" \
@@ -195,7 +195,7 @@ jobs:
               "ai_source_sha": os.environ["SOURCE_SHA"],
           }
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("## AI-only Staging candidate pin\\n\\n")
-              summary.write("```json\\n" + json.dumps(pin, indent=2) + "\\n```\\n")
+              summary.write("## AI-only Staging candidate pin\n\n")
+              summary.write("```json\\n" + json.dumps(pin, indent=2) + "\n```\n")
           print(json.dumps(pin, separators=(",", ":")))
           PY
