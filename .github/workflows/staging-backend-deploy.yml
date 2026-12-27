@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: 'Exact Backend Staging commit whose CI must be deployed'
+        description: 'Exact Backend Staging commit whose CI and images must be verified'
         type: string
         required: true
 
@@ -15,158 +15,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate-candidate:
-    name: Verify Backend CI and immutable Staging candidate
+  validate-backend:
+    name: Verify Backend CI and immutable SHA-tagged images
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
-      actions: read
       contents: read
       packages: read
     outputs:
-      release_id: ${{ steps.verify.outputs.release_id }}
-      api_image: ${{ steps.verify.outputs.api_image }}
-      worker_image: ${{ steps.verify.outputs.worker_image }}
-      database_image: ${{ steps.verify.outputs.database_image }}
+      release_id: ${{ steps.resolve.outputs.release_id }}
+      api_image: ${{ steps.resolve.outputs.api_image }}
+      worker_image: ${{ steps.resolve.outputs.worker_image }}
+      database_image: ${{ steps.resolve.outputs.database_image }}
     steps:
-      - name: Validate source SHA
+      - name: Enforce Staging ref and validate source SHA
         id: source
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/staging" ]] || {
+            echo "::error::Staging Backend deployment must run from Infra staging."
+            exit 1
+          }
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo "::error::source_sha must be a full 40-character SHA."
             exit 1
           }
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Discover and authenticate exact Staging release candidate
-        id: discover
-        uses: actions/github-script@v7
-        env:
-          EXPECTED_INFRA_SHA: ${{ github.sha }}
-        with:
-          github-token: ${{ github.token }}
-          script: |
-            const fs = require('fs');
-            const crypto = require('crypto');
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const expectedSha = process.env.EXPECTED_INFRA_SHA;
-            let selected = null;
-            for (let attempt = 1; attempt <= 180; attempt++) {
-              const response = await github.rest.actions.listWorkflowRuns({
-                owner, repo, workflow_id: 'staging-release.yml',
-                branch: 'staging', event: 'workflow_dispatch',
-                head_sha: expectedSha, per_page: 100
-              });
-              const matches = response.data.workflow_runs
-                .filter(run => run.path === '.github/workflows/staging-release.yml'
-                  && run.head_branch === 'staging' && run.head_sha === expectedSha
-                  && run.event === 'workflow_dispatch')
-                .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-              if (matches.length) {
-                selected = matches[0];
-                if (selected.status === 'completed') break;
-              }
-              core.info(`Waiting for Staging candidate for Infra SHA ${expectedSha} (${attempt}/180)`);
-              await new Promise(resolve => setTimeout(resolve, 10000));
-            }
-            if (!selected || selected.status !== 'completed')
-              throw new Error('Staging release candidate did not complete');
-            if (selected.conclusion !== 'success')
-              throw new Error(`Staging release candidate failed: ${selected.conclusion}`);
-
-            const run = (await github.rest.actions.getWorkflowRun({owner, repo, run_id: selected.id})).data;
-            if (run.path !== '.github/workflows/staging-release.yml'
-                || run.event !== 'workflow_dispatch' || run.head_branch !== 'staging'
-                || run.head_sha !== expectedSha || run.status !== 'completed'
-                || run.conclusion !== 'success')
-              throw new Error('Candidate run identity/status mismatch');
-
-            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({
-              owner, repo, run_id: selected.id, per_page: 100
-            })).data.artifacts;
-            const expectedName = `staging-release-stg-${selected.id}-${selected.run_attempt}`;
-            const found = artifacts.filter(item => item.name === expectedName
-              && !item.expired && item.workflow_run?.id === selected.id);
-            if (found.length !== 1) throw new Error(`Expected one artifact ${expectedName}`);
-            const artifact = found[0];
-            const digest = artifact.digest || '';
-            if (!/^sha256:[0-9a-f]{64}$/.test(digest))
-              throw new Error('Candidate artifact has no valid SHA-256 digest');
-
-            const download = await github.rest.actions.downloadArtifact({
-              owner, repo, artifact_id: artifact.id, archive_format: 'zip'
-            });
-            const archive = Buffer.from(download.data);
-            const actual = crypto.createHash('sha256').update(archive).digest('hex');
-            if (actual !== digest.slice(7)) throw new Error('Candidate artifact ZIP hash mismatch');
-            fs.writeFileSync('staging-release-artifact.zip', archive);
-
-            const pin = {
-              repo: `${owner}/${repo}`, ref: 'refs/heads/staging',
-              sha: expectedSha, run_id: selected.id, attempt: selected.run_attempt,
-              release_id: `stg-${selected.id}-${selected.run_attempt}`,
-              artifact: {id: artifact.id, hash: actual}
-            };
-            core.setOutput('candidate', JSON.stringify(pin));
-            await core.summary.addHeading('Authenticated Backend Staging candidate')
-              .addCodeBlock(JSON.stringify(pin, null, 2), 'json').write();
-
-      - name: Verify Backend CI and source/image binding
-        id: verify
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          CANDIDATE: ${{ steps.discover.outputs.candidate }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, json, os, re, zipfile
-          from pathlib import Path
-          pin = json.loads(os.environ["CANDIDATE"])
-          with zipfile.ZipFile("staging-release-artifact.zip") as archive:
-              files = {item.filename: archive.read(item) for item in archive.infolist() if not item.is_dir()}
-          required = {"release.json", "sources.lock.json"}
-          if not required <= files.keys():
-              raise SystemExit("Candidate is missing release.json or sources.lock.json")
-          release = json.loads(files["release.json"])
-          lock = json.loads(files["sources.lock.json"])
-          source_sha = os.environ["SOURCE_SHA"]
-          if lock.get("backend") != source_sha:
-              raise SystemExit(f"Candidate Backend SHA mismatch: expected {source_sha}, got {lock.get('backend')}")
-          if release.get("sources", {}).get("ai-it-service-desk") != source_sha:
-              raise SystemExit("release.json Backend source does not match the requested CI SHA")
-          if release.get("releaseId") != pin["release_id"]:
-              raise SystemExit("Candidate release ID mismatch")
-          images = release.get("images", {})
-          digests = lock.get("digests", {})
-          outputs = {}
-          for name in ("servicedesk-api", "servicedesk-worker", "servicedesk-database"):
-              ref = images.get(name, "")
-              digest = digests.get(name, "")
-              if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-                  raise SystemExit(f"Invalid digest lock for {name}")
-              expected = f"ghcr.io/supportflow-ai/{name}@{digest}"
-              if ref != expected:
-                  raise SystemExit(f"Image reference does not match digest lock for {name}")
-              outputs[name] = ref
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              print(f"release_id={pin['release_id']}", file=out)
-              print(f"api_image={outputs['servicedesk-api']}", file=out)
-              print(f"worker_image={outputs['servicedesk-worker']}", file=out)
-              print(f"database_image={outputs['servicedesk-database']}", file=out)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              print(f"## Verified Backend candidate {pin['release_id']}", file=out)
-              print(f"- Backend SHA: {source_sha}", file=out)
-              for name, ref in outputs.items():
-                  print(f"- {name}: `{ref}`", file=out)
-          PY
-
-      - name: Require successful Backend CI for exact Staging SHA
+      - name: Wait for successful Backend CI on exact Staging SHA
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
@@ -177,6 +56,8 @@ jobs:
           import json, os, time, urllib.request
           sha = os.environ["SOURCE_SHA"]
           token = os.environ["SOURCE_REPO_READ_TOKEN"]
+          if not token:
+              raise SystemExit("SOURCE_REPO_READ_TOKEN is required")
           url = f"https://api.github.com/repos/supportflow-ai/ai-it-service-desk/actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha={sha}&per_page=100"
           for attempt in range(1, 181):
               request = urllib.request.Request(url, headers={
@@ -191,38 +72,72 @@ jobs:
                          and r.get("head_sha") == sha]
               completed = [r for r in matches if r.get("status") == "completed"]
               if completed:
-                  run = completed[0]
-                  if run.get("conclusion") != "success":
-                      raise SystemExit(f"Backend CI failed for staging@{sha}: {run.get('conclusion')}")
-                  print(f"Backend CI passed for {sha}: run {run['id']}")
+                  if completed[0].get("conclusion") != "success":
+                      raise SystemExit(f"Backend CI failed for staging@{sha}: {completed[0].get('conclusion')}")
+                  print(f"Backend CI passed for {sha}: run {completed[0]['id']}")
                   break
-              print(f"Waiting for Backend CI to finish for {sha} ({attempt}/180)")
+              print(f"Waiting for Backend CI staging@{sha} ({attempt}/180)")
               time.sleep(10)
           else:
               raise SystemExit(f"Timed out waiting for Backend CI staging@{sha}")
           PY
-      - name: Login to GHCR and verify immutable images
-        uses: docker/login-action@v3
+
+      - name: Set up Docker Buildx and login to GHCR
+        uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ vars.GHCR_READ_USER || github.actor }}
           password: ${{ secrets.GHCR_READ_TOKEN || secrets.GITHUB_TOKEN }}
-      - name: Inspect immutable image digests
+
+      - name: Resolve immutable Backend image digests from exact SHA tags
+        id: resolve
         env:
-          API_IMAGE: ${{ steps.verify.outputs.api_image }}
-          WORKER_IMAGE: ${{ steps.verify.outputs.worker_image }}
-          DATABASE_IMAGE: ${{ steps.verify.outputs.database_image }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          for image in "$API_IMAGE" "$WORKER_IMAGE" "$DATABASE_IMAGE"; do
-            docker buildx imagetools inspect "$image" >/dev/null
-            echo "Verified $image"
-          done
+          resolve_digest() {
+            local image="$1"
+            local tag="ghcr.io/supportflow-ai/${image}:sha-${SOURCE_SHA}"
+            local digest=""
+            for attempt in $(seq 1 30); do
+              if docker buildx imagetools inspect "$tag" > inspect.txt 2>/dev/null; then
+                digest="$(awk '/^Digest: sha256:/ {print $2; exit}' inspect.txt)"
+                if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  printf '%s\n' "ghcr.io/supportflow-ai/${image}@${digest}"
+                  return 0
+                fi
+              fi
+              echo "Waiting for $tag ($attempt/30)"
+              sleep 10
+            done
+            echo "::error::Cannot resolve immutable digest for $tag"
+            return 1
+          }
+          API_IMAGE="$(resolve_digest servicedesk-api)"
+          WORKER_IMAGE="$(resolve_digest servicedesk-worker)"
+          DATABASE_IMAGE="$(resolve_digest servicedesk-database)"
+          RELEASE_ID="stg-be-${SOURCE_SHA:0:12}-${GITHUB_RUN_ID}"
+          {
+            echo "release_id=$RELEASE_ID"
+            echo "api_image=$API_IMAGE"
+            echo "worker_image=$WORKER_IMAGE"
+            echo "database_image=$DATABASE_IMAGE"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Backend Staging deployment candidate"
+            echo "- Source: `supportflow-ai/ai-it-service-desk@$SOURCE_SHA`"
+            echo "- Release: `$RELEASE_ID`"
+            echo "- API: `$API_IMAGE`"
+            echo "- Worker: `$WORKER_IMAGE`"
+            echo "- Migrator: `$DATABASE_IMAGE`"
+            echo "- Scope: Backend only. AI Runtime and Web are not redeployed."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-backend-staging:
     name: Deploy Backend only to EC2 Staging
-    needs: validate-candidate
+    needs: validate-backend
     environment: staging
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -262,10 +177,10 @@ jobs:
           test "$STATUS" = "Online" || { echo "::error::Staging EC2 is not SSM Online"; exit 1; }
       - name: Deploy Backend with health check and rollback
         env:
-          RELEASE_ID: ${{ needs.validate-candidate.outputs.release_id }}
-          API_IMAGE: ${{ needs.validate-candidate.outputs.api_image }}
-          WORKER_IMAGE: ${{ needs.validate-candidate.outputs.worker_image }}
-          DATABASE_IMAGE: ${{ needs.validate-candidate.outputs.database_image }}
+          RELEASE_ID: ${{ needs.validate-backend.outputs.release_id }}
+          API_IMAGE: ${{ needs.validate-backend.outputs.api_image }}
+          WORKER_IMAGE: ${{ needs.validate-backend.outputs.worker_image }}
+          DATABASE_IMAGE: ${{ needs.validate-backend.outputs.database_image }}
           HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
@@ -295,6 +210,7 @@ jobs:
             --document-name AWS-RunShellScript --comment "SupportFlow Staging Backend deploy $RELEASE_ID" \
             --parameters "$PARAMETERS" --query 'Command.CommandId' --output text)"
           test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
+          echo "SSM command id: $COMMAND_ID"
           for attempt in $(seq 1 120); do
             ERROR_FILE="$(mktemp)"
             if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
