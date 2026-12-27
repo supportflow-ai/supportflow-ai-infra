@@ -18,7 +18,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: supportflow-staging-ai-runtime-deploy
+  group: supportflow-staging-ec2-deploy
   cancel-in-progress: false
 
 jobs:
