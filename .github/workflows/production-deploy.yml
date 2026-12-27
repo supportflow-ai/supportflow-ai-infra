@@ -104,11 +104,13 @@ jobs:
               rid = f"prod-{os.environ['GITHUB_RUN_ID']}"
               lock = json.loads(pathlib.Path("sources.lock.json").read_text(encoding="utf-8"))
               digests = lock.get("digests", {})
+              for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "ai-service"):
                   d = digests.get(image, "")
                   mapping[image] = f"ghcr.io/supportflow-ai/{image}@{d}"
 
+          for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "ai-service"):
               ref = mapping.get(image, "")
-              if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
+              if not re.fullmatch(rf"ghcr\\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit(f"Digest bất biến không hợp lệ cho {image}: {ref}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
