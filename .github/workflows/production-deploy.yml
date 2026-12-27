@@ -21,7 +21,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: supportflow-production-ec2-deploy
+  group: ${{ github.event_name == 'workflow_dispatch' && 'supportflow-production-ec2-deploy' || 'supportflow-production-preflight' }}
   cancel-in-progress: false
 
 jobs:
