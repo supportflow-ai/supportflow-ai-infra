@@ -50,15 +50,22 @@ def paths(project):
                      'deploy/compose.gateway.yml', *STATIC]
 
 
-def images(manifest):
+def images(manifest, project):
     require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}', manifest['releaseId']), 'Sai release')
-    require(set(manifest['images']) == set(IMAGES), 'Cần đủ năm image')
+    supplied = set(manifest['images'])
+    if project == 'staging-ai-runtime':
+        require('ai-service' in supplied and supplied <= set(IMAGES), 'AI candidate chỉ nhận AI image đã ghim')
+        selected = ('ai-service',)
+    else:
+        require(supplied == set(IMAGES), 'Cần đủ năm image')
+        selected = tuple(IMAGES)
     lines = []
-    for name, key in IMAGES.items():
+    for name in selected:
+        key = IMAGES[name]
         ref = manifest['images'][name]
-        require(re.fullmatch(r'ghcr\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
+        require(re.fullmatch(r'ghcr\\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
                 'Digest không hợp lệ')
-        lines.append(f'{key}={ref}\n')
+        lines.append(f'{key}={ref}\\n')
     return ''.join(lines).encode()
 
 
@@ -75,7 +82,7 @@ def archive(files):
 def package(manifest, project, commit):
     files = {name:(ROOT/name).read_bytes() for name in paths(project)}
     files['release.json'] = json.dumps(manifest, sort_keys=True).encode()
-    files['images.env'] = images(manifest)
+    files['images.env'] = images(manifest, project)
     meta = dict(project=project, infra_sha=commit, hashes={k:sha(v) for k,v in files.items()})
     files['bundle.json'] = json.dumps(meta, sort_keys=True).encode()
     return archive(files)
@@ -94,7 +101,7 @@ def verify(data, digest, project, dest=None):
     meta = json.loads(files['bundle.json'])
     require(meta['project'] == project and re.fullmatch('[a-f0-9]{40}', meta['infra_sha']), 'Sai nguồn')
     require(meta['hashes'] == {k:sha(v) for k,v in files.items() if k!='bundle.json'}, 'Sai checksum')
-    require(files['images.env'] == images(json.loads(files['release.json'])), 'Sai image')
+    require(files['images.env'] == images(json.loads(files['release.json']), project), 'Sai image')
     if dest:
         dest.mkdir(mode=0o700)
         for name, payload in files.items():
