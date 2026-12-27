@@ -196,6 +196,6 @@ jobs:
           }
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("## AI-only Staging candidate pin\n\n")
-              summary.write("```json\\n" + json.dumps(pin, indent=2) + "\n```\n")
+              summary.write("```json\n" + json.dumps(pin, indent=2) + "\n```\n")
           print(json.dumps(pin, separators=(",", ":")))
           PY
