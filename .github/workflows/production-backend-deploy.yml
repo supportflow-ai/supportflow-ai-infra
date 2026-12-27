@@ -125,7 +125,7 @@ jobs:
   deploy-backend-production:
     name: Deploy Backend after independent Production approval
     needs: validate-backend-candidate
-    environment: production-be
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
