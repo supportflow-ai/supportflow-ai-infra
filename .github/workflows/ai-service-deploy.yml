@@ -117,7 +117,7 @@ jobs:
             echo "- Scope: AI Runtime only; Backend containers and database are not changed."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Runtime smoke: ML classifier and local embedding must both work
+      - name: Runtime smoke: Production Rule classifier and local embedding must both work
         env:
           AI_IMAGE: ${{ steps.resolve.outputs.ai_image }}
           AI_TOKEN: ci-only-${{ github.run_id }}-synthetic-token-012345678901234567890
@@ -129,8 +129,7 @@ jobs:
             -e SUPPORTFLOW_AI_ENVIRONMENT=production \
             -e SUPPORTFLOW_AI_AUTH_ENABLED=true \
             -e SUPPORTFLOW_AI_SERVICE_TOKEN="$AI_TOKEN" \
-            -e SUPPORTFLOW_AI_CLASSIFIER_PROVIDER=ml \
-            -e SUPPORTFLOW_AI_CLASSIFIER_MODEL_DIR=/opt/ml-model \
+            -e SUPPORTFLOW_AI_CLASSIFIER_PROVIDER=rule \
             -e SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5 \
             -e SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR=/opt/models \
             "$AI_IMAGE"
@@ -155,12 +154,12 @@ jobs:
 
           with urllib.request.urlopen(base + "/health/ready", timeout=10) as response:
               ready = json.loads(response.read())
-              if response.status != 200 or ready != {"status": "ready", "classifiers": ["ml", "rule"]}:
-                  raise SystemExit(f"Production AI image must expose both Rule and ML profiles: {ready}")
+              if response.status != 200 or ready != {"status": "ready", "classifier": "rule"}:
+                  raise SystemExit(f"Production Rule classifier is not ready: {ready}")
           with urllib.request.urlopen(base + "/health/embedding", timeout=10) as response:
               embedding = json.loads(response.read())
               if response.status != 200 or embedding != {"status": "ready"}:
-                  raise SystemExit(f"Production AI local embedding is not ready: {embedding}")
+                  raise SystemExit(f"Production local-e5 embedding is not ready: {embedding}")
 
           payload = {
               "requestId": "00000000-0000-0000-0000-000000000001",
@@ -170,26 +169,23 @@ jobs:
               "title": "Lỗi VPN",
               "description": "Cisco AnyConnect không kết nối",
           }
-          for profile in ("rule", "ml"):
-              request = urllib.request.Request(
-                  base + "/v1/ticket-classifications",
-                  data=json.dumps(payload).encode(),
-                  headers={
-                      "Authorization": "Bearer " + token,
-                      "Content-Type": "application/json",
-                      "X-SupportFlow-Classifier": profile,
-                  },
-                  method="POST",
-              )
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  result = json.loads(response.read())
-                  if response.status != 200 or result.get("requestId") != payload["requestId"] \
-                          or result.get("ticketId") != payload["ticketId"] \
-                          or not any(item.get("field") == "category" and item.get("value") == "VPN"
-                                     for item in result.get("suggestions", [])):
-                      raise SystemExit(f"{profile} classification smoke returned an invalid response")
-              print(f"Production candidate classifier {profile}: PASS")
-          print("Production candidate runtime smoke PASS: Rule + ML + local-e5 embedding.")
+          request = urllib.request.Request(
+              base + "/v1/ticket-classifications",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Authorization": "Bearer " + token,
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=20) as response:
+              result = json.loads(response.read())
+              if response.status != 200 or result.get("requestId") != payload["requestId"] \
+                      or result.get("ticketId") != payload["ticketId"] \
+                      or not any(item.get("field") == "category" and item.get("value") == "VPN"
+                                 for item in result.get("suggestions", [])):
+                  raise SystemExit("Production Rule classification smoke returned an invalid response")
+          print("Production candidate runtime smoke PASS: Rule classifier + local-e5 embedding.")
           PY
       - name: Remove AI runtime smoke container
         if: always()
