@@ -68,6 +68,11 @@ jobs:
             const supplied = process.env.CANDIDATE_INPUT || '';
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const isPush = context.eventName === 'push';
+            const workflowId = isPush ? 'staging-release.yml' : 'staging-ai-candidate.yml';
+            const workflowPath = isPush ? '.github/workflows/staging-release.yml' : '.github/workflows/staging-ai-candidate.yml';
+            const artifactPrefix = isPush ? 'staging-release-' : 'staging-ai-release-';
+            const expectedEvent = isPush ? 'push' : 'workflow_dispatch';
             let pin;
 
             if (supplied.trim()) {
@@ -77,24 +82,24 @@ jobs:
               let selected = null;
               for (let attempt = 1; attempt <= 180; attempt++) {
                 const response = await github.rest.actions.listWorkflowRuns({
-                  owner, repo, workflow_id: 'staging-release.yml',
-                  branch: 'staging', event: (context.eventName === 'push' ? 'push' : 'workflow_dispatch'), head_sha: expectedSha, per_page: 100
+                  owner, repo, workflow_id: workflowId,
+                  branch: 'staging', event: expectedEvent, head_sha: expectedSha, per_page: 100
                 });
                 const matches = response.data.workflow_runs
-                  .filter(run => run.path === '.github/workflows/staging-release.yml'
+                  .filter(run => run.path === workflowPath
                     && run.head_branch === 'staging' && run.head_sha === expectedSha
-                    && run.event === (context.eventName === 'push' ? 'push' : 'workflow_dispatch'));
+                    && run.event === expectedEvent);
                 if (matches.length) {
                   selected = matches[0];
                   if (selected.status === 'completed') break;
                 }
-                core.info(`Waiting for Staging Release Candidate for ${expectedSha} (${attempt}/180)`);
+                core.info(`Waiting for ${workflowId} candidate for ${expectedSha} (${attempt}/180)`);
                 await new Promise(resolve => setTimeout(resolve, 10000));
               }
               if (!selected || selected.status !== 'completed')
-                throw new Error('Staging Release Candidate did not complete for this Infra SHA');
+                throw new Error(`${workflowId} did not complete for this Infra SHA`);
               if (selected.conclusion !== 'success')
-                throw new Error(`Staging Release Candidate failed: ${selected.conclusion}`);
+                throw new Error(`${workflowId} failed: ${selected.conclusion}`);
               pin = {
                 repo: `${owner}/${repo}`,
                 ref: 'refs/heads/staging',
@@ -115,16 +120,16 @@ jobs:
               owner, repo, run_id: pin.run_id
             });
             const run = runResponse.data;
-            if (run.path !== '.github/workflows/staging-release.yml'
-                || run.event !== (context.eventName === 'push' ? 'push' : 'workflow_dispatch') || run.head_branch !== 'staging'
+            if (run.path !== workflowPath
+                || run.event !== expectedEvent || run.head_branch !== 'staging'
                 || run.head_sha !== expectedSha || run.run_attempt !== pin.attempt
                 || run.status !== 'completed' || run.conclusion !== 'success')
-              throw new Error('Candidate does not reference the successful Staging Release Candidate run');
+              throw new Error('Candidate does not reference the successful component candidate run');
 
             const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
               owner, repo, run_id: pin.run_id, per_page: 100
             });
-            const expectedName = `staging-release-${pin.release_id}`;
+            const expectedName = `${artifactPrefix}${pin.release_id}`;
             const artifacts = artifactsResponse.data.artifacts.filter(item =>
               item.name === expectedName && !item.expired
               && item.workflow_run?.id === pin.run_id);
@@ -144,7 +149,7 @@ jobs:
             const archive = Buffer.from(download.data);
             const actualHash = crypto.createHash('sha256').update(archive).digest('hex');
             if (actualHash !== digest.slice(7))
-              throw new Error('Downloaded Staging release artifact SHA-256 mismatch');
+              throw new Error('Downloaded Staging AI candidate artifact SHA-256 mismatch');
 
             pin.artifact = { id: artifact.id, hash: actualHash };
             fs.writeFileSync('staging-release-artifact.zip', archive);
