@@ -38,7 +38,6 @@ jobs:
       api_image: ${{ steps.resolve.outputs.api_image }}
       worker_image: ${{ steps.resolve.outputs.worker_image }}
       database_image: ${{ steps.resolve.outputs.database_image }}
-      web_image: ${{ steps.resolve.outputs.web_image }}
       ai_image: ${{ steps.resolve.outputs.ai_image }}
     steps:
       - name: Enforce main branch only
@@ -105,11 +104,9 @@ jobs:
               rid = f"prod-{os.environ['GITHUB_RUN_ID']}"
               lock = json.loads(pathlib.Path("sources.lock.json").read_text(encoding="utf-8"))
               digests = lock.get("digests", {})
-              for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
                   d = digests.get(image, "")
                   mapping[image] = f"ghcr.io/supportflow-ai/{image}@{d}"
 
-          for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "servicedesk-web", "ai-service"):
               ref = mapping.get(image, "")
               if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit(f"Digest bất biến không hợp lệ cho {image}: {ref}")
@@ -119,7 +116,6 @@ jobs:
               print(f"api_image={mapping['servicedesk-api']}", file=out)
               print(f"worker_image={mapping['servicedesk-worker']}", file=out)
               print(f"database_image={mapping['servicedesk-database']}", file=out)
-              print(f"web_image={mapping['servicedesk-web']}", file=out)
               print(f"ai_image={mapping['ai-service']}", file=out)
           PY
 
@@ -216,7 +212,6 @@ jobs:
           API_IMAGE: ${{ needs.prepare-and-validate.outputs.api_image }}
           WORKER_IMAGE: ${{ needs.prepare-and-validate.outputs.worker_image }}
           DATABASE_IMAGE: ${{ needs.prepare-and-validate.outputs.database_image }}
-          WEB_IMAGE: ${{ needs.prepare-and-validate.outputs.web_image }}
           AI_IMAGE: ${{ needs.prepare-and-validate.outputs.ai_image }}
           HEALTH_URL: ${{ vars.PRODUCTION_API_HEALTH_URL }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
@@ -236,7 +231,6 @@ jobs:
           export API_IMAGE="${API_IMAGE}"
           export WORKER_IMAGE="${WORKER_IMAGE}"
           export DATABASE_IMAGE="${DATABASE_IMAGE}"
-          export WEB_IMAGE="${WEB_IMAGE}"
           export AI_IMAGE="${AI_IMAGE}"
           export HEALTH_URL="${HEALTH_URL}"
           export GHCR_READ_USER="${GHCR_READ_USER}"
@@ -279,40 +273,3 @@ jobs:
           done
           echo "Timed out waiting for SSM Production deploy"
           exit 1
-
-  update-web-production:
-    name: Update Web Production and verify availability
-    needs: deploy-production-ec2
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Trigger Vercel Production Deploy Hook and check health
-        env:
-          DEPLOY_HOOK_URL: ${{ secrets.VERCEL_PRODUCTION_DEPLOY_HOOK_URL }}
-          PRODUCTION_WEB_URL: ${{ vars.PRODUCTION_WEB_URL }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${DEPLOY_HOOK_URL}" ]]; then
-            {
-              echo "### Cập nhật Web Production"
-              echo "- Backend Production đã triển khai thành công trên EC2."
-              echo "- Chưa cấu hình secret \`VERCEL_PRODUCTION_DEPLOY_HOOK_URL\` (và variable \`PRODUCTION_WEB_URL\`)."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          curl -fsS -X POST "${DEPLOY_HOOK_URL}" >/dev/null
-          echo "Đã kích hoạt Vercel Production Deploy Hook thành công." >> "$GITHUB_STEP_SUMMARY"
-          if [[ -n "${PRODUCTION_WEB_URL}" ]]; then
-            for attempt in $(seq 1 12); do
-              if curl -fsS --max-time 10 "${PRODUCTION_WEB_URL}" >/dev/null; then
-                echo "Health check Web Production (${PRODUCTION_WEB_URL}): PASS (HTTP 200)." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              sleep 10
-            done
-            echo "::error::Health check Web Production thất bại sau 120s (${PRODUCTION_WEB_URL})."
-            exit 1
-          fi
