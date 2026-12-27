@@ -80,6 +80,8 @@ def verify(pin):
     image = release["images"]["ai-service"]
     require(re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image),
             "AI image digest")
+    require(lock.get("digests", {}).get("ai-service") == image.rsplit("@", 1)[1],
+            "AI image digest does not match sources.lock.json")
     ai_sha = release["sources"]["ai-service"]
 
     ai_ci_path = f"actions/workflows/ci.yml/runs?branch=staging&event=push&head_sha={ai_sha}"
