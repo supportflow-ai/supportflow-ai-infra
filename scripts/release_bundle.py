@@ -63,9 +63,9 @@ def images(manifest, project):
     for name in selected:
         key = IMAGES[name]
         ref = manifest['images'][name]
-        require(re.fullmatch(r'ghcr\\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
+        require(re.fullmatch(r'ghcr\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
                 'Digest không hợp lệ')
-        lines.append(f'{key}={ref}\\n')
+        lines.append(f'{key}={ref}\n')
     return ''.join(lines).encode()
 
 
