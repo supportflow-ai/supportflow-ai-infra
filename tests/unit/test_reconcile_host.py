@@ -16,7 +16,7 @@ class HostReconcileTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.owner = ['supportflow-ai/supportflow-ai-infra','staging-release.yml','staging',5,2]
+        self.owner = ['supportflow-ai/supportflow-ai-infra','staging-backend-deploy.yml','staging',5,2]
         self.state = self.root/'staging'
         self.job = self.state/'runs'/sha(json.dumps(self.owner).encode())
         self.job.mkdir(parents=True)
