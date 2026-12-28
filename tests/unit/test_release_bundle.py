@@ -37,7 +37,7 @@ class BundleTests(unittest.TestCase):
         from unittest.mock import patch
         import os
         for target in b.PROJECTS:
-            source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='production-ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
+            source = b.ROOT/'deploy'/(' .env.production-ai-runtime.example' if target=='production-ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
             env = source.read_bytes()
             if target=='production-ai-runtime':
                 env = (
