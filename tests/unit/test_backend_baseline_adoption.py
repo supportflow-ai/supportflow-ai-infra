@@ -90,21 +90,20 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "current.json already exists"):
                     adoption.adopt(args)
 
-    def test_adoption_verifies_repo_digests_for_all_backend_images(self):
+    def test_adoption_verifies_repo_digests_for_live_backend_images(self):
         api = ref("servicedesk-api", "a")
         worker = ref("servicedesk-worker", "b")
         database = ref("servicedesk-database", "c")
         run = Mock(side_effect=[
             json.dumps([{"RepoDigests": [api]}]),
             json.dumps([{"RepoDigests": [worker]}]),
-            json.dumps([{"RepoDigests": [database]}]),
         ])
         adoption.verify_image_repo_digests(run, {
             "servicedesk-api": api,
             "servicedesk-worker": worker,
             "servicedesk-database": database,
         })
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 2)
 
     def test_preflight_is_read_only_and_refuses_existing_or_pending_backend_state(self):
         command = adoption_ssm.preflight_command()
