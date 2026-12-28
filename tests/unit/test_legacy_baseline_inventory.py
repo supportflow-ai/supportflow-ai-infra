@@ -54,6 +54,28 @@ class IndependentRuntimeInventoryTests(unittest.TestCase):
             self.assertFalse(report["live_inventory_valid"])
             self.assertIn("current-images.env", report["container_errors"][0]["scope"])
 
+    def test_release_history_is_compact_and_reports_total_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "staging-ai-runtime"
+            releases = state / "releases"
+            releases.mkdir(parents=True)
+            for index in range(12):
+                release = releases / f"release-{index:02d}"
+                release.mkdir()
+                (release / "large-manifest.json").write_text("x" * 1000, encoding="utf-8")
+
+            runner = Mock(side_effect=FileNotFoundError("docker unavailable in unit test"))
+            report = inspect("staging-ai-runtime", directory, runner)
+            self.assertEqual(report["legacy_release_count"], 12)
+            self.assertEqual(
+                report["legacy_release_ids_sample"],
+                [f"release-{index:02d}" for index in range(2, 12)],
+            )
+            self.assertTrue(report["legacy_release_sample_truncated"])
+            self.assertFalse(report["adoption_authorized"])
+            self.assertNotIn("legacy_releases", report)
+            self.assertFalse(report["mutation_performed"])
+
     def test_container_must_match_project_service_and_pinned_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "staging-ai-runtime"
