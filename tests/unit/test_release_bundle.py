@@ -37,15 +37,16 @@ class BundleTests(unittest.TestCase):
         from unittest.mock import patch
         import os
         for target in b.PROJECTS:
-            source = b.ROOT/'deploy'/('ai-runtime.env.example' if target=='ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
+            source = b.ROOT/'deploy'/('.env.production-ai-runtime.example' if target=='production-ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
             env = source.read_bytes()
-            if target=='ai-runtime':
+            if target=='production-ai-runtime':
                 env = (
-                    b'AI_STAGING_S2S_TOKEN=' + b'a'*64 + b'\n'
-                    + b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
-                    + b'AI_STAGING_CLASSIFIER_PROVIDER=ml\n'
+                    b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
                     + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n'
-                    + b'AI_EMBEDDING_PROVIDER=local-e5\n'
+                    + b'AI_CLASSIFIER_MAX_CONCURRENCY=2\n'
+                    + b'AI_CLASSIFIER_MAX_QUEUE=16\n'
+                    + b'AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n'
+                    + b'AI_EMBEDDING_CACHE_REVISION=prd-test-1\n'
                 )
             for letter in ('a','b'):
                 manifest = dict(self.manifest, releaseId=letter, images={
@@ -59,7 +60,7 @@ class BundleTests(unittest.TestCase):
                 with patch.object(h,'BASE',b.ROOT), patch.dict(os.environ,
                         {v:self.manifest['images'][k] for k,v in b.IMAGES.items()}):
                     version = h.Version(root,target,b.sha(data),h.Commands())
-                    self.assertTrue(version.image('ai-service' if target in ('ai-runtime','staging-ai-runtime') else 'api-1').endswith(letter*64))
+                    self.assertTrue(version.image('ai-service' if target in ('production-ai-runtime','staging-ai-runtime') else 'api-1').endswith(letter*64))
 
     def test_staging_ai_runtime_accepts_component_only_manifest(self):
         manifest = {'releaseId': 'AI-only', 'images': {
@@ -77,4 +78,4 @@ class BundleTests(unittest.TestCase):
     def test_foreign_image(self):
         self.manifest['images']['ai-service'] = 'other:latest'
         with self.assertRaises(ValueError):
-            b.package(self.manifest, 'ai-runtime', 'a'*40)
+            b.package(self.manifest, 'production-ai-runtime', 'a'*40)

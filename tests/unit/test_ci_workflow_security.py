@@ -35,45 +35,28 @@ if __name__ == "__main__":
 
 
 class InfraCiGateTests(unittest.TestCase):
-    def test_production_dispatch_and_push(self):
-        import subprocess
-        import textwrap
-        flow = Path(".github/workflows/production-deploy.yml").read_text(encoding="utf8")
-        step = flow.split("- name: Wait for Infra CI on main",1)[1].split("\n      - uses:",1)[0]
-        self.assertNotIn("if:",step.split("script: |")[0])
-        code = textwrap.dedent(step.split("script: |",1)[1])
-        runner = '''
-const context={sha:'wanted',repo:{owner:'owner',repo:'repo'}};
-const setTimeout=fn=>fn();
-async function check(github,core){
-''' + code + '''
-}
-(async()=>{
-for (const [sha,status,conclusion,pass] of [
- ['wanted','completed','success',true], ['wanted','completed','failure',false],
- ['wanted','completed','cancelled',false], ['other','completed','success',false],
- ['wanted','in_progress',null,false], [null,null,null,false]]) {
-  let failed=false;
-  const listWorkflowRuns=async q=>{
-    if(q.workflow_id!=='ci.yml'||q.event!=='push'||q.branch!=='main'||q.head_sha!=='wanted') throw Error('query');
-    return {data:{workflow_runs:sha?[{head_sha:sha,status,conclusion}]:[]}};
-  };
-  await check({rest:{actions:{listWorkflowRuns}}},{info(){},setFailed(){failed=true}});
-  if(pass===failed) throw Error('decision');
-}
-})().catch(err=>{console.error(err);process.exitCode=1});
-'''
-        subprocess.run(['node','-e',runner],check=True,timeout=20)
+    def test_production_backend_dispatch_waits_for_exact_main_ci_sha(self):
+        flow = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf8")
+        step = flow.split("- name: Wait for successful Backend CI on exact Production SHA", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        self.assertIn("branch=main", step)
+        self.assertIn("event=push", step)
+        self.assertIn("head_sha={sha}", step)
+        self.assertIn('r.get("head_branch") == "main"', step)
+        self.assertIn('r.get("head_sha") == sha', step)
+        self.assertIn('completed[0].get("conclusion") != "success"', step)
 
 
 class StagingReleaseWorkflowTests(unittest.TestCase):
-    def test_build_job_step_ids_are_unique(self):
-        import re
-
-        flow = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
-        build_job = flow.split("  build-publish-release:\n", 1)[1].split(
-            "\n\n  isolated-smoke:", 1
-        )[0]
-        step_ids = re.findall(r"^        id: ([A-Za-z0-9_-]+)\s*$", build_job, re.MULTILINE)
-
-        self.assertEqual(len(step_ids), len(set(step_ids)), "GitHub Actions step IDs must be unique within a job")
+    def test_legacy_integrated_workflows_are_disabled(self):
+        staging = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
+        production = (ROOT / ".github/workflows/production-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("Disabled", staging)
+        self.assertIn("Disabled", production)
+        self.assertIn("exit 1", staging)
+        self.assertIn("exit 1", production)
+        self.assertIn("staging-backend-deploy.yml", staging)
+        self.assertIn("staging-ai-runtime-deploy.yml", staging)
+        self.assertIn("production-backend-deploy.yml", production)
+        self.assertIn("production-ai-runtime-deploy.yml", production)

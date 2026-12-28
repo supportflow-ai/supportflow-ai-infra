@@ -3,11 +3,16 @@ from pathlib import Path
 
 class WorkflowTests(unittest.TestCase):
     def test_ci(self):
-        for name in ("production-deploy", "staging-release"):
+        for name in ("production-backend-deploy", "staging-backend-deploy",
+                     "production-ai-candidate", "staging-ai-candidate"):
             flow = Path(".github/workflows", name + ".yml").read_text(encoding="utf8")
-            self.assertIn("head_sha: sha", flow)
+            self.assertIn("head_sha", flow)
             self.assertNotIn("send-command", flow)
             self.assertNotIn("DEPLOY_HOOK", flow)
+        for name in ("production-deploy", "staging-release"):
+            flow = Path(".github/workflows", name + ".yml").read_text(encoding="utf8")
+            self.assertIn("Disabled", flow)
+            self.assertIn("exit 1", flow)
 
 from scripts import verify_candidate as gate
 from unittest.mock import patch

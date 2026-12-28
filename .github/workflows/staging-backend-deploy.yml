@@ -27,6 +27,8 @@ jobs:
       api_image: ${{ steps.resolve.outputs.api_image }}
       worker_image: ${{ steps.resolve.outputs.worker_image }}
       database_image: ${{ steps.resolve.outputs.database_image }}
+      bundle_sha256: ${{ steps.bundle.outputs.bundle_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Enforce Staging ref and validate source SHA
         id: source
@@ -161,12 +163,50 @@ jobs:
             echo "- Scope: Backend only. AI Runtime and Web are not redeployed."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Assemble Backend-only immutable release bundle
+        id: bundle
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          API_IMAGE: ${{ steps.resolve.outputs.api_image }}
+          WORKER_IMAGE: ${{ steps.resolve.outputs.worker_image }}
+          DATABASE_IMAGE: ${{ steps.resolve.outputs.database_image }}
+          RELEASE_ID: ${{ steps.resolve.outputs.release_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          python3 - <<'PY'
+          import json, os, pathlib
+          manifest = {
+              "releaseId": os.environ["RELEASE_ID"],
+              "sources": {"ai-it-service-desk": os.environ["SOURCE_SHA"]},
+              "images": {
+                  "servicedesk-api": os.environ["API_IMAGE"],
+                  "servicedesk-worker": os.environ["WORKER_IMAGE"],
+                  "servicedesk-database": os.environ["DATABASE_IMAGE"],
+              },
+          }
+          pathlib.Path("release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          python3 scripts/release_bundle.py pack release.json staging artifacts/staging.tar.gz
+          BUNDLE_SHA="$(sha256sum artifacts/staging.tar.gz | awk '{print $1}')"
+          echo "bundle_sha256=$BUNDLE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload immutable Backend-only release bundle
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-backend-release-${{ steps.resolve.outputs.release_id }}
+          path: artifacts/staging.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
   deploy-backend-staging:
     name: Deploy Backend only to EC2 Staging
     needs: validate-backend
     environment: staging
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
@@ -185,6 +225,9 @@ jobs:
           set -euo pipefail
           test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
           test -n "${{ vars.STAGING_API_HEALTH_URL }}" || { echo "::error::Set STAGING_API_HEALTH_URL"; exit 1; }
+          test -n "${{ vars.AWS_DEPLOY_ROLE_ARN }}" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          test -n "${{ vars.RELEASE_BUCKET }}" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
+          test -n "${{ vars.RELEASE_ACCOUNT_ID }}" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
           [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -201,58 +244,51 @@ jobs:
             --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
             --query 'InstanceInformationList[0].PingStatus' --output text)"
           test "$STATUS" = "Online" || { echo "::error::Staging EC2 is not SSM Online"; exit 1; }
-      - name: Deploy Backend with health check and rollback
+      - name: Download immutable Backend-only release bundle
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.validate-backend.outputs.artifact_id }}
+          path: candidate
+
+      - name: Verify and publish immutable Backend bundle
         env:
-          RELEASE_ID: ${{ needs.validate-backend.outputs.release_id }}
-          API_IMAGE: ${{ needs.validate-backend.outputs.api_image }}
-          WORKER_IMAGE: ${{ needs.validate-backend.outputs.worker_image }}
-          DATABASE_IMAGE: ${{ needs.validate-backend.outputs.database_image }}
-          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
-          GHCR_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-          GHCR_READ_USER: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
+          INFRA_SHA: ${{ github.sha }}
+          BUNDLE_SHA: ${{ needs.validate-backend.outputs.bundle_sha256 }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
         shell: bash
         run: |
           set -euo pipefail
-          SCRIPT_B64="$(base64 -w 0 scripts/deploy_release_ec2.sh)"
-          REMOTE_SCRIPT="$(cat <<REMOTE
-          set -euo pipefail
-          TMP_SCRIPT="/tmp/deploy_backend_staging_${GITHUB_RUN_ID}.sh"
-          trap 'rm -f "\${TMP_SCRIPT}"' EXIT
-          echo "${SCRIPT_B64}" | base64 -d > "\${TMP_SCRIPT}"
-          chmod 700 "\${TMP_SCRIPT}"
-          export DEPLOY_ENV="staging"
-          export RELEASE_ID="${RELEASE_ID}"
-          export API_IMAGE="${API_IMAGE}"
-          export WORKER_IMAGE="${WORKER_IMAGE}"
-          export DATABASE_IMAGE="${DATABASE_IMAGE}"
-          export HEALTH_URL="${HEALTH_URL}"
-          export GHCR_READ_USER="${GHCR_READ_USER}"
-          export GHCR_READ_TOKEN="${GHCR_READ_TOKEN}"
-          bash "\${TMP_SCRIPT}"
-          REMOTE
-          )"
-          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
-          COMMAND_ID="$(aws ssm send-command --region "$AWS_REGION" --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript --comment "SupportFlow Staging Backend deploy $RELEASE_ID" \
-            --parameters "$PARAMETERS" --query 'Command.CommandId' --output text)"
-          test -n "$COMMAND_ID" && test "$COMMAND_ID" != "None"
-          echo "SSM command id: $COMMAND_ID"
-          for attempt in $(seq 1 120); do
-            ERROR_FILE="$(mktemp)"
-            if RESULT="$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --output json 2>"$ERROR_FILE")"; then
-              STATUS="$(jq -r '.Status // "Unknown"' <<< "$RESULT")"
-              case "$STATUS" in
-                Success) jq -r '.StandardOutputContent // ""' <<< "$RESULT"; exit 0 ;;
-                Failed|TimedOut|Cancelled)
-                  jq -r '.StandardOutputContent // ""' <<< "$RESULT"
-                  jq -r '.StandardErrorContent // ""' <<< "$RESULT" >&2
-                  exit 1 ;;
-              esac
-            elif ! grep -q "InvocationDoesNotExist" "$ERROR_FILE"; then
-              cat "$ERROR_FILE"; rm -f "$ERROR_FILE"; exit 1
-            fi
-            rm -f "$ERROR_FILE"
-            sleep 5
-          done
-          echo "::error::Timed out waiting for Staging Backend deploy"
-          exit 1
+          echo "$BUNDLE_SHA  candidate/staging.tar.gz" | sha256sum -c -
+          python3 scripts/release_transport.py publish staging "$INFRA_SHA" "$BUNDLE_SHA" candidate/staging.tar.gz
+
+      - name: Deploy Backend through verified SSM transaction
+        env:
+          DEPLOY_ENV: staging
+          AWS_REGION: ap-southeast-2
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          INFRA_SHA: ${{ github.sha }}
+          RELEASE_ID: ${{ needs.validate-backend.outputs.release_id }}
+          BUNDLE_SHA: ${{ needs.validate-backend.outputs.bundle_sha256 }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
+        run: python3 scripts/deploy_backend_release_ssm.py
+
+      - name: Record Backend-only deployment evidence
+        if: success()
+        env:
+          RELEASE_ID: ${{ needs.validate-backend.outputs.release_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUNDLE_SHA: ${{ needs.validate-backend.outputs.bundle_sha256 }}
+        run: |
+          {
+            echo "## Backend Staging deployment"
+            echo "- Result: committed after independent Backend, Web metadata and AI runtime checks."
+            echo "- Backend source: $SOURCE_SHA"
+            echo "- Release: $RELEASE_ID"
+            echo "- Bundle SHA-256: $BUNDLE_SHA"
+            echo "- Scope: Backend only; AI Runtime and Vercel deployment were not changed."
+          } >> "$GITHUB_STEP_SUMMARY"

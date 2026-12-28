@@ -37,7 +37,7 @@ def main():
     root = state / "releases" / args.release_id / args.bundle_sha256
     ready_path = job / "ready.json"
     result_path = job / "result.json"
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + 1700
     while time.monotonic() < deadline:
         if ready_path.is_file():
             break
@@ -74,6 +74,7 @@ def main():
     sys.path.insert(0, str(root / "scripts"))
     from release_decision import deliver
     deliver(job, {"ready": ready, "smoke": "success", "ai": ready["ai"]})
+    print(f"Staging AI image={container['Config']['Image']} image_id={container['Image']} network=supportflow-staging-ai-network")
     print("Staging AI independent smoke and ACK: SUCCESS")
 
 
