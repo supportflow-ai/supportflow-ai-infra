@@ -51,6 +51,7 @@ jobs:
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Wait for successful AI Staging CI on exact SHA
+        id: ai-ci
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
@@ -87,61 +88,53 @@ jobs:
               raise SystemExit(f"Timed out waiting for AI CI staging@{sha}")
           PY
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Require existing SOURCE_REPO_READ_TOKEN for cross-repository GHCR read
-        env:
-          GHCR_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$GHCR_READ_TOKEN" || {
-            echo "::error::SOURCE_REPO_READ_TOKEN is required and must have read:packages plus access to the AI GHCR package."
-            exit 1
-          }
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
-          password: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-
-      - name: Resolve immutable AI image digest from exact SHA tag
+      - name: Download and verify immutable AI digest artifact from exact CI run
         id: image
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          AI_CI_RUN_ID: ${{ steps.ai-ci.outputs.run_id }}
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="ghcr.io/supportflow-ai/ai-service:sha-$SOURCE_SHA"
-          for attempt in $(seq 1 30); do
-            if docker buildx imagetools inspect "$TAG" > inspect.txt 2>inspect.err; then
-              # Parse the digest token without depending on exact Buildx formatting.
-              DIGEST="$(grep -Eo 'sha256:[0-9a-f]{64}' inspect.txt | head -n 1 || true)"
-              if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-                echo "ai_image=ghcr.io/supportflow-ai/ai-service@$DIGEST" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              echo "::warning::Registry inspect succeeded but no SHA-256 digest was parsed for $TAG."
-              sed -n '1,80p' inspect.txt >&2 || true
-            else
-              inspect_status=$?
-              echo "Registry inspect failed for $TAG (exit $inspect_status)." >&2
-              sed -n '1,80p' inspect.err >&2 || true
-              sed -n '1,80p' inspect.txt >&2 || true
-              if grep -Eqi 'unauthorized|denied|forbidden|403' inspect.err inspect.txt; then
-                echo "::error::GHCR denied read access to $TAG. Verify SOURCE_REPO_READ_TOKEN has read:packages and package access."
-                exit 1
-              fi
-            fi
-            echo "Waiting for immutable AI image $TAG ($attempt/30)"
-            sleep 10
-          done
-          echo "::error::Could not resolve AI image digest for $TAG after 30 attempts."
-          echo "Last registry stdout:" >&2
-          sed -n '1,120p' inspect.txt >&2 || true
-          echo "Last registry stderr:" >&2
-          sed -n '1,120p' inspect.err >&2 || true
-          exit 1
+          python3 - <<'PY'
+          import io, json, os, re, urllib.request, zipfile
+          sha = os.environ["SOURCE_SHA"]
+          run_id = os.environ["AI_CI_RUN_ID"]
+          token = os.environ["SOURCE_REPO_READ_TOKEN"]
+          if not token:
+              raise SystemExit("SOURCE_REPO_READ_TOKEN with Actions read permission is required")
+          base = "https://api.github.com/repos/supportflow-ai/ai-service"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": "Bearer " + token,
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          request = urllib.request.Request(f"{base}/actions/runs/{run_id}/artifacts?per_page=100", headers=headers)
+          with urllib.request.urlopen(request, timeout=30) as response:
+              artifacts = json.load(response).get("artifacts", [])
+          expected_name = f"ghcr-ai-service-{sha}"
+          matches = [item for item in artifacts if item.get("name") == expected_name and not item.get("expired")]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one unexpired {expected_name} artifact in AI CI run {run_id}; found {len(matches)}")
+          artifact_id = matches[0]["id"]
+          request = urllib.request.Request(f"{base}/actions/artifacts/{artifact_id}/zip", headers=headers)
+          with urllib.request.urlopen(request, timeout=60) as response:
+              archive_bytes = response.read()
+          with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+              names = [name for name in archive.namelist() if name.endswith("ai-service.json")]
+              if len(names) != 1:
+                  raise SystemExit("AI CI digest artifact must contain exactly one ai-service.json")
+              metadata = json.loads(archive.read(names[0]))
+          image = metadata.get("images", {}).get("ai-service", "")
+          if metadata.get("repository") != "supportflow-ai/ai-service" or metadata.get("commit") != sha:
+              raise SystemExit("AI digest artifact repository or source SHA mismatch")
+          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+              raise SystemExit("AI CI artifact does not contain an immutable GHCR digest")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"ai_image={image}\\n")
+          print(f"Verified AI image digest from AI CI artifact: {image}")
+          PY
 
       - name: Assemble AI-only manifest and verified deployment bundle
         id: bundle
