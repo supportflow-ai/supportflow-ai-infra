@@ -50,6 +50,13 @@ def parse_backend_images(text):
     return {IMAGE_KEYS[key]: values[key] for key in IMAGE_KEYS}
 
 
+def verify_image_repo_digests(run, images):
+    for image in images.values():
+        observed = json.loads(run("docker", "image", "inspect", image))[0]
+        if image not in (observed.get("RepoDigests") or []):
+            raise ValueError("Local image RepoDigests do not prove the pinned Backend digest")
+
+
 def verify_ai_pointer(base):
     state = base / ".deploy-state" / "staging-ai-runtime"
     pointer = json.loads((state / "current.json").read_bytes())
@@ -153,6 +160,7 @@ def adopt(args):
         for service in (*host.FOUNDATION, *host.SERVICES):
             if not baseline.healthy(service):
                 raise ValueError(f"Live Backend service failed baseline verification: {service}")
+        verify_image_repo_digests(run, images)
 
         expected_token = baseline.config["services"]["api-1"]["environment"]["Ai__BearerToken"]
         live_ai_image = host.staging_ai(run, None, expected_token)
