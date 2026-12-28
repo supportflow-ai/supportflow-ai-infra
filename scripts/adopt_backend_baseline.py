@@ -42,10 +42,8 @@ def parse_backend_images(text):
             raise ValueError("Unknown or duplicate image key in current-images.env")
         if key in IMAGE_KEYS and not IMAGE_PATTERN.fullmatch(value):
             raise ValueError("Backend image is not pinned by an immutable GHCR digest")
-        if key == "WEB_IMAGE" and value and not re.fullmatch(
-            r"ghcr\\.io/supportflow-ai/servicedesk-web@sha256:[a-f0-9]{64}", value
-        ):
-            raise ValueError("Legacy Web image reference is malformed")
+        # WEB_IMAGE is intentionally ignored: a container image is not proof of
+        # the independently deployed Vercel deployment identity.
         values[key] = value
     if not set(IMAGE_KEYS).issubset(values):
         raise ValueError("Legacy Backend image inventory is incomplete")
