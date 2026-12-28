@@ -42,11 +42,11 @@ class BundleTests(unittest.TestCase):
             if target=='production-ai-runtime':
                 env = (
                     b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
-                    + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\\n'
-                    + b'AI_CLASSIFIER_MAX_CONCURRENCY=2\\n'
-                    + b'AI_CLASSIFIER_MAX_QUEUE=16\\n'
-                    + b'AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\\n'
-                    + b'AI_EMBEDDING_CACHE_REVISION=prd-test-1\\n'
+                    + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n'
+                    + b'AI_CLASSIFIER_MAX_CONCURRENCY=2\n'
+                    + b'AI_CLASSIFIER_MAX_QUEUE=16\n'
+                    + b'AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n'
+                    + b'AI_EMBEDDING_CACHE_REVISION=prd-test-1\n'
                 )
             for letter in ('a','b'):
                 manifest = dict(self.manifest, releaseId=letter, images={
