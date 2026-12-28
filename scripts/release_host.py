@@ -275,7 +275,7 @@ def staging_ai(run, manifest=None, expected_token=None):
     return ref
 
 
-def production_ai(run, manifest=None):
+def production_ai(run, manifest=None, expected_token=None):
     name = 'supportflow-production-ai-runtime-ai-service-1'
     c = json.loads(run('docker','inspect',name))[0]
     ref = (manifest or {}).get('images',{}).get('ai-service', c['Config']['Image'])
@@ -294,6 +294,7 @@ def production_ai(run, manifest=None):
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
             and 'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env
             and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
             and not c['HostConfig'].get('PortBindings')
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},
@@ -433,7 +434,7 @@ def deploy(target, archive, approval):
         if target == 'staging':
             active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            active_ai_image = production_ai(run)
+            active_ai_image = production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         if previous:
             compare_foundation(previous,new)
         gateway = Gateway(target,run)
@@ -496,7 +497,7 @@ def deploy(target, archive, approval):
                 require(staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])==record['ai'],
                         'AI Staging runtime changed during Backend release')
             else:
-                require(production_ai(run)==record['ai'],
+                require(production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])==record['ai'],
                         'AI Production runtime changed during Backend release')
             gateway.probe(APIS)
         atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
