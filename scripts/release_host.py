@@ -248,10 +248,10 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def staging_ai(run, manifest, expected_token=None):
+def staging_ai(run, manifest=None, expected_token=None):
     name = 'supportflow-staging-ai-runtime-ai-service-1'
     c = json.loads(run('docker','inspect',name))[0]
-    ref = manifest['images']['ai-service']
+    ref = (manifest or {}).get('images',{}).get('ai-service', c['Config']['Image'])
     env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
     networks = c['NetworkSettings']['Networks']
     model_mounts = [mount for mount in c['Mounts'] if mount['Destination']=='/opt/models']
@@ -272,12 +272,13 @@ def staging_ai(run, manifest, expected_token=None):
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-staging-ai-runtime'
             and c['Config']['Labels'].get('com.docker.compose.service')=='ai-service'
             and set(networks)=={'supportflow-staging-ai-network'}, 'Sai AI Runtime Staging độc lập')
+    return ref
 
 
-def production_ai(run, manifest):
+def production_ai(run, manifest=None):
     name = 'supportflow-production-ai-runtime-ai-service-1'
     c = json.loads(run('docker','inspect',name))[0]
-    ref = manifest['images']['ai-service']
+    ref = (manifest or {}).get('images',{}).get('ai-service', c['Config']['Image'])
     env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
     model_mounts = [mount for mount in c['Mounts'] if mount['Destination']=='/opt/models']
     require(len(model_mounts)==1 and model_mounts[0]['Type']=='volume' and
@@ -424,9 +425,9 @@ def deploy(target, archive, approval):
     gateway = None
     if not ai:
         if target == 'staging':
-            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+            active_ai_image = staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            production_ai(run,new.manifest)
+            active_ai_image = production_ai(run,new.manifest)
         if previous:
             compare_foundation(previous,new)
         gateway = Gateway(target,run)
@@ -434,16 +435,21 @@ def deploy(target, archive, approval):
     new.compose('pull')
     if not ai:
         if target == 'staging':
-            staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+            active_ai_image = staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            production_ai(run,new.manifest)
+            active_ai_image = production_ai(run,new.manifest)
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
-                   ai=new.manifest['images']['ai-service'] if ai else None)
+                   ai=new.manifest['images']['ai-service'] if ai else active_ai_image)
     web = None if ai else approval['web']
     if not ai:
         require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
-        require(web['state']=='READY' and web['id'] and
-                web['sha']==new.manifest['sources']['ai-it-service-desk-web'], 'Sai Web ứng viên')
+        require(web and web['state']=='READY' and web['id'], 'Sai Web nền')
+        web_source = new.manifest.get('sources',{}).get('ai-it-service-desk-web')
+        if web_source:
+            require(web['sha']==web_source, 'Sai Web ứng viên')
+        else:
+            require(prior is not None and web==prior.get('web'),
+                    'Backend-only release must preserve the currently deployed Web')
     journal = dict(record,before=approval.get('previous_web'),after=web,
                    baseline=prior,deadline=time.time()+2700)
 
@@ -472,7 +478,7 @@ def deploy(target, archive, approval):
             gateway.probe(APIS)
         timeout = min(360 if target == STAGING_AI else 120,run.end-time.monotonic())
         decision = dict(record,nonce=secrets.token_hex(32),deadline=time.time()+timeout,
-                        web=web,ai=new.manifest['images']['ai-service'])
+                        web=web,ai=record['ai'])
         phase('ready')
         atomic(job/'ready.json',json.dumps(decision).encode())
         ack = job/'ack.json'
@@ -483,7 +489,7 @@ def deploy(target, archive, approval):
             if target == 'staging':
                 staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
             else:
-                production_ai(run,new.manifest)
+                production_ai(run)
             gateway.probe(APIS)
         atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
 
