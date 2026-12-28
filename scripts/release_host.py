@@ -159,7 +159,7 @@ class Version:
         return self.run('docker','compose','--project-name',self.project,
                         '--project-directory',str(BASE/'deploy'),
                         '--env-file',str(self.env),'--env-file',str(self.root/'images.env'),
-                        '-f',str(self.file),*args,extra={'DEPLOY_ENV':self.target})
+                        '-f',str(self.file),*args,extra={'DEPLOY_ENV':self.target, **({'AI_RUNTIME_NETWORK_NAME':self.ai_network} if self.ai_network else {})})
 
     def image(self,svc):
         return self.config['services'][svc]['image']
