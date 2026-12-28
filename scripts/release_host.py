@@ -444,7 +444,7 @@ def deploy(target, archive, approval):
         if target == 'staging':
             active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            active_ai_image = production_ai(run)
+            active_ai_image = production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
                    ai=new.manifest['images']['ai-service'] if ai else active_ai_image)
     web = None if ai else approval['web']
