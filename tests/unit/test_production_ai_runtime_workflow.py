@@ -91,6 +91,28 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("sha256:[0-9a-f]{64}", verifier)
         self.assertIn("EXPECTED_INFRA_SHA", verifier)
 
+    def test_production_ssm_generated_host_bootstrap_python_is_valid(self):
+        import runpy
+        from unittest import mock
+        script_path = ROOT / "scripts/deploy_production_ai_runtime_ssm.py"
+        env = {
+            "RUN_ID": "12345",
+            "RUN_ATTEMPT": "1",
+            "INFRA_SHA": "a" * 40,
+            "BUNDLE_SHA": "b" * 64,
+            "AWS_REGION": "ap-southeast-2",
+            "RELEASE_BUCKET": "release-bucket",
+            "RELEASE_ACCOUNT_ID": "123456789012",
+            "RELEASE_ID": "prd-12345-1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            module = runpy.run_path(str(script_path), run_name="production_ai_ssm_test")
+            command = module["host_start_command"]()
+        self.assertIn("DEPLOY_TARGET=production-ai-runtime", command)
+        self.assertIn('str(base / "deploy" / ".env.production")', command)
+        payload = command.split("<<'PY'\\n", 1)[1].split("\\nPY\\n", 1)[0]
+        compile(payload, "<generated-production-ssm-bootstrap>", "exec")
+
 
 if __name__ == "__main__":
     unittest.main()
