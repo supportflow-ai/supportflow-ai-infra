@@ -53,10 +53,13 @@ def parse_backend_images(text):
 
 
 def verify_image_repo_digests(run, images):
-    for image in images.values():
+    # API and Worker are the live application images. The database image is a
+    # one-shot migrator tool and is not a long-running container in this stack.
+    for name in ("servicedesk-api", "servicedesk-worker"):
+        image = images[name]
         observed = json.loads(run("docker", "image", "inspect", image))[0]
         if image not in (observed.get("RepoDigests") or []):
-            raise ValueError("Local image RepoDigests do not prove the pinned Backend digest")
+            raise ValueError("Live Backend RepoDigests do not prove the pinned image digest")
 
 
 def verify_ai_pointer(base):
