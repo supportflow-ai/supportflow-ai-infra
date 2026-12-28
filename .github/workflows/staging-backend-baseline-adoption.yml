@@ -32,7 +32,7 @@ concurrency:
 jobs:
   adopt-backend-baseline:
     name: Verify and adopt existing Backend Staging baseline (metadata only)
-    if: github.ref == 'refs/heads/staging' && inputs.confirmation == 'ADOPT_STAGING_BACKEND_BASELINE'
+    if: github.ref == 'refs/heads/staging'
     environment: staging
     runs-on: ubuntu-24.04
     timeout-minutes: 30
