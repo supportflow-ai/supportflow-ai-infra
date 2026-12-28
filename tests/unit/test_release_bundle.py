@@ -37,11 +37,11 @@ class BundleTests(unittest.TestCase):
         from unittest.mock import patch
         import os
         for target in b.PROJECTS:
-            source = b.ROOT/'deploy'/(' .env.production-ai-runtime.example' if target=='production-ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
+            source = b.ROOT/'deploy'/('.env.production-ai-runtime.example' if target=='production-ai-runtime' else 'ai-staging-runtime.env.example' if target=='staging-ai-runtime' else 'example.env')
             env = source.read_bytes()
             if target=='production-ai-runtime':
                 env = (
-                    b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\\n'
+                    b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
                     + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\\n'
                     + b'AI_CLASSIFIER_MAX_CONCURRENCY=2\\n'
                     + b'AI_CLASSIFIER_MAX_QUEUE=16\\n'
