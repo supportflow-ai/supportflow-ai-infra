@@ -410,7 +410,7 @@ def deploy(target, archive, approval):
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
     expected_workflows = {
         'staging': ('staging-backend-deploy.yml',),
-        'production': ('production-backend-deploy.yml',)
+        'production': ('production-backend-deploy.yml',),
         AI: ('production-ai-runtime-deploy.yml',),
         STAGING_AI: ('staging-ai-runtime-deploy.yml',),
     }
