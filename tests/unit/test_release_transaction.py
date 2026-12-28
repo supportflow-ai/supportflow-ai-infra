@@ -29,7 +29,7 @@ class TransactionTests(unittest.TestCase):
         self.approval = dict(project='staging',baseline=self.prior,schema_compatible=True,
                              sha256=h.b.sha(data),infra_sha='b'*40,release_id='B',
                              config_sha256=h.b.sha(b'CONFIG=B'),nginx_sha256='d'*64,
-                             repo='supportflow-ai/supportflow-ai-infra',workflow='staging-release.yml',
+                             repo='supportflow-ai/supportflow-ai-infra',workflow='staging-backend-deploy.yml',
                              run_id=3,run_attempt=2,previous_web=self.prior['web'],
                              web=dict(id='new',sha='c'*40,state='READY'))
         self.old = Mock(manifest=dict(releaseId='A'))
