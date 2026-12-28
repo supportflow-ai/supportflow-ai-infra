@@ -250,13 +250,14 @@ class Version:
 def compare_foundation(old,new):
     old_networks = dict(old.config['networks'])
     new_networks = dict(new.config['networks'])
-    if new.target == 'staging':
+    if new.target in ('staging','production'):
         old_ai = old_networks.pop('ai-runtime')
         new_ai = new_networks.pop('ai-runtime')
-        require(old_ai['name'] in ('supportflow-ai-network','supportflow-production-ai-network') and
-                new_ai['name']=='supportflow-staging-ai-network' and
+        expected_ai_network = f"supportflow-{new.target}-ai-network"
+        require(old_ai['name'] in ('supportflow-ai-network', expected_ai_network) and
+                new_ai['name']==expected_ai_network and
                 old_ai.get('external') is True and new_ai.get('external') is True,
-                'AI network Staging chuyển đổi không hợp lệ')
+                'Backend AI network transition is not environment-isolated')
     else:
         require(old_networks==new_networks,'Mạng đã đổi')
     require(old_networks==new_networks and old.config['volumes']==new.config['volumes'],
