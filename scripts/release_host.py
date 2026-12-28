@@ -279,6 +279,11 @@ def production_ai(run, manifest):
     c = json.loads(run('docker','inspect',name))[0]
     ref = manifest['images']['ai-service']
     env = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
+    model_mounts = [mount for mount in c['Mounts'] if mount['Destination']=='/opt/models']
+    require(len(model_mounts)==1 and model_mounts[0]['Type']=='volume' and
+            model_mounts[0]['RW'] is False and
+            model_mounts[0]['Name'].startswith('supportflow-production-ai-embedding-cache-'),
+            'Sai embedding cache mount Production')
     require(c['Config']['Image']==ref and c['Image']==run('docker','image','inspect','-f','{{.Id}}',ref).strip()
             and c['State']['Health']['Status']=='healthy'
             and env.get('SUPPORTFLOW_AI_ENVIRONMENT')=='production'
