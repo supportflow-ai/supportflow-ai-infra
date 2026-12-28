@@ -59,8 +59,10 @@ def images(manifest, project):
         require('ai-service' in supplied and supplied <= set(IMAGES), 'AI candidate chỉ nhận AI image đã ghim')
         selected = ('ai-service',)
     else:
-        require(supplied == set(IMAGES), 'Cần đủ năm image')
-        selected = tuple(IMAGES)
+        required = {'servicedesk-api', 'servicedesk-worker', 'servicedesk-database'}
+        require(required <= supplied and supplied <= set(IMAGES),
+                'Backend candidate cần đúng ba image Backend; Web/AI là dependency đã triển khai riêng')
+        selected = tuple(name for name in IMAGES if name in supplied)
     lines = []
     for name in selected:
         key = IMAGES[name]
