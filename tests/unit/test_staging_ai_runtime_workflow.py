@@ -41,6 +41,8 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("ghcr-ai-service-", candidate)
         self.assertIn("ai-service.json", candidate)
         self.assertNotIn("docker buildx imagetools inspect", candidate)
+        verifier = (ROOT / "scripts/verify_staging_ai_candidate.py").read_text()
+        self.assertNotIn("imagetools inspect", verifier)
 
 
     def test_host_start_command_preserves_shell_parameter_expansion(self):
