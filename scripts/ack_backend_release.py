@@ -67,6 +67,15 @@ def main():
             raise SystemExit(f"Backend health endpoint returned HTTP {response.status}")
 
     proof = {"ready": ready, "web": ready["web"], "ai": ready["ai"], "smoke": "success"}
+    project = "supportflow-" + args.project
+    backend_ids = run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=" + project).split()
+    print("Runtime image evidence:")
+    for container_id in backend_ids:
+        item = json.loads(run("docker", "inspect", container_id))[0]
+        name = item["Name"].lstrip("/")
+        health = item["State"].get("Health", {}).get("Status", item["State"].get("Status"))
+        print(f"{name}: image={item['Config']['Image']} image_id={item['Image']} state={item['State']['Status']} health={health}")
+    print(f"{ai_container}: image={container['Config']['Image']} image_id={container['Image']} network={ai_network}")
     deliver(job, proof)
     print("Backend health, active Web metadata and isolated AI runtime verified; ACK written.")
 
