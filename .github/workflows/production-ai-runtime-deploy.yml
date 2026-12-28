@@ -1,0 +1,250 @@
+name: Production AI Runtime Deploy (Production Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'AI-only candidate JSON from production-ai-candidate.yml (optional; auto-discovered if blank)'
+        type: string
+        required: false
+      confirm_main_ai:
+        description: 'Nhập DEPLOY-PRODUCTION-AI để triển khai riêng AI Runtime Production'
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: supportflow-main-ec2-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-production-ai-runtime:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_main_ai == 'DEPLOY-PRODUCTION-AI'
+    name: Deploy isolated Production AI Runtime through SSM
+    environment: main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - name: Checkout the exact dispatched Production Infra SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR for immutable digest verification
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ vars.GHCR_READ_USER || 'supportflow-ci' }}
+          password: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+
+      - name: Discover and authenticate Production AI candidate with GitHub Actions API
+        id: discover
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_INFRA_SHA: ${{ github.sha }}
+          CANDIDATE_INPUT: ${{ inputs.candidate }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const expectedSha = process.env.EXPECTED_INFRA_SHA;
+            const supplied = process.env.CANDIDATE_INPUT || '';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const workflowId = 'production-ai-candidate.yml';
+            const workflowPath = '.github/workflows/production-ai-candidate.yml';
+            const artifactPrefix = 'production-ai-release-';
+            const expectedEvent = 'workflow_dispatch';
+            let pin;
+
+            if (supplied.trim()) {
+              try { pin = JSON.parse(supplied); }
+              catch (_) { core.setFailed('Candidate input is not valid JSON'); return; }
+            } else {
+              let selected = null;
+              for (let attempt = 1; attempt <= 180; attempt++) {
+                const response = await github.rest.actions.listWorkflowRuns({
+                  owner, repo, workflow_id: workflowId,
+                  branch: 'main', event: expectedEvent, head_sha: expectedSha, per_page: 100
+                });
+                const matches = response.data.workflow_runs
+                  .filter(run => run.path === workflowPath
+                    && run.head_branch === 'main' && run.head_sha === expectedSha
+                    && run.event === expectedEvent);
+                if (matches.length) {
+                  selected = matches[0];
+                  if (selected.status === 'completed') break;
+                }
+                core.info(`Waiting for ${workflowId} candidate for ${expectedSha} (${attempt}/180)`);
+                await new Promise(resolve => setTimeout(resolve, 10000));
+              }
+              if (!selected || selected.status !== 'completed')
+                throw new Error(`${workflowId} did not complete for this Infra SHA`);
+              if (selected.conclusion !== 'success')
+                throw new Error(`${workflowId} failed: ${selected.conclusion}`);
+              pin = {
+                repo: `${owner}/${repo}`,
+                ref: 'refs/heads/main',
+                sha: expectedSha,
+                run_id: selected.id,
+                attempt: selected.run_attempt,
+                release_id: `prd-${selected.id}-${selected.run_attempt}`
+              };
+            }
+
+            if (pin.repo !== `${owner}/${repo}` || pin.ref !== 'refs/heads/main'
+                || pin.sha !== expectedSha || !Number.isInteger(pin.run_id)
+                || !Number.isInteger(pin.attempt)
+                || pin.release_id !== `prd-${pin.run_id}-${pin.attempt}`)
+              throw new Error('Candidate repository, ref, SHA, or run identity mismatch');
+
+            const runResponse = await github.rest.actions.getWorkflowRun({
+              owner, repo, run_id: pin.run_id
+            });
+            const run = runResponse.data;
+            if (run.path !== workflowPath
+                || run.event !== expectedEvent || run.head_branch !== 'main'
+                || run.head_sha !== expectedSha || run.run_attempt !== pin.attempt
+                || run.status !== 'completed' || run.conclusion !== 'success')
+              throw new Error('Candidate does not reference the successful component candidate run');
+
+            const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
+              owner, repo, run_id: pin.run_id, per_page: 100
+            });
+            const expectedName = `${artifactPrefix}${pin.release_id}`;
+            const artifacts = artifactsResponse.data.artifacts.filter(item =>
+              item.name === expectedName && !item.expired
+              && item.workflow_run?.id === pin.run_id);
+            if (artifacts.length !== 1)
+              throw new Error(`Expected exactly one unexpired artifact ${expectedName}; found ${artifacts.length}`);
+            const artifact = artifacts[0];
+            const digest = artifact.digest || '';
+            if (!/^sha256:[0-9a-f]{64}$/.test(digest))
+              throw new Error('GitHub artifact does not expose a valid SHA-256 digest');
+            if (pin.artifact && (pin.artifact.id !== artifact.id
+                || pin.artifact.hash !== digest.slice(7)))
+              throw new Error('Candidate artifact pin does not match GitHub metadata');
+
+            const download = await github.rest.actions.downloadArtifact({
+              owner, repo, artifact_id: artifact.id, archive_format: 'zip'
+            });
+            const archive = Buffer.from(download.data);
+            const actualHash = crypto.createHash('sha256').update(archive).digest('hex');
+            if (actualHash !== digest.slice(7))
+              throw new Error('Downloaded Production AI candidate artifact SHA-256 mismatch');
+
+            pin.artifact = { id: artifact.id, hash: actualHash };
+            fs.writeFileSync('production-release-artifact.zip', archive);
+            core.setOutput('candidate', JSON.stringify(pin));
+            await core.summary.addHeading('Authenticated Production AI candidate')
+              .addCodeBlock(JSON.stringify(pin, null, 2), 'json').write();
+
+      - name: Verify Production AI candidate and CI-built model image
+        id: candidate
+        env:
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          EXPECTED_INFRA_SHA: ${{ github.sha }}
+          CANDIDATE: ${{ steps.discover.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_REPO_READ_TOKEN" || {
+            echo "::error::SOURCE_REPO_READ_TOKEN is required for AI Service CI provenance."
+            exit 1
+          }
+          python3 scripts/verify_main_ai_candidate.py
+
+      - name: Validate Production deployment variables
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
+          test -n "$ROLE_ARN" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          test -n "$RELEASE_BUCKET" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
+          test -n "$RELEASE_ACCOUNT_ID" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
+          [[ "$RELEASE_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: SupportFlowProductionAIRuntime
+
+      - name: Verify AWS identity and SSM managed instance
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          AWS_REGION: ap-southeast-2
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity
+          STATUS="$(aws ssm describe-instance-information \
+            --region "$AWS_REGION" \
+            --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+            --query 'InstanceInformationList[0].PingStatus' --output text)"
+          test "$STATUS" = "Online" || {
+            echo "::error::Production EC2 is not SSM Online (status=$STATUS)"
+            exit 1
+          }
+
+      - name: Publish immutable Production AI runtime bundle
+        env:
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          INFRA_SHA: ${{ steps.candidate.outputs.infra_sha }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_transport.py publish \
+            production-ai-runtime "$INFRA_SHA" "$BUNDLE_SHA" production-ai-runtime.tar.gz
+
+      - name: Deploy Production AI Runtime and collect independent smoke ACK
+        env:
+          AWS_REGION: ap-southeast-2
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+          INFRA_SHA: ${{ steps.candidate.outputs.infra_sha }}
+          RELEASE_ID: ${{ steps.candidate.outputs.release_id }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 scripts/deploy_main_ai_runtime_ssm.py
+
+      - name: Record Production-only deployment evidence
+        if: success()
+        env:
+          RELEASE_ID: ${{ steps.candidate.outputs.release_id }}
+          AI_SHA: ${{ steps.candidate.outputs.ai_sha }}
+          AI_IMAGE: ${{ steps.candidate.outputs.ai_image }}
+          BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
+        run: |
+          {
+            echo "## Production AI Runtime deployment"
+            echo "- Result: committed after independent Rule/ML/Embedding and auth smoke."
+            echo "- Release: $RELEASE_ID"
+            echo "- AI source: $AI_SHA"
+            echo "- Immutable image: $AI_IMAGE"
+            echo "- Bundle SHA-256: $BUNDLE_SHA"
+            echo "- Scope: Production AI Runtime only; Backend and Production were not recreated."
+          } >> "$GITHUB_STEP_SUMMARY"
