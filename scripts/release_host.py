@@ -462,7 +462,8 @@ def deploy(target, archive, approval):
         else:
             active_ai_image = production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
-                   ai=new.manifest['images']['ai-service'] if ai else active_ai_image)
+                   ai=new.manifest['images']['ai-service'] if ai else active_ai_image,
+                   ai_network=new.config['networks']['ai-runtime']['name'] if not ai else None)
     web = None if ai else approval['web']
     if not ai:
         require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
