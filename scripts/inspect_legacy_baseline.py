@@ -1,9 +1,9 @@
-"""Read-only inventory of legacy Compose releases before any baseline adoption.
+"""Read-only inventory of independent Backend and AI Runtime Compose releases.
 
-This command never writes deployment state, changes containers, or edits gateway routes.
-It collects enough live evidence to design a separately approved adoption operation.
+The command never writes deployment state, changes containers, or edits gateway routes.
 """
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -12,10 +12,14 @@ from pathlib import Path
 DIGEST_REF = re.compile(
     r"^ghcr[.]io/supportflow-ai/[a-z0-9-]+@sha256:[0-9a-f]{64}$"
 )
+IMAGE_KEYS = {
+    "API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE", "WEB_IMAGE", "AI_IMAGE"
+}
 PROJECTS = {
     "staging": {
         "compose_project": "supportflow-staging",
-        "services": {
+        "required_images": {"API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE"},
+        "containers": {
             "supportflow-staging-api-1-1": ("api-1", "API_IMAGE"),
             "supportflow-staging-api-2-1": ("api-2", "API_IMAGE"),
             "supportflow-staging-worker-1": ("worker", "WORKER_IMAGE"),
@@ -23,16 +27,17 @@ PROJECTS = {
             "supportflow-staging-clamav-1": ("clamav", None),
         },
     },
-    "ai-runtime": {
-        "compose_project": "supportflow-ai-runtime",
-        "services": {
-            "supportflow-ai-runtime-ai-service-1": ("ai-service", "AI_IMAGE"),
+    "staging-ai-runtime": {
+        "compose_project": "supportflow-staging-ai-runtime",
+        "required_images": {"AI_IMAGE"},
+        "containers": {
+            "supportflow-staging-ai-runtime-ai-service-1": ("ai-service", "AI_IMAGE"),
         },
     },
 }
 
 
-def parse_images(path):
+def parse_images(path, required):
     values = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -41,14 +46,12 @@ def parse_images(path):
         if "=" not in line:
             raise ValueError("Invalid images.env line")
         key, value = line.split("=", 1)
-        if key in values or not value or not DIGEST_REF.fullmatch(value):
+        if key not in IMAGE_KEYS or key in values or not DIGEST_REF.fullmatch(value):
             raise ValueError("Duplicate key or invalid immutable image reference")
         values[key] = value
-    required = {
-        "API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE", "WEB_IMAGE", "AI_IMAGE"
-    }
-    if set(values) != required:
-        raise ValueError("images.env must contain exactly the five release image keys")
+    if not required.issubset(values):
+        missing = ",".join(sorted(required - set(values)))
+        raise ValueError("Missing project image keys: " + missing)
     return values
 
 
@@ -61,15 +64,20 @@ def inspect(project, state_root, runner=subprocess.run):
     if project not in PROJECTS:
         raise ValueError("Unsupported project")
     state = Path(state_root) / project
-    current_images = state / "current-images.env"
-    if not current_images.is_file():
-        raise ValueError("Missing legacy current-images.env")
-    images = parse_images(current_images)
     spec = PROJECTS[project]
-    containers = []
+    images_path = state / "current-images.env"
     errors = []
+    images = {}
+    if images_path.is_file():
+        try:
+            images = parse_images(images_path, spec["required_images"])
+        except (OSError, ValueError) as exc:
+            errors.append({"scope": "current-images.env", "error": str(exc)})
+    else:
+        errors.append({"scope": "current-images.env", "error": "Missing project image inventory"})
 
-    for name, (service, image_key) in spec["services"].items():
+    containers = []
+    for name, (service, image_key) in spec["containers"].items():
         try:
             item = docker_json(["inspect", name], runner)[0]
             labels = item.get("Config", {}).get("Labels") or {}
@@ -82,19 +90,20 @@ def inspect(project, state_root, runner=subprocess.run):
             if not config_files or not working_dir:
                 raise ValueError("Missing Compose source labels")
 
-            expected_image = images[image_key] if image_key else None
+            expected_image = images.get(image_key) if image_key else None
             actual_image = item.get("Config", {}).get("Image")
-            if expected_image and actual_image != expected_image:
-                raise ValueError("Container image differs from current-images.env")
+            image_verified = image_key is None
             if expected_image:
-                image_info = docker_json(
-                    ["image", "inspect", expected_image], runner
-                )[0]
+                if actual_image != expected_image:
+                    raise ValueError("Container image differs from current-images.env")
+                image_info = docker_json(["image", "inspect", expected_image], runner)[0]
                 if item.get("Image") != image_info.get("Id"):
                     raise ValueError("Container image ID differs from immutable image")
-                repo_digests = image_info.get("RepoDigests") or []
-                if expected_image not in repo_digests:
+                if expected_image not in (image_info.get("RepoDigests") or []):
                     raise ValueError("Local image RepoDigests do not prove the pinned digest")
+                image_verified = True
+            elif image_key:
+                raise ValueError("Expected project image reference is unavailable")
 
             containers.append({
                 "name": name,
@@ -102,14 +111,14 @@ def inspect(project, state_root, runner=subprocess.run):
                 "status": item.get("State", {}).get("Status"),
                 "health": item.get("State", {}).get("Health", {}).get("Status"),
                 "image": actual_image,
-                "image_id": item.get("Image"),
+                "image_verified": image_verified,
                 "config_files": config_files,
                 "working_dir": working_dir,
                 "started_at": item.get("State", {}).get("StartedAt"),
             })
         except (IndexError, KeyError, OSError, subprocess.SubprocessError,
                 ValueError, json.JSONDecodeError) as exc:
-            errors.append({"container": name, "error": str(exc)})
+            errors.append({"scope": "container", "container": name, "error": str(exc)})
 
     releases_dir = state / "releases"
     releases = []
@@ -123,30 +132,48 @@ def inspect(project, state_root, runner=subprocess.run):
 
     pointer = state / "current.json"
     pending = state / "pending.json"
-    adoption_ready = (
+    pointer_valid = False
+    web_metadata_present = False
+    if pointer.is_file():
+        try:
+            current = json.loads(pointer.read_bytes())
+            pointer_valid = isinstance(current, dict)
+            web_metadata_present = bool(current.get("web")) if pointer_valid else False
+        except (OSError, json.JSONDecodeError):
+            errors.append({"scope": "current.json", "error": "Invalid JSON deployment pointer"})
+
+    live_valid = (
         not errors
-        and len(containers) == len(spec["services"])
-        and all(c["status"] == "running" for c in containers)
-        and pointer.is_file()
-        and not pending.exists()
+        and len(containers) == len(spec["containers"])
+        and all(c["status"] == "running" and c["image_verified"] for c in containers)
+    )
+    # Backend adoption additionally needs an independently verifiable Web baseline.
+    web_baseline_available = project != "staging" or bool(images.get("WEB_IMAGE")) or web_metadata_present
+    baseline_adoption_candidate = (
+        live_valid and not pointer.is_file() and not pending.exists() and web_baseline_available
     )
     return {
-        "schema": "supportflow.legacy-baseline-inventory.v1",
+        "schema": "supportflow.independent-runtime-inventory.v2",
         "project": project,
         "compose_project": spec["compose_project"],
-        "current_images_sha256": __import__("hashlib").sha256(
-            current_images.read_bytes()
-        ).hexdigest(),
+        "state_directory": str(state),
+        "current_images_sha256": hashlib.sha256(images_path.read_bytes()).hexdigest()
+            if images_path.is_file() else None,
+        "project_image_keys": sorted(spec["required_images"]),
+        "project_images_present": sorted(images),
         "current_pointer_present": pointer.is_file(),
+        "current_pointer_valid": pointer_valid,
+        "web_metadata_present": web_metadata_present,
         "pending_present": pending.exists(),
         "containers": containers,
         "container_errors": errors,
         "legacy_releases": releases,
-        "adoption_ready": adoption_ready,
+        "live_inventory_valid": live_valid,
+        "baseline_adoption_candidate": baseline_adoption_candidate,
         "mutation_performed": False,
         "next_step": (
-            "Review live Compose/config/database evidence and prepare a separately "
-            "approved immutable baseline bundle; this inventory does not authorize adoption."
+            "Review this project independently. Any baseline adoption requires a separate "
+            "reviewed change and explicit approval; this inventory does not authorize adoption."
         ),
     }
 
