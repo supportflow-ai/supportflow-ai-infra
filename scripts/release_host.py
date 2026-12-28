@@ -142,6 +142,14 @@ class Version:
                         env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
                         env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
                         'Staging Backend chưa bật đủ AI/Knowledge Index hoặc sai token')
+        if target == 'production':
+            for service in ('api-1','api-2','worker'):
+                env = self.config['services'][service]['environment']
+                require(env['Ai__Enabled']=='true' and env['KnowledgeIndex__Enabled']=='true' and
+                        env['Ai__Endpoint']=='http://ai-service:8000' and
+                        env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
+                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
+                        'Production Backend must use its independent Production AI runtime and token')
 
     def compose(self,*args):
         return self.run('docker','compose','--project-name',self.project,
