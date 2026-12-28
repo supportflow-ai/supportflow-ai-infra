@@ -111,6 +111,33 @@ class HostTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.compare_foundation(old, new)
 
+    def test_backend_production_rollout_allows_only_production_ai_network_cutover(self):
+        old = Mock()
+        old.target = "production"
+        new = Mock()
+        new.target = "production"
+        old.config = {
+            "networks": {
+                "app": {"name": "supportflow-production-network"},
+                "ai-runtime": {"name": "supportflow-ai-network", "external": True},
+            },
+            "volumes": {"db": {"name": "supportflow-production-db"}},
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        new.config = {
+            "networks": {
+                "app": {"name": "supportflow-production-network"},
+                "ai-runtime": {"name": "supportflow-production-ai-network", "external": True},
+            },
+            "volumes": {"db": {"name": "supportflow-production-db"}},
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        old.healthy.return_value = True
+        h.compare_foundation(old, new)
+        new.config["networks"]["ai-runtime"]["name"] = "supportflow-staging-ai-network"
+        with self.assertRaises(ValueError):
+            h.compare_foundation(old, new)
+
     def test_ipam(self):
         self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])
