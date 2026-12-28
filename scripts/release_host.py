@@ -97,6 +97,13 @@ class Version:
         self.manifest = json.loads((root/'release.json').read_bytes())
         self.file = root/b.compose(target)
         self.config = json.loads(self.compose('config','--format','json'))
+        require(self.config.get('name')==self.project, 'Compose project name does not match the release environment')
+        if target == AI:
+            require(self.config['networks']['production-ai']['name']=='supportflow-production-ai-network',
+                    'Production AI Compose network mismatch')
+        if target == STAGING_AI:
+            require(self.config['networks']['staging-ai']['name']=='supportflow-staging-ai-network',
+                    'Staging AI Compose network mismatch')
         mapping = {'ai-service':'ai-service'} if target in (AI, STAGING_AI) else {
             'api-1':'servicedesk-api','api-2':'servicedesk-api','worker':'servicedesk-worker',
             'migration':'servicedesk-database','seed-roles':'servicedesk-database'}
