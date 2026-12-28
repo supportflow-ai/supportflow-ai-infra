@@ -49,7 +49,7 @@ class DeployReleaseEc2Tests(unittest.TestCase):
         self.assertIn("Disabled", self.prod_wf)
         self.assertIn("exit 1", self.prod_wf)
         self.assertIn("environment: production", self.independent_prod_wf)
-        self.assertIn("DEPLOY-PRODUCTION", self.independent_prod_wf)
+        self.assertIn("role-session-name: SupportFlowProductionBackendDeploy", self.independent_prod_wf)
 
 
 if __name__ == "__main__":
