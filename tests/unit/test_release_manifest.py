@@ -242,7 +242,7 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_only_backend_services_join_the_private_ai_network(self):
         config = self.config("staging")
         services = config["services"]
-        self.assertTrue(config["networks"]["ai-runtime"]["external"])
+        self.assertTrue(config["networks"]["production-ai"]["external"])
         self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-staging-ai-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
@@ -260,11 +260,11 @@ class ReleaseComposeTests(unittest.TestCase):
         config = json.loads(result.stdout)
         ai = config["services"]["ai-service"]
         self.assertNotIn("ports", ai)
-        self.assertEqual(set(ai["networks"]), {"ai-runtime"})
+        self.assertEqual(set(ai["networks"]), {"production-ai"})
         self.assertEqual(ai["mem_limit"], str(4 * 1024**3))
         self.assertEqual(ai["cpus"], 1.5)
         self.assertNotIn("Database__ConnectionString", ai["environment"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-production-ai-network")
+        self.assertEqual(config["networks"]["production-ai"]["name"], "supportflow-production-ai-network")
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
