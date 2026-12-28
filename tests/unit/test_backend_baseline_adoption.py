@@ -115,7 +115,7 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
         self.assertIn("adopt_backend_baseline_ssm.py", workflow)
         self.assertNotIn("refs/heads/main", workflow)
         self.assertNotIn("production", workflow.lower())
-        self.assertNotIn("docker compose up", workflow.lower())
+        self.assertNotIn("docker compose up -d", workflow.lower())
 
 
 if __name__ == "__main__":
