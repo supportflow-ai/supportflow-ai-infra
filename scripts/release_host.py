@@ -298,6 +298,7 @@ def production_ai(run, manifest=None):
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},
             'Sai AI Runtime Production độc lập')
+    return ref
 
 
 def stop_first_install(run,new,gateway):
