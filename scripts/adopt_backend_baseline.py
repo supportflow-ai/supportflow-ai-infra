@@ -30,7 +30,7 @@ IMAGE_PATTERN = re.compile(
 
 def parse_backend_images(text):
     values = {}
-    allowed = set(IMAGE_KEYS) | {"WEB_IMAGE"}
+    allowed = set(IMAGE_KEYS) | {"WEB_IMAGE", "AI_IMAGE"}
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
