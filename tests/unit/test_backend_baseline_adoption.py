@@ -23,7 +23,8 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
             f"API_IMAGE={ref('servicedesk-api', 'a')}\n"
             f"WORKER_IMAGE={ref('servicedesk-worker', 'b')}\n"
             f"DATABASE_IMAGE={ref('servicedesk-database', 'c')}\n"
-            f"WEB_IMAGE={ref('servicedesk-web', 'd')}\n"
+            "WEB_IMAGE=legacy-web:staging\n"
+            "AI_IMAGE=legacy-ai:staging\n"
         )
         expected = {
             "servicedesk-api": ref("servicedesk-api", "a"),
