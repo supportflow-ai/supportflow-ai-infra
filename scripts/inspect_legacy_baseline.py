@@ -121,14 +121,12 @@ def inspect(project, state_root, runner=subprocess.run):
             errors.append({"scope": "container", "container": name, "error": str(exc)})
 
     releases_dir = state / "releases"
-    releases = []
-    if releases_dir.is_dir():
-        for release in sorted(p for p in releases_dir.iterdir() if p.is_dir()):
-            releases.append({
-                "id": release.name,
-                "files": sorted(p.name for p in release.iterdir() if p.is_file()),
-                "directories": sorted(p.name for p in release.iterdir() if p.is_dir()),
-            })
+    release_ids = (
+        sorted(p.name for p in releases_dir.iterdir() if p.is_dir())
+        if releases_dir.is_dir() else []
+    )
+    # Keep SSM output bounded: summarize history instead of dumping every release tree.
+    release_ids_sample = release_ids[-10:]
 
     pointer = state / "current.json"
     pending = state / "pending.json"
@@ -149,11 +147,11 @@ def inspect(project, state_root, runner=subprocess.run):
     )
     # Backend adoption additionally needs an independently verifiable Web baseline.
     web_baseline_available = project != "staging" or bool(images.get("WEB_IMAGE")) or web_metadata_present
-    baseline_adoption_candidate = (
+    inventory_adoption_candidate = (
         live_valid and not pointer.is_file() and not pending.exists() and web_baseline_available
     )
     return {
-        "schema": "supportflow.independent-runtime-inventory.v2",
+        "schema": "supportflow.independent-runtime-inventory.v3",
         "project": project,
         "compose_project": spec["compose_project"],
         "state_directory": str(state),
@@ -167,9 +165,12 @@ def inspect(project, state_root, runner=subprocess.run):
         "pending_present": pending.exists(),
         "containers": containers,
         "container_errors": errors,
-        "legacy_releases": releases,
+        "legacy_release_count": len(release_ids),
+        "legacy_release_ids_sample": release_ids_sample,
+        "legacy_release_sample_truncated": len(release_ids) > len(release_ids_sample),
         "live_inventory_valid": live_valid,
-        "baseline_adoption_candidate": baseline_adoption_candidate,
+        "inventory_adoption_candidate": inventory_adoption_candidate,
+        "adoption_authorized": False,
         "mutation_performed": False,
         "next_step": (
             "Review this project independently. Any baseline adoption requires a separate "
