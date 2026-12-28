@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-TARGET="${DEPLOY_TARGET:-ai-runtime}"
+TARGET="${DEPLOY_TARGET:-production-ai-runtime}"
 case "${TARGET}" in
   production-ai-runtime|staging-ai-runtime) ;;
   *) echo "Unsupported AI runtime target" >&2; exit 2 ;;
