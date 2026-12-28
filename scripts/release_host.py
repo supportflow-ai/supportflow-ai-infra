@@ -535,7 +535,15 @@ def main():
     with ExitStack() as locks:
         for name in ('supportflow-release','supportflow-'+target):
             handle = locks.enter_context(open('/var/lock/'+name+'.lock','a'))
-            fcntl.flock(handle,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + 900
+            while True:
+                try:
+                    fcntl.flock(handle,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('Deployment lock wait exceeded 15 minutes')
+                    time.sleep(1)
         deploy(target,Path(archive),read(Path(approval)))
 
 
