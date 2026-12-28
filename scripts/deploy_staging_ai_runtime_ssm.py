@@ -177,7 +177,7 @@ ACK={q(ack)}
 READY={q(ready)}
 FAILED={q(work + '/failed')}
 PENDING={q(state)}/pending.json
-for attempt in $(seq 1 300); do
+for attempt in $(seq 1 850); do
   if [ -f "$FAILED" ]; then
     echo 'Staging AI deployment failed before ready; host diagnostic:' >&2
     cat "$FAILED" >&2
