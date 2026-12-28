@@ -57,6 +57,7 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
         'staging': ('staging-release.yml','staging-backend-deploy.yml'),
         'production': ('production-deploy.yml','production-backend-deploy.yml'),
         'staging-ai-runtime': ('staging-ai-runtime-deploy.yml',),
+        'production-ai-runtime': ('production-ai-runtime-deploy.yml',),
     }
     require(repo == 'supportflow-ai/supportflow-ai-infra'
             and project in expected_workflows
@@ -77,7 +78,7 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
         if not pending.exists():
             done = json.loads(result.read_bytes())
             require(done['owner']==owner and done['phase'] in ('restored','committed'),'Chưa có kết quả')
-            if project == 'staging-ai-runtime':
+            if project in ('staging-ai-runtime','production-ai-runtime'):
                 pointer = json.loads(current.read_bytes()) if current.exists() else None
                 require(done['phase'] != 'committed' or
                         (pointer is not None and pointer['owner']==owner and
