@@ -110,7 +110,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
             command = module["host_start_command"]()
         self.assertIn("DEPLOY_TARGET=production-ai-runtime", command)
         self.assertIn('str(base / "deploy" / ".env.production")', command)
-        payload = command.split("<<'PY'\\n", 1)[1].split("\\nPY\\n", 1)[0]
+        payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-production-ssm-bootstrap>", "exec")
 
 
