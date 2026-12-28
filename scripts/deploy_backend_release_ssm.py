@@ -146,6 +146,22 @@ temp.chmod(0o600)
 os.replace(temp, approval_path)
 PY
 touch "$WORK/started"
+if [ {q(target)} = staging ]; then
+  AI_CONTAINER=supportflow-staging-ai-runtime-ai-service-1
+  AI_NETWORK=supportflow-staging-ai-network
+else
+  AI_CONTAINER=supportflow-production-ai-runtime-ai-service-1
+  AI_NETWORK=supportflow-production-ai-network
+fi
+AI_READY=0
+for attempt in $(seq 1 120); do
+  if docker inspect "$AI_CONTAINER" | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; ok=c["State"].get("Health",{}).get("Status")=="healthy" and set(c["NetworkSettings"]["Networks"])=={sys.argv[1]} and not c["HostConfig"].get("PortBindings"); raise SystemExit(0 if ok else 1)' "$AI_NETWORK"; then
+    AI_READY=1
+    break
+  fi
+  sleep 5
+done
+test "$AI_READY" = 1 || { echo 'Independent AI runtime did not become healthy on its environment-only network' >&2; exit 1; }
 DEPLOY_ENV={q(target)} RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_release_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
   printf 'status=%s stage=deploy_release_ec2\\n' "$status" > "$WORK/failed"
