@@ -49,13 +49,14 @@ class InfraCiGateTests(unittest.TestCase):
 
 
 class StagingReleaseWorkflowTests(unittest.TestCase):
-    def test_build_job_step_ids_are_unique(self):
-        import re
-
-        flow = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
-        build_job = flow.split("  build-publish-release:\n", 1)[1].split(
-            "\n\n  isolated-smoke:", 1
-        )[0]
-        step_ids = re.findall(r"^        id: ([A-Za-z0-9_-]+)\s*$", build_job, re.MULTILINE)
-
-        self.assertEqual(len(step_ids), len(set(step_ids)), "GitHub Actions step IDs must be unique within a job")
+    def test_legacy_integrated_workflows_are_disabled(self):
+        staging = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
+        production = (ROOT / ".github/workflows/production-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("Disabled", staging)
+        self.assertIn("Disabled", production)
+        self.assertIn("exit 1", staging)
+        self.assertIn("exit 1", production)
+        self.assertIn("staging-backend-deploy.yml", staging)
+        self.assertIn("staging-ai-runtime-deploy.yml", staging)
+        self.assertIn("production-backend-deploy.yml", production)
+        self.assertIn("production-ai-runtime-deploy.yml", production)
