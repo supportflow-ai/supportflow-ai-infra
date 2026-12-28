@@ -287,6 +287,7 @@ def production_ai(run, manifest):
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
             and 'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env
+            and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
             and not c['HostConfig'].get('PortBindings')
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},
@@ -430,7 +431,7 @@ def deploy(target, archive, approval):
         if target == 'staging':
             staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            shared_ai(run,new.manifest)
+            production_ai(run,new.manifest)
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
                    ai=new.manifest['images']['ai-service'] if ai else None)
     web = None if ai else approval['web']
