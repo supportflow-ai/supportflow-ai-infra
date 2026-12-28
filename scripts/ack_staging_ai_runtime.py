@@ -74,6 +74,7 @@ def main():
     sys.path.insert(0, str(root / "scripts"))
     from release_decision import deliver
     deliver(job, {"ready": ready, "smoke": "success", "ai": ready["ai"]})
+    print(f"Staging AI image={container['Config']['Image']} image_id={container['Image']} network=supportflow-staging-ai-network")
     print("Staging AI independent smoke and ACK: SUCCESS")
 
 
