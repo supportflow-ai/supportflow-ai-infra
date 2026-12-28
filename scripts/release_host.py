@@ -425,9 +425,9 @@ def deploy(target, archive, approval):
     gateway = None
     if not ai:
         if target == 'staging':
-            active_ai_image = staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+            active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            active_ai_image = production_ai(run,new.manifest)
+            active_ai_image = production_ai(run)
         if previous:
             compare_foundation(previous,new)
         gateway = Gateway(target,run)
@@ -435,9 +435,9 @@ def deploy(target, archive, approval):
     new.compose('pull')
     if not ai:
         if target == 'staging':
-            active_ai_image = staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+            active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
-            active_ai_image = production_ai(run,new.manifest)
+            active_ai_image = production_ai(run)
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
                    ai=new.manifest['images']['ai-service'] if ai else active_ai_image)
     web = None if ai else approval['web']
@@ -487,9 +487,11 @@ def deploy(target, archive, approval):
         require(all(new.healthy(s) for s in services),'Lỗi sau smoke')
         if gateway:
             if target == 'staging':
-                staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+                require(staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])==record['ai'],
+                        'AI Staging runtime changed during Backend release')
             else:
-                production_ai(run)
+                require(production_ai(run)==record['ai'],
+                        'AI Production runtime changed during Backend release')
             gateway.probe(APIS)
         atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
 
