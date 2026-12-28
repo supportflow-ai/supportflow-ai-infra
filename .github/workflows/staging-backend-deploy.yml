@@ -30,6 +30,12 @@ jobs:
       bundle_sha256: ${{ steps.bundle.outputs.bundle_sha256 }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - name: Checkout trusted Infra scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Enforce Staging ref and validate source SHA
         id: source
         env:
