@@ -36,10 +36,8 @@ def parse_images_env(text):
             raise ValueError("Unknown or duplicate key in current-images.env")
         if key in IMAGE_KEYS and not IMAGE_PATTERN.fullmatch(value):
             raise ValueError("Backend image is not pinned by an immutable GHCR digest")
-        if key == "WEB_IMAGE" and value and not re.fullmatch(
-            r"ghcr\\.io/supportflow-ai/servicedesk-web@sha256:[a-f0-9]{64}", value
-        ):
-            raise ValueError("Legacy Web image reference is malformed")
+        # WEB_IMAGE is intentionally ignored: a container image is not proof of
+        # the independently deployed Vercel deployment identity.
         values[key] = value
     if not set(IMAGE_KEYS).issubset(values):
         raise ValueError("Legacy Backend image inventory is incomplete")
@@ -57,13 +55,12 @@ def aws(*args):
 
 
 def send_and_wait(instance, region, comment, command, timeout=900):
-    response = json.loads(aws(
+    command_id = aws(
         "ssm", "send-command", "--region", region, "--instance-ids", instance,
         "--document-name", "AWS-RunShellScript", "--comment", comment,
         "--parameters", json.dumps({"commands": [command]}),
         "--query", "Command.CommandId", "--output", "text",
-    ))
-    command_id = response if isinstance(response, str) else ""
+    )
     if not command_id or command_id == "None":
         raise RuntimeError("SSM did not return a CommandId")
     deadline = time.monotonic() + timeout
