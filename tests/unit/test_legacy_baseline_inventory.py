@@ -48,6 +48,52 @@ class IndependentRuntimeInventoryTests(unittest.TestCase):
             )
             self.assertFalse((state / "current.json").exists())
 
+    def test_ai_runtime_uses_its_independent_current_release_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "staging-ai-runtime"
+            release_id = "stg-123-1"
+            digest = "f" * 64
+            ref = "ghcr.io/supportflow-ai/ai-service@sha256:" + "e" * 64
+            release = state / "releases" / release_id / digest
+            release.mkdir(parents=True)
+            (release / "release.json").write_text(json.dumps({
+                "releaseId": release_id, "images": {"ai-service": ref}
+            }), encoding="utf-8")
+            (state / "current.json").write_text(json.dumps({
+                "id": release_id, "sha256": digest, "ai": ref
+            }), encoding="utf-8")
+            container = {
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "supportflow-staging-ai-runtime",
+                        "com.docker.compose.service": "ai-service",
+                        "com.docker.compose.project.config_files": "/opt/deploy/compose.ai-staging-ec2.yml",
+                        "com.docker.compose.project.working_dir": "/opt/deploy",
+                    },
+                    "Image": ref,
+                },
+                "Image": "sha256:image-id",
+                "State": {"Status": "running", "StartedAt": "2026-12-21T00:00:00Z",
+                          "Health": {"Status": "healthy"}},
+            }
+            image_info = {"Id": "sha256:image-id", "RepoDigests": [ref]}
+            runner = Mock(side_effect=[
+                Mock(stdout=json.dumps([container])),
+                Mock(stdout=json.dumps([image_info])),
+            ])
+
+            report = inspect("staging-ai-runtime", directory, runner)
+
+            self.assertTrue(report["current_pointer_present"])
+            self.assertTrue(report["current_pointer_valid"])
+            self.assertTrue(report["live_inventory_valid"])
+            self.assertEqual(report["container_errors"], [])
+            self.assertEqual(report["project_images_present"], ["AI_IMAGE"])
+            self.assertTrue(report["containers"][0]["image_verified"])
+            self.assertFalse(report["adoption_authorized"])
+            self.assertFalse(report["mutation_performed"])
+            self.assertFalse((state / "current-images.env").exists())
+
     def test_missing_image_inventory_is_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as directory:
             report = inspect("staging", directory, Mock(side_effect=FileNotFoundError("docker unavailable in unit test")) )
