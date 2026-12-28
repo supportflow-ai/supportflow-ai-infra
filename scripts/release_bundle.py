@@ -10,7 +10,7 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECTS = ('production', 'staging', 'ai-runtime', 'staging-ai-runtime')
+PROJECTS = ('production', 'staging', 'production-ai-runtime', 'staging-ai-runtime')
 IMAGES = {'servicedesk-api':'API_IMAGE', 'servicedesk-worker':'WORKER_IMAGE',
           'servicedesk-database':'DATABASE_IMAGE', 'servicedesk-web':'WEB_IMAGE',
           'ai-service':'AI_IMAGE'}
@@ -30,7 +30,7 @@ def require(ok, message):
 
 def compose(project):
     require(project in PROJECTS, 'Sai project')
-    if project == 'ai-runtime':
+    if project == 'production-ai-runtime':
         return 'deploy/compose.ai-ec2.yml'
     if project == 'staging-ai-runtime':
         return 'deploy/compose.ai-staging-ec2.yml'
@@ -53,7 +53,7 @@ def paths(project):
 def images(manifest, project):
     require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}', manifest['releaseId']), 'Sai release')
     supplied = set(manifest['images'])
-    if project == 'staging-ai-runtime':
+    if project in ('production-ai-runtime', 'staging-ai-runtime'):
         require('ai-service' in supplied and supplied <= set(IMAGES), 'AI candidate chỉ nhận AI image đã ghim')
         selected = ('ai-service',)
     else:
