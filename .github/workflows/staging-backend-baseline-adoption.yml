@@ -1,0 +1,113 @@
+name: Staging Backend Legacy Baseline Adoption
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type ADOPT_STAGING_BACKEND_BASELINE to authorize the one-time metadata adoption workflow'
+        type: string
+        required: true
+      web_deployment_id:
+        description: 'Verified READY Vercel Staging deployment ID'
+        type: string
+        required: true
+      web_source_sha:
+        description: 'Full source commit SHA of that Vercel Staging deployment'
+        type: string
+        required: true
+      web_state:
+        description: 'Vercel deployment state verified before adoption'
+        type: choice
+        options:
+          - READY
+        default: READY
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: supportflow-staging-ec2-deploy
+  cancel-in-progress: false
+
+jobs:
+  adopt-backend-baseline:
+    name: Verify and adopt existing Backend Staging baseline (metadata only)
+    if: github.ref == 'refs/heads/staging' && inputs.confirmation == 'ADOPT_STAGING_BACKEND_BASELINE'
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ap-southeast-2
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+      RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
+      INFRA_SHA: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      WEB_STATE: ${{ inputs.web_state }}
+      WEB_DEPLOYMENT_ID: ${{ inputs.web_deployment_id }}
+      WEB_SOURCE_SHA: ${{ inputs.web_source_sha }}
+    steps:
+      - name: Checkout trusted Infra adoption scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate staging-only adoption inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/staging" ]] || {
+            echo "::error::Baseline adoption is Staging-only."
+            exit 1
+          }
+          [[ "$CONFIRMATION" == "ADOPT_STAGING_BACKEND_BASELINE" ]] || {
+            echo "::error::Explicit adoption confirmation is required."
+            exit 1
+          }
+          [[ "$WEB_STATE" == "READY" ]]
+          [[ "$WEB_DEPLOYMENT_ID" =~ ^dpl_[A-Za-z0-9]+$ ]]
+          [[ "$WEB_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$INFRA_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EC2_INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
+          test -n "$RELEASE_BUCKET"
+          test -n "$RELEASE_ACCOUNT_ID"
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: SupportFlowStagingBaselineAdoption
+
+      - name: Verify AWS identity and SSM target
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity
+          STATUS="$(aws ssm describe-instance-information --region "$AWS_REGION" \
+            --filters "Key=InstanceIds,Values=$EC2_INSTANCE_ID" \
+            --query 'InstanceInformationList[0].PingStatus' --output text)"
+          test "$STATUS" = "Online" || {
+            echo "::error::Staging EC2 is not SSM Online."
+            exit 1
+          }
+
+      - name: Run read-only preflight and metadata-only baseline adoption
+        run: python3 scripts/adopt_backend_baseline_ssm.py
+
+      - name: Record adoption scope
+        if: success()
+        run: |
+          {
+            echo "## Backend Staging legacy baseline adoption"
+            echo "- Scope: Backend release metadata only."
+            echo "- No Docker Compose up/down/recreate, migration, database, volume, network, AI Runtime or Vercel mutation."
+            echo "- Future Backend Staging CI success continues to trigger the independent Backend deploy workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
