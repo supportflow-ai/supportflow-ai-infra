@@ -1,7 +1,9 @@
 from pathlib import Path
 import os
 import runpy
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -64,6 +66,7 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
             command = module["host_start_command"]()
         self.assertIn('current.json', command)
         self.assertIn('previous_web', command)
+        self.assertIn('ensure_ai_runtime_network.py', command)
         self.assertIn('workflow', command)
         payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-backend-ssm-bootstrap>", "exec")
@@ -76,6 +79,23 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("supportflow-production-ai-network", ack)
         self.assertIn("urllib.request.urlopen", ack)
         self.assertIn("deliver(job, proof)", ack)
+
+    def test_environment_network_bootstrap_changes_only_target_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / ".env.production"
+            env_file.write_text("JWT_SECRET=do-not-print\\nAI_RUNTIME_NETWORK_NAME=supportflow-ai-network\\nDB_PASSWORD=keep-me\\n")
+            env_file.chmod(0o600)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ensure_ai_runtime_network.py"), str(env_file), "production"],
+                capture_output=True, text=True, check=True,
+            )
+            content = env_file.read_text()
+            self.assertEqual(content.count("AI_RUNTIME_NETWORK_NAME="), 1)
+            self.assertIn("AI_RUNTIME_NETWORK_NAME=supportflow-production-ai-network", content)
+            self.assertIn("JWT_SECRET=do-not-print", content)
+            self.assertIn("DB_PASSWORD=keep-me", content)
+            self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("do-not-print", result.stdout)
 
 
 if __name__ == "__main__":
