@@ -36,6 +36,11 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/release_transport.py publish", workflow)
         self.assertIn("scripts/deploy_staging_ai_runtime_ssm.py", workflow)
         self.assertNotIn("production-deploy.yml", workflow)
+        candidate = (ROOT / ".github/workflows/staging-ai-candidate.yml").read_text()
+        self.assertIn("Download and verify immutable AI digest artifact from exact CI run", candidate)
+        self.assertIn("ghcr-ai-service-", candidate)
+        self.assertIn("ai-service.json", candidate)
+        self.assertNotIn("docker buildx imagetools inspect", candidate)
 
 
     def test_host_start_command_preserves_shell_parameter_expansion(self):
