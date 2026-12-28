@@ -45,7 +45,7 @@ class InfraCiGateTests(unittest.TestCase):
         self.assertIn("head_sha={sha}", step)
         self.assertIn('r.get("head_branch") == "main"', step)
         self.assertIn('r.get("head_sha") == sha', step)
-        self.assertIn('r.get("conclusion") != "success"', step)
+        self.assertIn('completed[0].get("conclusion") != "success"', step)
 
 
 class StagingReleaseWorkflowTests(unittest.TestCase):
