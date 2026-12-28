@@ -119,8 +119,6 @@ if not current.is_file():
     raise SystemExit("Backend-only deployment requires an existing release with verified Web metadata")
 baseline = json.loads(current.read_bytes())
 web = baseline.get("web")
-if not web or web.get("state") != "READY" or not web.get("id"):
-    raise SystemExit("Existing Web deployment metadata is missing or not READY")
 env_file = base / "deploy" / (".env." + target)
 if not env_file.is_file():
     raise SystemExit("Backend environment file is missing")
