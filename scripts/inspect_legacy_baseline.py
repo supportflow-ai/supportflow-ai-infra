@@ -93,17 +93,21 @@ def inspect(project, state_root, runner=subprocess.run):
             expected_image = images.get(image_key) if image_key else None
             actual_image = item.get("Config", {}).get("Image")
             image_verified = image_key is None
-            if expected_image:
-                if actual_image != expected_image:
+            image_source = "not-applicable" if image_key is None else None
+            if image_key:
+                observed_image = expected_image or actual_image
+                if not observed_image or not DIGEST_REF.fullmatch(observed_image):
+                    raise ValueError("No immutable digest-pinned image is available for verification")
+                if expected_image and actual_image != expected_image:
                     raise ValueError("Container image differs from current-images.env")
-                image_info = docker_json(["image", "inspect", expected_image], runner)[0]
+                image_info = docker_json(["image", "inspect", observed_image], runner)[0]
                 if item.get("Image") != image_info.get("Id"):
                     raise ValueError("Container image ID differs from immutable image")
-                if expected_image not in (image_info.get("RepoDigests") or []):
+                if observed_image not in (image_info.get("RepoDigests") or []):
                     raise ValueError("Local image RepoDigests do not prove the pinned digest")
                 image_verified = True
-            elif image_key:
-                raise ValueError("Expected project image reference is unavailable")
+                image_source = "current-images.env" if expected_image else "live-container-observation"
+
 
             containers.append({
                 "name": name,
@@ -112,6 +116,7 @@ def inspect(project, state_root, runner=subprocess.run):
                 "health": item.get("State", {}).get("Health", {}).get("Status"),
                 "image": actual_image,
                 "image_verified": image_verified,
+                "image_source": image_source,
                 "config_files": config_files,
                 "working_dir": working_dir,
                 "started_at": item.get("State", {}).get("StartedAt"),
@@ -140,25 +145,41 @@ def inspect(project, state_root, runner=subprocess.run):
         except (OSError, json.JSONDecodeError):
             errors.append({"scope": "current.json", "error": "Invalid JSON deployment pointer"})
 
-    live_valid = (
-        not errors
+    runtime_observation_valid = (
+        not any(error.get("scope") == "container" for error in errors)
         and len(containers) == len(spec["containers"])
         and all(c["status"] == "running" and c["image_verified"] for c in containers)
     )
-    # Backend adoption additionally needs an independently verifiable Web baseline.
-    web_baseline_available = project != "staging" or bool(images.get("WEB_IMAGE")) or web_metadata_present
-    inventory_adoption_candidate = (
-        live_valid and not pointer.is_file() and not pending.exists() and web_baseline_available
-    )
+    release_manifest_valid = not any(
+        error.get("scope") == "current-images.env" for error in errors
+    ) and spec["required_images"].issubset(images)
+    live_valid = runtime_observation_valid and release_manifest_valid
+
+    adoption_blockers = []
+    if not runtime_observation_valid:
+        adoption_blockers.append("Live runtime observation is incomplete or invalid")
+    if not release_manifest_valid:
+        adoption_blockers.append("Project-specific current-images.env is missing or invalid")
+    if pointer.is_file():
+        adoption_blockers.append("current.json already exists; adoption is not applicable")
+    if pending.exists():
+        adoption_blockers.append("pending.json exists; reconcile the in-flight release first")
+    # A WEB_IMAGE reference is not proof of the deployed Vercel state or deployment identity.
+    if project == "staging":
+        adoption_blockers.append(
+            "Backend adoption requires independently verified Web/Vercel deployment metadata"
+        )
+    inventory_adoption_candidate = not adoption_blockers
     return {
-        "schema": "supportflow.independent-runtime-inventory.v3",
+        "schema": "supportflow.independent-runtime-inventory.v4",
         "project": project,
         "compose_project": spec["compose_project"],
         "state_directory": str(state),
         "current_images_sha256": hashlib.sha256(images_path.read_bytes()).hexdigest()
             if images_path.is_file() else None,
         "project_image_keys": sorted(spec["required_images"]),
-        "project_images_present": sorted(images),
+        "project_images_present": sorted(spec["required_images"].intersection(images)),
+        "foreign_image_keys": sorted(set(images) - spec["required_images"]),
         "current_pointer_present": pointer.is_file(),
         "current_pointer_valid": pointer_valid,
         "web_metadata_present": web_metadata_present,
@@ -168,7 +189,10 @@ def inspect(project, state_root, runner=subprocess.run):
         "legacy_release_count": len(release_ids),
         "legacy_release_ids_sample": release_ids_sample,
         "legacy_release_sample_truncated": len(release_ids) > len(release_ids_sample),
+        "runtime_observation_valid": runtime_observation_valid,
+        "release_manifest_valid": release_manifest_valid,
         "live_inventory_valid": live_valid,
+        "adoption_blockers": adoption_blockers,
         "inventory_adoption_candidate": inventory_adoption_candidate,
         "adoption_authorized": False,
         "mutation_performed": False,
