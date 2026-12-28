@@ -186,7 +186,7 @@ jobs:
                   "servicedesk-database": os.environ["DATABASE_IMAGE"],
               },
           }
-          pathlib.Path("release.json").write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+          pathlib.Path("release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           PY
           python3 scripts/release_bundle.py pack release.json staging artifacts/staging.tar.gz
           BUNDLE_SHA="$(sha256sum artifacts/staging.tar.gz | awk '{print $1}')"
