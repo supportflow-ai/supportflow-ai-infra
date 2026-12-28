@@ -209,7 +209,9 @@ def main():
     try:
         ack_id = send(instance, region, "SupportFlow Staging AI independent smoke and ACK",
                       [bash_login_command(host_ack_command())], 900)
-        wait(instance, region, ack_id, 1790)
+        ack_result = wait(instance, region, ack_id, 1790)
+        if ack_result.get("StandardOutputContent"):
+            print(ack_result["StandardOutputContent"])
     except Exception as error:
         ack_error = error
     deploy_error = None
