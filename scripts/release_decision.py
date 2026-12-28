@@ -54,8 +54,8 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
 
     repo, workflow, project, run_id, attempt = owner
     expected_workflows = {
-        'staging': ('staging-backend-deploy.yml',),
-        'production': ('production-backend-deploy.yml',)
+        'staging': ('staging-release.yml','staging-backend-deploy.yml'),
+        'production': ('production-deploy.yml','production-backend-deploy.yml'),
         'staging-ai-runtime': ('staging-ai-runtime-deploy.yml',),
         'production-ai-runtime': ('production-ai-runtime-deploy.yml',),
     }
