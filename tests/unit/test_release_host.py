@@ -9,6 +9,24 @@ class HostTests(unittest.TestCase):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
 
+    def test_backend_compose_uses_release_scoped_ai_network_for_forward_and_rollback(self):
+        version = object.__new__(h.Version)
+        version.project = "supportflow-staging"
+        version.target = "staging"
+        version.ai_network = "supportflow-ai-network"
+        version.env = h.Path("/tmp/protected.env")
+        version.root = h.Path("/tmp/release")
+        version.file = h.Path("/tmp/compose.yml")
+        version.run = Mock(return_value="{}")
+        version.compose("config")
+        extra = version.run.call_args.kwargs["extra"]
+        self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-ai-network")
+
+        version.ai_network = "supportflow-staging-ai-network"
+        version.compose("config")
+        extra = version.run.call_args.kwargs["extra"]
+        self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-staging-ai-network")
+
     def test_pgvector_extension_is_provisioned_with_bootstrap_role(self):
         version = object.__new__(h.Version)
         version.config = {'services': {'postgres': {'environment': {
