@@ -78,6 +78,33 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adoption.verify_image_repo_digests(run, {"servicedesk-api": image})
 
+    def test_existing_backend_pointer_blocks_adoption_without_runtime_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / ".deploy-state" / "staging"
+            state.mkdir(parents=True)
+            (state / "current.json").write_text("{}", encoding="utf-8")
+            args = type("Args", (), {})()
+            with patch.object(adoption.host, "BASE", base):
+                with self.assertRaisesRegex(ValueError, "current.json already exists"):
+                    adoption.adopt(args)
+
+    def test_adoption_verifies_repo_digests_for_all_backend_images(self):
+        api = ref("servicedesk-api", "a")
+        worker = ref("servicedesk-worker", "b")
+        database = ref("servicedesk-database", "c")
+        run = Mock(side_effect=[
+            json.dumps([{"RepoDigests": [api]}]),
+            json.dumps([{"RepoDigests": [worker]}]),
+            json.dumps([{"RepoDigests": [database]}]),
+        ])
+        adoption.verify_image_repo_digests(run, {
+            "servicedesk-api": api,
+            "servicedesk-worker": worker,
+            "servicedesk-database": database,
+        })
+        self.assertEqual(run.call_count, 3)
+
     def test_preflight_is_read_only_and_refuses_existing_or_pending_backend_state(self):
         command = adoption_ssm.preflight_command()
         self.assertIn("current-images.env", command)
