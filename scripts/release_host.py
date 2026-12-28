@@ -102,6 +102,9 @@ class Version:
         self.file = root/b.compose(target)
         self.config = json.loads(self.compose('config','--format','json'))
         require(self.config.get('name')==self.project, 'Compose project name does not match the release environment')
+        if target in ('staging','production'):
+            require(self.config['networks']['ai-runtime']['name']==self.ai_network,
+                    'Backend AI network does not match the release-scoped environment')
         if target == AI:
             require(self.config['networks']['production-ai']['name']=='supportflow-production-ai-network',
                     'Production AI Compose network mismatch')
