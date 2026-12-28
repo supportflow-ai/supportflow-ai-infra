@@ -81,15 +81,45 @@ def inspect(project, state_root, runner=subprocess.run):
             errors.append({"scope": "current.json", "error": str(exc)})
             current = None
 
-    if images_path.is_file():
+    inventory_source = None
+    if project == "staging" and pointer_valid:
+        # Managed Backend releases own the active image inventory. The legacy
+        # current-images.env is intentionally not rewritten by release_host.
+        release_id = current.get("id")
+        digest = current.get("sha256")
+        if not isinstance(release_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", release_id):
+            errors.append({"scope": "Backend release manifest", "error": "Missing or invalid Backend release ID"})
+        elif not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append({"scope": "Backend release manifest", "error": "Missing or invalid Backend release digest"})
+        else:
+            manifest_path = state / "releases" / release_id / digest / "release.json"
+            try:
+                manifest = json.loads(manifest_path.read_bytes())
+                if manifest.get("releaseId") != release_id:
+                    raise ValueError("Backend current pointer does not match immutable release ID")
+                manifest_images = manifest.get("images", {})
+                mapping = {
+                    "API_IMAGE": "servicedesk-api",
+                    "WORKER_IMAGE": "servicedesk-worker",
+                    "DATABASE_IMAGE": "servicedesk-database",
+                }
+                for key, image_name in mapping.items():
+                    image = manifest_images.get(image_name)
+                    if not isinstance(image, str) or not DIGEST_REF.fullmatch(image):
+                        raise ValueError("Backend release manifest is missing an immutable image pin")
+                    images[key] = image
+                inventory_source = "release-manifest"
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                errors.append({"scope": "Backend release manifest", "error": str(exc)})
+    elif images_path.is_file():
         try:
             images = parse_images(images_path, spec["required_images"])
+            inventory_source = "current-images.env"
         except (OSError, ValueError) as exc:
             errors.append({"scope": "current-images.env", "error": str(exc)})
     elif project == "staging-ai-runtime" and pointer_valid:
         # AI releases are self-contained: current.json pins the image and the
-        # immutable release directory contains release.json/images.env. They do
-        # not maintain the legacy current-images.env used by Backend.
+        # immutable release directory contains release.json/images.env.
         image = current.get("ai")
         release_id = current.get("id")
         digest = current.get("sha256")
@@ -106,6 +136,7 @@ def inspect(project, state_root, runner=subprocess.run):
                 if manifest.get("releaseId") != release_id or manifest.get("images", {}).get("ai-service") != image:
                     raise ValueError("AI current pointer does not match immutable release manifest")
                 images["AI_IMAGE"] = image
+                inventory_source = "release-manifest"
             except (OSError, json.JSONDecodeError, ValueError) as exc:
                 errors.append({"scope": "AI release manifest", "error": str(exc)})
     else:
@@ -141,7 +172,7 @@ def inspect(project, state_root, runner=subprocess.run):
                 if observed_image not in (image_info.get("RepoDigests") or []):
                     raise ValueError("Local image RepoDigests do not prove the pinned digest")
                 image_verified = True
-                image_source = "current-images.env" if expected_image else "live-container-observation"
+                image_source = inventory_source if expected_image else "live-container-observation"
 
 
             containers.append({
@@ -177,7 +208,9 @@ def inspect(project, state_root, runner=subprocess.run):
         and all(c["status"] == "running" and c["image_verified"] for c in containers)
     )
     release_manifest_valid = not any(
-        error.get("scope") == "current-images.env" for error in errors
+        error.get("scope") in (
+            "current-images.env", "Backend release manifest", "AI release manifest", "current.json"
+        ) for error in errors
     ) and spec["required_images"].issubset(images)
     live_valid = runtime_observation_valid and release_manifest_valid
 
@@ -205,6 +238,7 @@ def inspect(project, state_root, runner=subprocess.run):
             if images_path.is_file() else None,
         "project_image_keys": sorted(spec["required_images"]),
         "project_images_present": sorted(spec["required_images"].intersection(images)),
+        "image_inventory_source": inventory_source,
         "foreign_image_keys": sorted(set(images) - spec["required_images"]),
         "current_pointer_present": pointer.is_file(),
         "current_pointer_valid": pointer_valid,
