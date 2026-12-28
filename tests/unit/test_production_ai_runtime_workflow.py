@@ -22,6 +22,9 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("actions: read", workflow)
         self.assertNotIn("environment: staging", workflow)
         self.assertNotIn("staging-ai-runtime", workflow)
+        legacy = (ROOT / ".github/workflows/ai-service-deploy.yml").read_text()
+        self.assertIn("Legacy Shared AI Deployment (Disabled)", legacy)
+        self.assertIn("exit 1", legacy)
 
     def test_production_compose_has_only_production_token_and_private_resources(self):
         compose = (ROOT / "deploy/compose.ai-ec2.yml").read_text()
