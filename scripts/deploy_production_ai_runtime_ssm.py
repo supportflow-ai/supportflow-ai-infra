@@ -115,7 +115,8 @@ current = state / "current.json"
 env_file = base / "deploy" / ".env.production-ai-runtime"
 subprocess.run([
     sys.executable, str(verified / "scripts" / "bootstrap_production_ai_runtime_env.py"),
-    str(base / "deploy" / ".env.production"), str(env_file), {py(env['RELEASE_ID'])}
+    str(base / "deploy" / ".env.production"), str(env_file), {py(env['RELEASE_ID'])},
+    str(base / "deploy" / ".env.staging")
 ], check=True)
 mode = stat.S_IMODE(env_file.stat().st_mode)
 if mode != 0o600:
