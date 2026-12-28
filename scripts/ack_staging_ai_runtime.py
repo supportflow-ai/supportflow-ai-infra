@@ -37,7 +37,7 @@ def main():
     root = state / "releases" / args.release_id / args.bundle_sha256
     ready_path = job / "ready.json"
     result_path = job / "result.json"
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + 1700
     while time.monotonic() < deadline:
         if ready_path.is_file():
             break
