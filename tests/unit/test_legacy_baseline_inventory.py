@@ -50,7 +50,7 @@ class IndependentRuntimeInventoryTests(unittest.TestCase):
 
     def test_missing_image_inventory_is_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as directory:
-            report = inspect("staging", directory, Mock())
+            report = inspect("staging", directory, Mock(side_effect=FileNotFoundError("docker unavailable in unit test")) )
             self.assertFalse(report["live_inventory_valid"])
             self.assertIn("current-images.env", report["container_errors"][0]["scope"])
 
