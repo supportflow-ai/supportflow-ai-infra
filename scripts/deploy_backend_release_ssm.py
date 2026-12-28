@@ -154,7 +154,7 @@ else
 fi
 AI_READY=0
 for attempt in $(seq 1 120); do
-  if docker inspect "$AI_CONTAINER" | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; ok=c["State"].get("Health",{}).get("Status")=="healthy" and set(c["NetworkSettings"]["Networks"])=={{sys.argv[1]}} and not c["HostConfig"].get("PortBindings"); raise SystemExit(0 if ok else 1)' "$AI_NETWORK"; then
+  if docker inspect "$AI_CONTAINER" | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; ok=c["State"].get("Health",{}).get("Status")=="healthy" and len(c["NetworkSettings"]["Networks"])==1 and sys.argv[1] in c["NetworkSettings"]["Networks"] and not c["HostConfig"].get("PortBindings"); raise SystemExit(0 if ok else 1)' "$AI_NETWORK"; then
     AI_READY=1
     break
   fi
