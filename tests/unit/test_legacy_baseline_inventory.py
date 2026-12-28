@@ -94,6 +94,73 @@ class IndependentRuntimeInventoryTests(unittest.TestCase):
             self.assertFalse(report["mutation_performed"])
             self.assertFalse((state / "current-images.env").exists())
 
+    def test_managed_backend_pointer_manifest_overrides_stale_legacy_images_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "staging"
+            release_id = "baseline-stg-123-1"
+            digest = "f" * 64
+            api = "ghcr.io/supportflow-ai/servicedesk-api@sha256:" + "a" * 64
+            worker = "ghcr.io/supportflow-ai/servicedesk-worker@sha256:" + "b" * 64
+            database = "ghcr.io/supportflow-ai/servicedesk-database@sha256:" + "c" * 64
+            old_api = "ghcr.io/supportflow-ai/servicedesk-api@sha256:" + "d" * 64
+            old_worker = "ghcr.io/supportflow-ai/servicedesk-worker@sha256:" + "e" * 64
+            old_database = "ghcr.io/supportflow-ai/servicedesk-database@sha256:" + "1" * 64
+            state.mkdir(parents=True)
+            (state / "current-images.env").write_text(
+                f"API_IMAGE={old_api}\\nWORKER_IMAGE={old_worker}\\nDATABASE_IMAGE={old_database}\\n",
+                encoding="utf-8",
+            )
+            release = state / "releases" / release_id / digest
+            release.mkdir(parents=True)
+            (release / "release.json").write_text(json.dumps({
+                "releaseId": release_id,
+                "images": {
+                    "servicedesk-api": api,
+                    "servicedesk-worker": worker,
+                    "servicedesk-database": database,
+                },
+            }), encoding="utf-8")
+            (state / "current.json").write_text(json.dumps({
+                "id": release_id,
+                "sha256": digest,
+                "web": {"state": "READY", "id": "dpl_example", "sha": "2" * 40},
+            }), encoding="utf-8")
+
+            side_effects = []
+            for name, (service, image_key) in PROJECTS["staging"]["containers"].items():
+                image = {"API_IMAGE": api, "WORKER_IMAGE": worker}.get(image_key)
+                image_id = "sha256:" + service.replace("-", "")
+                container = {
+                    "Config": {
+                        "Labels": {
+                            "com.docker.compose.project": "supportflow-staging",
+                            "com.docker.compose.service": service,
+                            "com.docker.compose.project.config_files": "/opt/deploy/compose.release.yml",
+                            "com.docker.compose.project.working_dir": "/opt/deploy",
+                        },
+                        "Image": image or "postgres:16",
+                    },
+                    "Image": image_id,
+                    "State": {"Status": "running", "StartedAt": "2026-12-29T00:00:00Z",
+                              "Health": {"Status": "healthy"}},
+                }
+                side_effects.append(Mock(stdout=json.dumps([container])))
+                if image:
+                    side_effects.append(Mock(stdout=json.dumps([{
+                        "Id": image_id, "RepoDigests": [image],
+                    }])))
+            runner = Mock(side_effect=side_effects)
+
+            report = inspect("staging", directory, runner)
+
+            self.assertTrue(report["live_inventory_valid"])
+            self.assertEqual(report["image_inventory_source"], "release-manifest")
+            self.assertTrue(report["web_metadata_present"])
+            self.assertFalse(report["inventory_adoption_candidate"])
+            self.assertTrue(all(item["image_verified"] for item in report["containers"]))
+            self.assertEqual(report["containers"][0]["image"], api)
+            self.assertEqual(report["containers"][2]["image"], worker)
+
     def test_missing_image_inventory_is_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as directory:
             report = inspect("staging", directory, Mock(side_effect=FileNotFoundError("docker unavailable in unit test")) )

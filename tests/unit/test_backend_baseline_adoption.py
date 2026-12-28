@@ -1,0 +1,162 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import adopt_backend_baseline as adoption
+import adopt_backend_baseline_ssm as adoption_ssm
+import release_bundle
+
+
+def ref(name, letter):
+    return f"ghcr.io/supportflow-ai/{name}@sha256:" + letter * 64
+
+
+class BackendBaselineAdoptionTests(unittest.TestCase):
+    def test_backend_images_are_digest_pinned_and_web_image_is_not_adopted(self):
+        text = (
+            f"API_IMAGE={ref('servicedesk-api', 'a')}\n"
+            f"WORKER_IMAGE={ref('servicedesk-worker', 'b')}\n"
+            f"DATABASE_IMAGE={ref('servicedesk-database', 'c')}\n"
+            "WEB_IMAGE=legacy-web:staging\n"
+            "AI_IMAGE=legacy-ai:staging\n"
+        )
+        expected = {
+            "servicedesk-api": ref("servicedesk-api", "a"),
+            "servicedesk-worker": ref("servicedesk-worker", "b"),
+            "servicedesk-database": ref("servicedesk-database", "c"),
+        }
+        self.assertEqual(adoption.parse_backend_images(text), expected)
+        self.assertEqual(adoption_ssm.parse_images_env(text), expected)
+
+    def test_backend_image_inventory_rejects_mutable_or_missing_refs(self):
+        invalid = (
+            "API_IMAGE=ghcr.io/supportflow-ai/servicedesk-api:staging\n"
+            f"WORKER_IMAGE={ref('servicedesk-worker', 'b')}\n"
+            f"DATABASE_IMAGE={ref('servicedesk-database', 'c')}\n"
+        )
+        with self.assertRaises(ValueError):
+            adoption.parse_backend_images(invalid)
+        with self.assertRaises(ValueError):
+            adoption_ssm.parse_images_env(invalid)
+
+    def test_ai_pointer_must_match_its_own_immutable_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / ".deploy-state" / "staging-ai-runtime"
+            release_id = "ai-stg-123-1"
+            digest = "f" * 64
+            image = ref("ai-service", "e")
+            release = state / "releases" / release_id / digest
+            release.mkdir(parents=True)
+            (release / "release.json").write_text(json.dumps({
+                "releaseId": release_id,
+                "images": {"ai-service": image},
+            }), encoding="utf-8")
+            (state / "current.json").write_text(json.dumps({
+                "id": release_id, "sha256": digest, "ai": image,
+            }), encoding="utf-8")
+            self.assertEqual(adoption.verify_ai_pointer(base), image)
+
+            (state / "current.json").write_text(json.dumps({
+                "id": release_id, "sha256": digest, "ai": ref("ai-service", "a"),
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                adoption.verify_ai_pointer(base)
+
+    def test_backend_live_repo_digest_verification_fails_closed(self):
+        api = ref("servicedesk-api", "a")
+        worker = ref("servicedesk-worker", "b")
+        database = ref("servicedesk-database", "c")
+        run = Mock(side_effect=[
+            json.dumps([{"RepoDigests": [api]}]),
+            json.dumps([{"RepoDigests": [worker]}]),
+        ])
+        adoption.verify_image_repo_digests(run, {
+            "servicedesk-api": api,
+            "servicedesk-worker": worker,
+            "servicedesk-database": database,
+        })
+        self.assertEqual(run.call_count, 2)
+
+        run = Mock(return_value=json.dumps([{"RepoDigests": []}]))
+        with self.assertRaises(ValueError):
+            adoption.verify_image_repo_digests(run, {
+                "servicedesk-api": api,
+                "servicedesk-worker": worker,
+                "servicedesk-database": database,
+            })
+
+    def test_existing_backend_pointer_blocks_adoption_without_runtime_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / ".deploy-state" / "staging"
+            state.mkdir(parents=True)
+            (state / "current.json").write_text("{}", encoding="utf-8")
+            args = type("Args", (), {})()
+            with patch.object(adoption.host, "BASE", base):
+                with self.assertRaisesRegex(ValueError, "current.json already exists"):
+                    adoption.adopt(args)
+
+    def test_adoption_verifies_repo_digests_for_live_backend_images(self):
+        api = ref("servicedesk-api", "a")
+        worker = ref("servicedesk-worker", "b")
+        database = ref("servicedesk-database", "c")
+        run = Mock(side_effect=[
+            json.dumps([{"RepoDigests": [api]}]),
+            json.dumps([{"RepoDigests": [worker]}]),
+        ])
+        adoption.verify_image_repo_digests(run, {
+            "servicedesk-api": api,
+            "servicedesk-worker": worker,
+            "servicedesk-database": database,
+        })
+        self.assertEqual(run.call_count, 2)
+
+    def test_preflight_is_read_only_and_refuses_existing_or_pending_backend_state(self):
+        command = adoption_ssm.preflight_command()
+        self.assertIn("current-images.env", command)
+        self.assertIn("current.json", command)
+        self.assertIn("pending.json", command)
+        self.assertNotIn("docker compose up", command)
+        self.assertNotIn("docker compose down", command)
+        self.assertNotIn("rm -rf", command)
+
+    def test_adoption_bundle_contains_only_backend_release_assets(self):
+        manifest = {
+            "releaseId": "baseline-stg-test-1",
+            "images": {
+                "servicedesk-api": ref("servicedesk-api", "a"),
+                "servicedesk-worker": ref("servicedesk-worker", "b"),
+                "servicedesk-database": ref("servicedesk-database", "c"),
+            },
+        }
+        data = release_bundle.package(manifest, "staging", "1" * 40)
+        meta = release_bundle.verify(data, release_bundle.sha(data), "staging")
+        self.assertIn("scripts/adopt_backend_baseline.py", meta["hashes"])
+        self.assertNotIn("scripts/adopt_backend_baseline_ssm.py", meta["hashes"])
+        self.assertNotIn("scripts/deploy_ai_runtime_ec2.sh", meta["hashes"])
+
+    def test_production_bundle_does_not_include_staging_adoption_code(self):
+        self.assertNotIn("scripts/adopt_backend_baseline.py", release_bundle.paths("production"))
+        self.assertIn("scripts/adopt_backend_baseline.py", release_bundle.paths("staging"))
+
+    def test_adoption_workflow_is_manual_staging_only_and_requires_explicit_confirmation(self):
+        workflow = (ROOT / ".github/workflows/staging-backend-baseline-adoption.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("ADOPT_STAGING_BACKEND_BASELINE", workflow)
+        self.assertIn("github.ref == 'refs/heads/staging'", workflow)
+        self.assertIn("environment: staging", workflow)
+        self.assertIn("adopt_backend_baseline_ssm.py", workflow)
+        self.assertNotIn("refs/heads/main", workflow)
+        self.assertNotIn("production", workflow.lower())
+        self.assertNotIn("docker compose up -d", workflow.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
