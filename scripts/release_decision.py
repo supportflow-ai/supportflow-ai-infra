@@ -53,10 +53,14 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
     from contextlib import ExitStack
 
     repo, workflow, project, run_id, attempt = owner
+    expected_workflows = {
+        'staging': ('staging-release.yml','staging-backend-deploy.yml'),
+        'production': ('production-deploy.yml','production-backend-deploy.yml'),
+        'staging-ai-runtime': ('staging-ai-runtime-deploy.yml',),
+    }
     require(repo == 'supportflow-ai/supportflow-ai-infra'
-            and project in ('staging','production','staging-ai-runtime')
-            and workflow == {'staging':'staging-release.yml','production':'production-deploy.yml',
-                             'staging-ai-runtime':'staging-ai-runtime-deploy.yml'}[project]
+            and project in expected_workflows
+            and workflow in expected_workflows[project]
             and all(type(n) is int and n > 0 for n in (run_id,attempt)), 'Sai chủ lượt')
     state = root/project
     job = state/'runs'/sha(json.dumps(owner).encode())
