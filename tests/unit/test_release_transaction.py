@@ -29,7 +29,7 @@ class TransactionTests(unittest.TestCase):
         self.approval = dict(project='staging',baseline=self.prior,schema_compatible=True,
                              sha256=h.b.sha(data),infra_sha='b'*40,release_id='B',
                              config_sha256=h.b.sha(b'CONFIG=B'),nginx_sha256='d'*64,
-                             repo='supportflow-ai/supportflow-ai-infra',workflow='staging-release.yml',
+                             repo='supportflow-ai/supportflow-ai-infra',workflow='staging-backend-deploy.yml',
                              run_id=3,run_attempt=2,previous_web=self.prior['web'],
                              web=dict(id='new',sha='c'*40,state='READY'))
         self.old = Mock(manifest=dict(releaseId='A'))
@@ -52,7 +52,8 @@ class TransactionTests(unittest.TestCase):
             datetime.now(timezone.utc).isoformat() if args[-1].endswith('worker-1') else
             'bridge' if '{{.Driver}}' in args else 'true')
         for name,value in [('BASE',self.base),('Version',Mock(side_effect=[self.old,self.new])),
-                           ('Gateway',Mock(return_value=self.gateway)),('shared_ai',Mock()),('staging_ai',Mock()),
+                           ('Gateway',Mock(return_value=self.gateway)),('production_ai',Mock(return_value='ghcr.io/supportflow-ai/ai-service@sha256:'+'e'*64)),
+                           ('staging_ai',Mock(return_value='ghcr.io/supportflow-ai/ai-service@sha256:'+'e'*64)),
                            ('Commands',Mock(return_value=self.commands))]:
             ctx = patch.object(h,name,value)
             ctx.start()

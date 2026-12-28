@@ -1,146 +1,15 @@
-name: Production Deploy (Approval Required)
-
+name: Legacy Integrated Production Release (Disabled)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-    inputs:
-      candidate:
-        description: 'JSON định danh ứng viên, artifact và smoke'
-        type: string
-      confirm_production:
-        description: 'Nhập chính xác DEPLOY-PRODUCTION để phê duyệt triển khai lên EC2 Production'
-        type: string
-        default: ''
-      skip_ec2_deploy:
-        description: 'Chạy dry-run xác minh digest/manifest, bỏ qua bước triển khai EC2'
-        type: boolean
-        default: false
-
 permissions: {}
-
 concurrency:
-  group: supportflow-production-deploy
+  group: supportflow-legacy-integrated-production
   cancel-in-progress: false
-
 jobs:
-  prepare-and-validate:
-    name: Validate Production release digests and CI status
+  disabled:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
-    permissions:
-      actions: read
-      id-token: write
-      contents: read
-      packages: read
     steps:
-      - name: Enforce main branch only
-        shell: bash
+      - name: Reject integrated Production release
         run: |
-          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
-            echo "::error::Production Deploy chỉ được phép chạy trên nhánh main."
-            exit 1
-          fi
-
-      - name: Wait for Infra CI on main
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const sha = context.sha;
-            const maxAttempts = 270;
-            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-              const response = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: "ci.yml",
-                branch: "main",
-                head_sha: sha,
-                event: 'push',
-                per_page: 100
-              });
-              const run = response.data.workflow_runs.find(item => item.head_sha === sha);
-              if (run && run.status === "completed") {
-                core.info(`Infra CI run ${run.id}: ${run.conclusion}`);
-                if (run.conclusion !== "success") {
-                  core.setFailed(`Infra CI did not pass for ${sha}: ${run.conclusion}`);
-                }
-                return;
-              }
-              await new Promise(resolve => setTimeout(resolve, 10000));
-            }
-            core.setFailed(`Timed out waiting for Infra CI for ${sha}`);
-
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Read-only staging receipts
-        id: reader
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.STAGING_RECEIPT_READER_ROLE }}
-          aws-region: ap-southeast-2
-          role-duration-seconds: 900
-          output-env-credentials: false
-          output-credentials: true
-      - name: Verify immutable candidate and smoke
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-          AWS_REGION: ap-southeast-2
-          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
-          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
-          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
-          CANDIDATE: ${{ inputs.candidate || vars.PRODUCTION_CANDIDATE }}
-        run: python3 scripts/verify_candidate.py production
-
-  production-approval:
-    needs: prepare-and-validate
-    if: github.event_name == 'workflow_dispatch' && inputs.confirm_production == 'DEPLOY-PRODUCTION' && !inputs.skip_ec2_deploy
-    environment: production
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      id-token: write
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Read-only staging receipts
-        id: reader
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.STAGING_RECEIPT_READER_ROLE }}
-          aws-region: ap-southeast-2
-          role-duration-seconds: 900
-          output-env-credentials: false
-          output-credentials: true
-      - name: Verify immutable candidate and smoke
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
-          AWS_REGION: ap-southeast-2
-          AWS_ACCESS_KEY_ID: ${{ steps.reader.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.reader.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.reader.outputs.aws-session-token }}
-          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
-          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
-          CANDIDATE: ${{ inputs.candidate || vars.PRODUCTION_CANDIDATE }}
-        run: python3 scripts/verify_candidate.py production
-      - name: Block legacy SSM transport
-        run: |
-          echo "::error::Thiếu xác minh runtime, biên bản staging và ACK. Không triển khai."
+          echo "::error::Integrated Web/Backend/AI release is disabled. Frontend deploys through Vercel; use production-backend-deploy.yml and production-ai-runtime-deploy.yml."
           exit 1

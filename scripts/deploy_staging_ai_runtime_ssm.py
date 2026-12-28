@@ -177,7 +177,7 @@ ACK={q(ack)}
 READY={q(ready)}
 FAILED={q(work + '/failed')}
 PENDING={q(state)}/pending.json
-for attempt in $(seq 1 300); do
+for attempt in $(seq 1 850); do
   if [ -f "$FAILED" ]; then
     echo 'Staging AI deployment failed before ready; host diagnostic:' >&2
     cat "$FAILED" >&2
@@ -203,18 +203,20 @@ def main():
     if any(not env.get(key) for key in required):
         raise SystemExit("Missing Staging AI SSM deployment input")
     instance, region = env["EC2_INSTANCE_ID"], env["AWS_REGION"]
-    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [bash_login_command(host_start_command())], 900)
+    deploy_id = send(instance, region, "SupportFlow Staging AI Runtime release", [bash_login_command(host_start_command())], 1800)
     ack_id = None
     ack_error = None
     try:
         ack_id = send(instance, region, "SupportFlow Staging AI independent smoke and ACK",
                       [bash_login_command(host_ack_command())], 900)
-        wait(instance, region, ack_id, 890)
+        ack_result = wait(instance, region, ack_id, 1790)
+        if ack_result.get("StandardOutputContent"):
+            print(ack_result["StandardOutputContent"])
     except Exception as error:
         ack_error = error
     deploy_error = None
     try:
-        wait(instance, region, deploy_id, 950)
+        wait(instance, region, deploy_id, 1790)
     except Exception as error:
         deploy_error = error
     if ack_error:

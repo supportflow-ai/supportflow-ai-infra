@@ -2,6 +2,10 @@ name: Reconcile release
 on:
   workflow_run:
     workflows:
+      - Staging Backend Deploy (Independent)
+      - Production Backend Deploy (Independent)
+      - Staging AI Runtime Deploy
+      - Production AI Runtime Deploy
       - Staging Release Candidate
       - Production Deploy (Approval Required)
     types: [completed]
