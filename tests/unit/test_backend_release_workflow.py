@@ -25,6 +25,33 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("deploy_backend_release_ssm.py", production)
         self.assertIn("release_transport.py publish production", production)
         self.assertNotIn("RELEASE_ARCHIVE: null", staging + production)
+        self.assertIn("completed_backend_ci_run", staging)
+        self.assertIn("require_latest_backend_ci_run", staging)
+        self.assertIn("completed_infra_ci_run", staging)
+        self.assertIn("require_latest_infra_ci_run", staging)
+        self.assertIn("actions: read", staging)
+        self.assertLess(
+            staging.index("Wait for successful Infra CI on exact Staging SHA"),
+            staging.index("Wait for successful Backend CI on exact Staging SHA"),
+        )
+        self.assertEqual(staging.count("scripts/check_backend_staging_ref.py"), 3)
+        self.assertEqual(staging.count("scripts/check_infra_staging_ref.py"), 2)
+        self.assertLess(
+            staging.index("Recheck current Infra Staging source before OIDC"),
+            staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Recheck current Infra Staging source immediately before SSM"),
+            staging.index("Deploy Backend through verified SSM transaction"),
+        )
+        self.assertLess(
+            staging.index("Recheck current Backend Staging source before OIDC"),
+            staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Recheck Backend Staging source immediately before SSM"),
+            staging.index("Deploy Backend through verified SSM transaction"),
+        )
 
     def test_backend_bundle_only_contains_backend_images(self):
         manifest = {

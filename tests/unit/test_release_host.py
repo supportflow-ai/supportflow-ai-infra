@@ -9,6 +9,74 @@ class HostTests(unittest.TestCase):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
 
+    def test_staging_backend_duplicate_source_is_rejected(self):
+        source = 'a' * 40
+        images = {'servicedesk-api': 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'b' * 64}
+        previous = {'sources': {'ai-it-service-desk': source}, 'images': images}
+        candidate = {'sources': {'ai-it-service-desk': source}, 'images': images}
+        with self.assertRaisesRegex(ValueError, 'duplicate Staging dispatch'):
+            h.require_new_backend_source('staging', previous, candidate)
+
+    def test_staging_backend_same_source_cannot_change_immutable_images(self):
+        source = 'a' * 40
+        previous = {
+            'sources': {'ai-it-service-desk': source},
+            'images': {'servicedesk-api': 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'b' * 64},
+        }
+        candidate = {
+            'sources': {'ai-it-service-desk': source},
+            'images': {'servicedesk-api': 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'c' * 64},
+        }
+        with self.assertRaisesRegex(ValueError, 'different immutable images'):
+            h.require_new_backend_source('staging', previous, candidate)
+
+    def test_backend_source_guard_is_staging_only_and_requires_full_sha(self):
+        candidate = {'sources': {'ai-it-service-desk': 'a' * 40}, 'images': {}}
+        h.require_new_backend_source('production', candidate, candidate)
+        with self.assertRaisesRegex(ValueError, 'exact source SHA'):
+            h.require_new_backend_source(
+                'staging', None, {'sources': {'ai-it-service-desk': 'short'}, 'images': {}}
+            )
+
+    def test_compose_config_failure_reports_safe_missing_variable_name(self):
+        command = h.Commands()
+        command.end = h.time.monotonic() + 30
+        error = h.subprocess.CalledProcessError(
+            1,
+            ('docker', 'compose', 'config', '--format', 'json'),
+            stderr=b'required variable SMTP_PASSWORD is missing a value: fixture-secret-value',
+        )
+        with patch('scripts.release_host.subprocess.run', side_effect=error):
+            with self.assertRaises(RuntimeError) as raised:
+                command('docker', 'compose', 'config', '--format', 'json')
+        message = str(raised.exception)
+        self.assertIn('SMTP_PASSWORD', message)
+        self.assertIn('stderr sha256', message)
+        self.assertNotIn('fixture-secret-value', message)
+
+    def test_compose_config_failure_withholds_unclassified_stderr(self):
+        command = h.Commands()
+        command.end = h.time.monotonic() + 30
+        error = h.subprocess.CalledProcessError(
+            1,
+            ('docker', 'compose', 'config', '--format', 'json'),
+            stderr=b'compose parser rejected fixture-secret-value',
+        )
+        with patch('scripts.release_host.subprocess.run', side_effect=error):
+            with self.assertRaises(RuntimeError) as raised:
+                command('docker', 'compose', 'config', '--format', 'json')
+        message = str(raised.exception)
+        self.assertIn('stderr withheld', message)
+        self.assertNotIn('fixture-secret-value', message)
+
+    def test_non_compose_command_failure_keeps_original_exception(self):
+        command = h.Commands()
+        command.end = h.time.monotonic() + 30
+        error = h.subprocess.CalledProcessError(1, ('docker', 'pull', 'fixture-image'))
+        with patch('scripts.release_host.subprocess.run', side_effect=error):
+            with self.assertRaises(h.subprocess.CalledProcessError):
+                command('docker', 'pull', 'fixture-image')
+
     def test_backend_compose_uses_release_scoped_ai_network_for_forward_and_rollback(self):
         version = object.__new__(h.Version)
         version.project = "supportflow-staging"
