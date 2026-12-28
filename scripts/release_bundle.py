@@ -48,8 +48,11 @@ def paths(project):
         return common + ['scripts/deploy_ai_runtime_ec2.sh', 'scripts/smoke_production_ai_runtime.py',
                          'scripts/ack_production_ai_runtime.py',
                          'scripts/bootstrap_production_ai_runtime_env.py']
-    return common + ['scripts/deploy_release_ec2.sh', 'scripts/ack_backend_release.py',
-                     'scripts/check_admin_count.sh', 'deploy/compose.gateway.yml', *STATIC]
+    backend = common + ['scripts/deploy_release_ec2.sh', 'scripts/ack_backend_release.py',
+                        'scripts/check_admin_count.sh', 'deploy/compose.gateway.yml', *STATIC]
+    if project == 'staging':
+        backend.append('scripts/adopt_backend_baseline.py')
+    return backend
 
 
 def images(manifest, project):
