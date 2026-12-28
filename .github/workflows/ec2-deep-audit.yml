@@ -21,6 +21,11 @@ jobs:
         shell: bash
         run: test -n "$INSTANCE_ID" || { echo "::error::Set repository variable EC2_INSTANCE_ID"; exit 1; }
 
+      - name: Checkout read-only inventory script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -32,6 +37,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          INVENTORY_B64="$(base64 -w0 scripts/inspect_legacy_baseline.py)"
           SCRIPT=$(cat <<'REMOTE'
           echo "===== CADDY ====="
           systemctl status caddy --no-pager || true
@@ -87,8 +93,15 @@ jobs:
           systemctl is-enabled caddy 2>/dev/null || true
 
           echo "===== DEEP AUDIT COMPLETED ====="
+          echo "===== INDEPENDENT DEPLOYMENT STATE INVENTORY ====="
+          INVENTORY_SCRIPT="$(mktemp)"
+          trap 'rm -f "$INVENTORY_SCRIPT"' EXIT
+          printf '%s' '__INVENTORY_B64__' | base64 -d > "$INVENTORY_SCRIPT"
+          python3 "$INVENTORY_SCRIPT" --project staging
+          python3 "$INVENTORY_SCRIPT" --project staging-ai-runtime
           REMOTE
           )
+          SCRIPT="${SCRIPT/__INVENTORY_B64__/$INVENTORY_B64}"
 
           COMMAND_ID=$(aws ssm send-command \
             --region "$AWS_REGION" \
