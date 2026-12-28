@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Adopt the verified live Backend Staging baseline without changing runtime services."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -207,7 +209,19 @@ def main():
     parser.add_argument("--web-id", required=True)
     parser.add_argument("--web-sha", required=True)
     args = parser.parse_args()
-    adopt(args)
+    with ExitStack() as locks:
+        for name in ("supportflow-release", "supportflow-staging"):
+            handle = locks.enter_context(open("/var/lock/" + name + ".lock", "a"))
+            deadline = time.monotonic() + 900
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Deployment lock wait exceeded 15 minutes")
+                    time.sleep(1)
+        adopt(args)
 
 
 if __name__ == "__main__":
