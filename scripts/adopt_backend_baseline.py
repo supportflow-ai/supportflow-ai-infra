@@ -24,7 +24,7 @@ IMAGE_KEYS = {
     "DATABASE_IMAGE": "servicedesk-database",
 }
 IMAGE_PATTERN = re.compile(
-    r"ghcr\\.io/supportflow-ai/(servicedesk-api|servicedesk-worker|servicedesk-database)@sha256:[a-f0-9]{64}"
+    r"ghcr\.io/supportflow-ai/(servicedesk-api|servicedesk-worker|servicedesk-database)@sha256:[a-f0-9]{64}"
 )
 
 
@@ -61,7 +61,7 @@ def verify_ai_pointer(base):
     if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("AI Runtime current pointer has an invalid release digest")
     if not isinstance(image, str) or not re.fullmatch(
-        r"ghcr\\.io/supportflow-ai/ai-service@sha256:[a-f0-9]{64}", image
+        r"ghcr\.io/supportflow-ai/ai-service@sha256:[a-f0-9]{64}", image
     ):
         raise ValueError("AI Runtime current pointer has an invalid image pin")
     manifest_path = state / "releases" / release_id / digest / "release.json"
