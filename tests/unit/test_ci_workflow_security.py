@@ -38,7 +38,7 @@ class InfraCiGateTests(unittest.TestCase):
     def test_production_backend_dispatch_waits_for_exact_main_ci_sha(self):
         flow = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf8")
         step = flow.split("- name: Wait for successful Backend CI on exact Production SHA", 1)[1].split(
-            "\\n      - name:", 1
+            "\n      - name:", 1
         )[0]
         self.assertIn("branch=main", step)
         self.assertIn("event=push", step)
