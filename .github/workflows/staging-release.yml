@@ -96,7 +96,7 @@ jobs:
       ai_image: ${{ steps.release.outputs.ai_image }}
       bundle_staging: ${{ steps.release.outputs.bundle_staging }}
       bundle_production: ${{ steps.release.outputs.bundle_production }}
-      bundle_ai_runtime: ${{ steps.release.outputs.bundle_ai_runtime }}
+      bundle_production_ai_runtime: ${{ steps.release.outputs.bundle_production_ai_runtime }}
       bundle_staging_ai_runtime: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
     steps:
       - name: Checkout infrastructure at tested SHA
@@ -542,7 +542,7 @@ jobs:
           dir="artifacts/release/$RELEASE_ID"
           cp web-source.json "$dir/"
           if [[ -f staging-anchor.json ]]; then cp staging-anchor.json "$dir/"; fi
-          for project in staging production production-ai-runtime staging-production-ai-runtime; do
+          for project in staging production production-ai-runtime staging-ai-runtime; do
             python3 scripts/release_bundle.py pack "$dir/release.json" "$project" "$dir/$project.tar.gz"
           done
 
@@ -550,7 +550,7 @@ jobs:
           import hashlib, os, pathlib
           root = pathlib.Path("artifacts/release", os.environ["RELEASE_ID"])
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              for project in ("staging", "production", "production-ai-runtime", "staging-production-ai-runtime"):
+              for project in ("staging", "production", "production-ai-runtime", "staging-ai-runtime"):
                   digest = hashlib.sha256((root / f"{project}.tar.gz").read_bytes()).hexdigest()
                   print(f"bundle_{project.replace('-', '_')}={digest}", file=output)
           PY
@@ -571,7 +571,7 @@ jobs:
           RELEASE_ID: ${{ steps.release.outputs.release_id }}
           BUNDLE_STAGING: ${{ steps.release.outputs.bundle_staging }}
           BUNDLE_PRODUCTION: ${{ steps.release.outputs.bundle_production }}
-          BUNDLE_AI_RUNTIME: ${{ steps.release.outputs.bundle_ai_runtime }}
+          BUNDLE_PRODUCTION_AI_RUNTIME: ${{ steps.release.outputs.bundle_production_ai_runtime }}
           BUNDLE_STAGING_AI_RUNTIME: ${{ steps.release.outputs.bundle_staging_ai_runtime }}
         shell: bash
         run: |
@@ -593,10 +593,10 @@ jobs:
                   "staging": os.environ["BUNDLE_STAGING"],
                   "production": os.environ["BUNDLE_PRODUCTION"],
                   "production-ai-runtime": os.environ["BUNDLE_PRODUCTION_AI_RUNTIME"],
-                  "staging-production-ai-runtime": os.environ["BUNDLE_STAGING_AI_RUNTIME"],
+                  "staging-ai-runtime": os.environ["BUNDLE_STAGING_AI_RUNTIME"],
               },
           }
-          print("Staging AI Runtime candidate pin (input to staging-production-ai-runtime-deploy.yml):")
+          print("Staging AI Runtime candidate pin (input to staging-ai-runtime-deploy.yml):")
           print(json.dumps(pin, separators=(",", ":")))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("## Staging AI Runtime candidate pin\n\n")
