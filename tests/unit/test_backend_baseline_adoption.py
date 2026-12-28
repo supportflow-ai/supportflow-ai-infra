@@ -70,14 +70,27 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
                 adoption.verify_ai_pointer(base)
 
     def test_backend_live_repo_digest_verification_fails_closed(self):
-        image = ref("servicedesk-api", "a")
-        run = Mock(return_value=json.dumps([{"RepoDigests": [image]}]))
-        adoption.verify_image_repo_digests(run, {"servicedesk-api": image})
-        run.assert_called_once_with("docker", "image", "inspect", image)
+        api = ref("servicedesk-api", "a")
+        worker = ref("servicedesk-worker", "b")
+        database = ref("servicedesk-database", "c")
+        run = Mock(side_effect=[
+            json.dumps([{"RepoDigests": [api]}]),
+            json.dumps([{"RepoDigests": [worker]}]),
+        ])
+        adoption.verify_image_repo_digests(run, {
+            "servicedesk-api": api,
+            "servicedesk-worker": worker,
+            "servicedesk-database": database,
+        })
+        self.assertEqual(run.call_count, 2)
 
         run = Mock(return_value=json.dumps([{"RepoDigests": []}]))
         with self.assertRaises(ValueError):
-            adoption.verify_image_repo_digests(run, {"servicedesk-api": image})
+            adoption.verify_image_repo_digests(run, {
+                "servicedesk-api": api,
+                "servicedesk-worker": worker,
+                "servicedesk-database": database,
+            })
 
     def test_existing_backend_pointer_blocks_adoption_without_runtime_access(self):
         with tempfile.TemporaryDirectory() as directory:
