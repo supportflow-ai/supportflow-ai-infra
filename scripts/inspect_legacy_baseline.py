@@ -66,13 +66,48 @@ def inspect(project, state_root, runner=subprocess.run):
     state = Path(state_root) / project
     spec = PROJECTS[project]
     images_path = state / "current-images.env"
+    pointer = state / "current.json"
     errors = []
     images = {}
+    current = None
+    pointer_valid = False
+    if pointer.is_file():
+        try:
+            current = json.loads(pointer.read_bytes())
+            pointer_valid = isinstance(current, dict)
+            if not pointer_valid:
+                raise ValueError("Deployment pointer must be a JSON object")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            errors.append({"scope": "current.json", "error": str(exc)})
+            current = None
+
     if images_path.is_file():
         try:
             images = parse_images(images_path, spec["required_images"])
         except (OSError, ValueError) as exc:
             errors.append({"scope": "current-images.env", "error": str(exc)})
+    elif project == "staging-ai-runtime" and pointer_valid:
+        # AI releases are self-contained: current.json pins the image and the
+        # immutable release directory contains release.json/images.env. They do
+        # not maintain the legacy current-images.env used by Backend.
+        image = current.get("ai")
+        release_id = current.get("id")
+        digest = current.get("sha256")
+        if not isinstance(image, str) or not DIGEST_REF.fullmatch(image):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI image pin"})
+        elif not isinstance(release_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", release_id):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI release ID"})
+        elif not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI release digest"})
+        else:
+            manifest_path = state / "releases" / release_id / digest / "release.json"
+            try:
+                manifest = json.loads(manifest_path.read_bytes())
+                if manifest.get("releaseId") != release_id or manifest.get("images", {}).get("ai-service") != image:
+                    raise ValueError("AI current pointer does not match immutable release manifest")
+                images["AI_IMAGE"] = image
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                errors.append({"scope": "AI release manifest", "error": str(exc)})
     else:
         errors.append({"scope": "current-images.env", "error": "Missing project image inventory"})
 
@@ -128,25 +163,17 @@ def inspect(project, state_root, runner=subprocess.run):
     # Keep SSM output bounded: summarize history instead of dumping every release tree.
     release_ids_sample = release_ids[-10:]
 
-    pointer = state / "current.json"
     pending = state / "pending.json"
-    pointer_valid = False
-    web_metadata_present = False
-    if pointer.is_file():
-        try:
-            current = json.loads(pointer.read_bytes())
-            pointer_valid = isinstance(current, dict)
-            web_metadata_present = bool(current.get("web")) if pointer_valid else False
-        except (OSError, json.JSONDecodeError):
-            errors.append({"scope": "current.json", "error": "Invalid JSON deployment pointer"})
+    web_metadata_present = bool(current.get("web")) if pointer_valid and project == "staging" else False
 
     live_valid = (
         not errors
         and len(containers) == len(spec["containers"])
         and all(c["status"] == "running" and c["image_verified"] for c in containers)
     )
-    # Backend adoption additionally needs an independently verifiable Web baseline.
-    web_baseline_available = project != "staging" or bool(images.get("WEB_IMAGE")) or web_metadata_present
+    # Backend is hosted independently from the Vercel frontend. A legacy WEB_IMAGE
+    # entry is not proof of the active Vercel deployment; require preserved Web metadata.
+    web_baseline_available = project != "staging" or web_metadata_present
     inventory_adoption_candidate = (
         live_valid and not pointer.is_file() and not pending.exists() and web_baseline_available
     )
