@@ -386,9 +386,14 @@ def deploy(target, archive, approval):
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
+    expected_workflows = {
+        'staging': ('staging-release.yml','staging-backend-deploy.yml'),
+        'production': ('production-deploy.yml','production-backend-deploy.yml'),
+        AI: ('production-ai-runtime-deploy.yml',),
+        STAGING_AI: ('staging-ai-runtime-deploy.yml',),
+    }
     require(approval['repo']=='supportflow-ai/supportflow-ai-infra' and
-            approval['workflow']=={'staging':'staging-release.yml','production':'production-deploy.yml',
-                                   AI:'production-ai-runtime-deploy.yml',STAGING_AI:'staging-ai-runtime-deploy.yml'}[target] and
+            approval['workflow'] in expected_workflows[target] and
             all(type(approval[k]) is int and approval[k]>0 for k in ('run_id','run_attempt')),
             'Sai định danh lượt triển khai')
     identity = [approval[k] for k in ('repo','workflow','project','run_id','run_attempt')]
