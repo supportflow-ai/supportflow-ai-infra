@@ -53,10 +53,12 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         token = "production-secret-" + "x" * 48
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / ".env.production"
+            staging_source = Path(directory) / ".env.staging"
             destination = Path(directory) / ".env.production-ai-runtime"
             source.write_text(f"AI_S2S_BEARER_TOKEN={token}\n", encoding="utf-8")
+            staging_source.write_text(f"AI_S2S_BEARER_TOKEN={'staging-secret-' + 'y' * 48}\n", encoding="utf-8")
             result = subprocess.run(
-                [sys.executable, str(helper), str(source), str(destination), "prd-12345-1"],
+                [sys.executable, str(helper), str(source), str(destination), "prd-12345-1", str(staging_source)],
                 capture_output=True, text=True, check=True,
             )
             content = destination.read_text(encoding="utf-8")
@@ -70,19 +72,39 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         helper = ROOT / "scripts/bootstrap_production_ai_runtime_env.py"
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / ".env.production"
+            staging_source = Path(directory) / ".env.staging"
             destination = Path(directory) / ".env.production-ai-runtime"
             source.write_text("AI_S2S_BEARER_TOKEN=short\n", encoding="utf-8")
+            staging_source.write_text(f"AI_S2S_BEARER_TOKEN={'staging-secret-' + 'y' * 48}\n", encoding="utf-8")
             result = subprocess.run(
-                [sys.executable, str(helper), str(source), str(destination), "prd-12345-1"],
+                [sys.executable, str(helper), str(source), str(destination), "prd-12345-1", str(staging_source)],
                 capture_output=True, text=True,
             )
             self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(destination.exists())
+
+    def test_production_bootstrap_rejects_shared_staging_token(self):
+        helper = ROOT / "scripts/bootstrap_production_ai_runtime_env.py"
+        token = "shared-token-" + "x" * 48
+        with tempfile.TemporaryDirectory() as directory:
+            production = Path(directory) / ".env.production"
+            staging = Path(directory) / ".env.staging"
+            destination = Path(directory) / ".env.production-ai-runtime"
+            production.write_text(f"AI_S2S_BEARER_TOKEN={token}\\n", encoding="utf-8")
+            staging.write_text(f"AI_S2S_BEARER_TOKEN={token}\\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(helper), str(production), str(destination), "prd-12345-1", str(staging)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must be different", result.stderr)
             self.assertFalse(destination.exists())
 
     def test_production_ssm_target_and_ack_are_environment_scoped(self):
         deploy = (ROOT / "scripts/deploy_production_ai_runtime_ssm.py").read_text()
         ack = (ROOT / "scripts/ack_production_ai_runtime.py").read_text()
         self.assertIn('".env.production"', deploy)
+        self.assertIn('".env.staging"', deploy)
         self.assertIn('".env.production-ai-runtime"', deploy)
         self.assertIn("DEPLOY_TARGET=production-ai-runtime", deploy)
         self.assertIn("production-ai-runtime-deploy.yml", deploy)
