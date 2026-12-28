@@ -1,4 +1,6 @@
+import io
 import os
+from contextlib import redirect_stderr
 from pathlib import Path
 import subprocess
 import tempfile
@@ -59,6 +61,17 @@ class ReleaseTransportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 transport.transfer('put-object', 'staging-ai-runtime',
                                    self.commit, self.digest, self.local)
+
+    def test_aws_failure_writes_service_error_to_stderr(self):
+        failure = subprocess.CalledProcessError(
+            254, ['aws', 's3api', 'put-object'],
+            stderr='An error occurred (AccessDenied) when calling PutObject')
+        output = io.StringIO()
+        with patch('scripts.release_transport.subprocess.run', side_effect=failure):
+            with redirect_stderr(output):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    transport._aws(['aws', 's3api', 'put-object'])
+        self.assertIn('AccessDenied', output.getvalue())
 
 
 if __name__ == '__main__':
