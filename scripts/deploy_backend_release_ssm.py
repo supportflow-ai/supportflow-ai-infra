@@ -187,7 +187,7 @@ def host_ack_command():
     return f"""set -euo pipefail
 READY={q(ready)}
 FAILED={q(failed)}
-for attempt in $(seq 1 300); do
+for attempt in $(seq 1 850); do
   if [ -f "$FAILED" ]; then cat "$FAILED" >&2; exit 1; fi
   if [ -f "$READY" ]; then break; fi
   sleep 2
@@ -208,18 +208,18 @@ def main():
         raise SystemExit("Unsupported Backend deployment environment")
     instance, region = env["EC2_INSTANCE_ID"], env["AWS_REGION"]
     deploy_id = send(instance, region, "SupportFlow " + env["DEPLOY_ENV"] + " Backend release",
-                     [bash_login_command(host_start_command())], 1200)
+                     [bash_login_command(host_start_command())], 1800)
     ack_error = None
     ack_id = None
     try:
         ack_id = send(instance, region, "SupportFlow " + env["DEPLOY_ENV"] + " Backend smoke and ACK",
-                      [bash_login_command(host_ack_command())], 900)
-        wait(instance, region, ack_id, 890)
+                      [bash_login_command(host_ack_command())], 1800)
+        wait(instance, region, ack_id, 1790)
     except Exception as error:
         ack_error = error
     deploy_error = None
     try:
-        wait(instance, region, deploy_id, 1190)
+        wait(instance, region, deploy_id, 1790)
     except Exception as error:
         deploy_error = error
     if ack_error:
