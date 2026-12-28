@@ -7,7 +7,7 @@ on:
         description: 'AI-only candidate JSON from production-ai-candidate.yml (optional; auto-discovered if blank)'
         type: string
         required: false
-      confirm_main_ai:
+      confirm_production_ai:
         description: 'Nhập DEPLOY-PRODUCTION-AI để triển khai riêng AI Runtime Production'
         type: string
         required: false
@@ -16,14 +16,14 @@ on:
 permissions: {}
 
 concurrency:
-  group: supportflow-main-ec2-deploy
+  group: supportflow-production-ai-deploy
   cancel-in-progress: false
 
 jobs:
   deploy-production-ai-runtime:
-    if: github.ref == 'refs/heads/main' && inputs.confirm_main_ai == 'DEPLOY-PRODUCTION-AI'
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production_ai == 'DEPLOY-PRODUCTION-AI'
     name: Deploy isolated Production AI Runtime through SSM
-    environment: main
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -163,7 +163,7 @@ jobs:
             echo "::error::SOURCE_REPO_READ_TOKEN is required for AI Service CI provenance."
             exit 1
           }
-          python3 scripts/verify_main_ai_candidate.py
+          python3 scripts/verify_production_ai_candidate.py
 
       - name: Validate Production deployment variables
         env:
@@ -229,7 +229,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          python3 scripts/deploy_main_ai_runtime_ssm.py
+          python3 scripts/deploy_production_ai_runtime_ssm.py
 
       - name: Record Production-only deployment evidence
         if: success()
