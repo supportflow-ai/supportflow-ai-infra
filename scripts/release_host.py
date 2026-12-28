@@ -398,7 +398,7 @@ def deploy(target, archive, approval):
         require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}',prior['id']) and
                 re.fullmatch('[0-9a-f]{64}',prior['sha256']), 'Sai tham chiếu A')
         previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run,
-                           prior.get('ai_network','supportflow-ai-network'))
+                           prior.get('ai_network') or 'supportflow-ai-network')
         require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
                 previous.manifest['releaseId']==prior['id'] and
                 all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
