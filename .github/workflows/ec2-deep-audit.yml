@@ -39,6 +39,16 @@ jobs:
 
           INVENTORY_B64="$(base64 -w0 scripts/inspect_legacy_baseline.py)"
           SCRIPT=$(cat <<'REMOTE'
+          set -euo pipefail
+          echo "===== INDEPENDENT DEPLOYMENT STATE INVENTORY (COMPACT) ====="
+          INVENTORY_SCRIPT="$(mktemp)"
+          trap 'rm -f "$INVENTORY_SCRIPT"' EXIT
+          printf '%s' '__INVENTORY_B64__' | base64 -d > "$INVENTORY_SCRIPT"
+          SUMMARY='import json,sys; d=json.load(sys.stdin); keys=("project","compose_project","runtime_observation_valid","release_manifest_valid","live_inventory_valid","current_pointer_present","current_pointer_valid","web_metadata_present","pending_present","inventory_adoption_candidate","adoption_authorized","adoption_blockers","mutation_performed"); out={k:d.get(k) for k in keys}; out["containers"]=[{k:c.get(k) for k in ("name","service","status","health","image_verified","image_source")} for c in d.get("containers",[])]; print(json.dumps(out,sort_keys=True))'
+          python3 "$INVENTORY_SCRIPT" --project staging | python3 -c "$SUMMARY"
+          python3 "$INVENTORY_SCRIPT" --project staging-ai-runtime | python3 -c "$SUMMARY"
+
+          echo "===== HOST RUNTIME DETAILS ====="
           echo "===== CADDY ====="
           systemctl status caddy --no-pager || true
           caddy version 2>/dev/null || true
@@ -93,12 +103,6 @@ jobs:
           systemctl is-enabled caddy 2>/dev/null || true
 
           echo "===== DEEP AUDIT COMPLETED ====="
-          echo "===== INDEPENDENT DEPLOYMENT STATE INVENTORY ====="
-          INVENTORY_SCRIPT="$(mktemp)"
-          trap 'rm -f "$INVENTORY_SCRIPT"' EXIT
-          printf '%s' '__INVENTORY_B64__' | base64 -d > "$INVENTORY_SCRIPT"
-          python3 "$INVENTORY_SCRIPT" --project staging
-          python3 "$INVENTORY_SCRIPT" --project staging-ai-runtime
           REMOTE
           )
           SCRIPT="${SCRIPT/__INVENTORY_B64__/$INVENTORY_B64}"
