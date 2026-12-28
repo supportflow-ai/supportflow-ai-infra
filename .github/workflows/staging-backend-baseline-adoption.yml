@@ -11,10 +11,12 @@ on:
         description: 'Verified READY Vercel Staging deployment ID'
         type: string
         required: true
+        default: dpl_AhJXrrhyaeK1R956ZmcWJFGbQDWU
       web_source_sha:
         description: 'Full source commit SHA of that Vercel Staging deployment'
         type: string
         required: true
+        default: 95766b79581b575205f34f2f8bb55935065319cc
       web_state:
         description: 'Vercel deployment state verified before adoption'
         type: choice
