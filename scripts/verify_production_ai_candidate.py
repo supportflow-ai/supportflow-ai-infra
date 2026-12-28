@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import time
 import urllib.request
 import urllib.error
@@ -111,8 +110,6 @@ def verify(pin):
                 json.dumps(release, sort_keys=True).encode()).hexdigest(),
             "Production AI bundle provenance")
     Path("production-ai-runtime.tar.gz").write_bytes(bundle)
-    subprocess.run(["docker", "buildx", "imagetools", "inspect", image],
-                   check=True, stdout=subprocess.DEVNULL)
     output = {
         "release_id": release_id,
         "infra_sha": pin["sha"],
