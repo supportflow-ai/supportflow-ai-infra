@@ -85,7 +85,7 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
                          pointer['sha256']==done['sha256'] and pointer['ai']==done['ai']),
                         'Sai AI runtime pointer sau commit')
                 require(runtime(project,pointer) is True and smoke(project,pointer) is True,
-                        'Không xác nhận được AI Runtime Staging')
+                        'Không xác nhận được isolated AI Runtime')
             elif done['phase']=='committed':
                 pointer = json.loads(current.read_bytes())
                 require(pointer['owner']==owner and pointer['sha256']==done['sha256']
@@ -97,15 +97,15 @@ def reconcile_host(root, owner, runtime, alias, compare_exchange, smoke, locks=P
         record = json.loads(raw)
         require(record['owner']==owner,'Sai chủ lượt')
         pointer = json.loads(current.read_bytes()) if current.exists() else None
-        if project == 'staging-ai-runtime':
+        if project in ('staging-ai-runtime','production-ai-runtime'):
             if pointer and all(pointer.get(k)==record[k] for k in ('id','sha256','config_sha256','owner','ai')):
                 status = 'committed'
             else:
                 require(record['phase']=='restored' and pointer==record['baseline'],
-                        'Cần đối soát AI Runtime Staging trên host')
+                        'Cần đối soát AI Runtime trên host')
                 status = 'restored'
             require(runtime(project,pointer) is True and smoke(project,pointer) is True,
-                    'AI Runtime Staging không khớp trạng thái giao dịch')
+                    'AI Runtime không khớp trạng thái giao dịch')
             require(pending.read_bytes()==raw,'Pending state changed during reconciliation')
             record.update(phase=status,action='verify')
             atomic(result,json.dumps(record).encode())
