@@ -114,7 +114,7 @@ class AiVmComposeTests(unittest.TestCase):
 
         production_env = dict(env)
         production_env["DEPLOY_ENV"] = "production"
-        production_env.pop("AI_RUNTIME_NETWORK_NAME")
+        production_env["AI_RUNTIME_NETWORK_NAME"] = "supportflow-production-ai-network"
         production_env["API_1_IPV4"] = "172.29.240.3"
         production_env["API_2_IPV4"] = "172.29.240.4"
         production_env["REVERSE_PROXY_GATEWAY_IPV4"] = "172.29.240.2"
