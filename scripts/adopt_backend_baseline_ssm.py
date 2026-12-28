@@ -18,7 +18,7 @@ IMAGE_KEYS = {
     "DATABASE_IMAGE": "servicedesk-database",
 }
 IMAGE_PATTERN = re.compile(
-    r"ghcr\\.io/supportflow-ai/(servicedesk-api|servicedesk-worker|servicedesk-database)@sha256:[a-f0-9]{64}"
+    r"ghcr\.io/supportflow-ai/(servicedesk-api|servicedesk-worker|servicedesk-database)@sha256:[a-f0-9]{64}"
 )
 
 
