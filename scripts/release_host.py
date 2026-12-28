@@ -474,13 +474,13 @@ def deploy(target, archive, approval):
     web = None if ai else approval['web']
     if not ai:
         require(approval['previous_web']==(prior['web'] if prior else None),'Sai Web nền')
-        require(web and web['state']=='READY' and web['id'], 'Sai Web nền')
         web_source = new.manifest.get('sources',{}).get('ai-it-service-desk-web')
         if web_source:
-            require(web['sha']==web_source, 'Sai Web ứng viên')
+            require(web and web['state']=='READY' and web['id'] and web['sha']==web_source,
+                    'Sai Web ứng viên')
         else:
-            require(prior is not None and web==prior.get('web'),
-                    'Backend-only release must preserve the currently deployed Web')
+            require(web==(prior.get('web') if prior else None),
+                    'Backend-only release must preserve Web metadata without deploying Web')
     journal = dict(record,before=approval.get('previous_web'),after=web,
                    baseline=prior,deadline=time.time()+2700)
 
