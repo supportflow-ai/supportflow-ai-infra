@@ -90,8 +90,8 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
             production = Path(directory) / ".env.production"
             staging = Path(directory) / ".env.staging"
             destination = Path(directory) / ".env.production-ai-runtime"
-            production.write_text(f"AI_S2S_BEARER_TOKEN={token}\\n", encoding="utf-8")
-            staging.write_text(f"AI_S2S_BEARER_TOKEN={token}\\n", encoding="utf-8")
+            production.write_text(f"AI_S2S_BEARER_TOKEN={token}\n", encoding="utf-8")
+            staging.write_text(f"AI_S2S_BEARER_TOKEN={token}\n", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(helper), str(production), str(destination), "prd-12345-1", str(staging)],
                 capture_output=True, text=True,
