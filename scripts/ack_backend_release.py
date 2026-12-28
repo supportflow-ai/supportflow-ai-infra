@@ -39,7 +39,7 @@ def main():
     job = state / "runs" / job_hash
     ready_path = job / "ready.json"
 
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + 1700
     while time.monotonic() < deadline and not ready_path.is_file():
         time.sleep(2)
     if not ready_path.is_file():
