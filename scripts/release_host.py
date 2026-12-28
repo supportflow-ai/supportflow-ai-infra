@@ -300,6 +300,7 @@ def production_ai(run, manifest=None, expected_token=None):
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
             and 'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env
+            and not any('DATABASE' in key or 'POSTGRES' in key for key in env)
             and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
             and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
             and not c['HostConfig'].get('PortBindings')
