@@ -113,6 +113,7 @@ if meta["infra_sha"] != {py(env['INFRA_SHA'])}:
 (verified / "payload.tar.gz").write_bytes(archive.read_bytes())
 base = Path({py(base)})
 state = base / ".deploy-state" / target
+
 current = state / "current.json"
 if not current.is_file():
     raise SystemExit("Backend-only deployment requires an existing release with verified Web metadata")
