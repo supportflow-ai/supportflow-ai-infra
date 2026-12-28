@@ -101,7 +101,7 @@ printf '%s  %s\\n' {q(env['BUNDLE_SHA'])} "$ARCHIVE" | sha256sum -c -
 tar -xzf "$ARCHIVE" -C "$WORK/bootstrap"
 STAGE=release_verify
 PYTHONPATH="$WORK/bootstrap/scripts" python3 - "$ARCHIVE" "$WORK/verified" "$WORK/approval.json" <<'PY'
-import hashlib, json, os, stat, subprocess, sys
+import hashlib, json, os, stat, sys
 from pathlib import Path
 import release_bundle
 archive, verified, approval_path = map(Path, sys.argv[1:])
@@ -112,8 +112,6 @@ if meta["infra_sha"] != {py(env['INFRA_SHA'])}:
     raise SystemExit("Infra SHA mismatch")
 (verified / "payload.tar.gz").write_bytes(archive.read_bytes())
 base = Path({py(base)})
-subprocess.run(["python3", str(verified / "scripts" / "ensure_ai_runtime_network.py"),
-                str(base / "deploy" / (".env." + target)), target], check=True)
 state = base / ".deploy-state" / target
 
 current = state / "current.json"
