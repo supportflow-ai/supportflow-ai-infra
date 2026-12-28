@@ -1,4 +1,4 @@
-"""Verify a Production-only AI runtime candidate without Production fixtures or isolated Docker."""
+"""Verify a Production-only AI runtime candidate without Staging fixtures or isolated Docker."""
 import hashlib
 import json
 import os
