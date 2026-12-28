@@ -191,7 +191,7 @@ class HostTests(unittest.TestCase):
             }],
         }
         run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
-        h.production_ai(run, {'images': {'ai-service': ref}})
+        self.assertEqual(h.production_ai(run, None), ref)
         run.assert_any_call('docker', 'inspect', 'supportflow-production-ai-runtime-ai-service-1')
 
         bad = dict(container)
