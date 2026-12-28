@@ -478,7 +478,7 @@ def deploy(target, archive, approval):
             if target == 'staging':
                 staging_ai(run,new.manifest,new.config['services']['api-1']['environment']['Ai__BearerToken'])
             else:
-                shared_ai(run,new.manifest)
+                production_ai(run,new.manifest)
             gateway.probe(APIS)
         atomic(current,json.dumps(dict(record,web=web,ai=decision['ai'])).encode())
 
