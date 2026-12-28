@@ -16,7 +16,7 @@ class HostReconcileTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.owner = ['supportflow-ai/supportflow-ai-infra','staging-backend-deploy.yml','staging',5,2]
+        self.owner = ['supportflow-ai/supportflow-ai-infra','staging-release.yml','staging',5,2]
         self.state = self.root/'staging'
         self.job = self.state/'runs'/sha(json.dumps(self.owner).encode())
         self.job.mkdir(parents=True)
@@ -98,6 +98,27 @@ class HostReconcileTests(unittest.TestCase):
                 self.execute()
             self.assertTrue(self.pending.exists())
             self.swap.assert_not_called()
+
+    def test_backend_release_reconciles_without_touching_web_alias(self):
+        owner = ['supportflow-ai/supportflow-ai-infra','staging-backend-deploy.yml',
+                 'staging',11,1]
+        state = self.root/'staging'
+        job = state/'runs'/sha(json.dumps(owner).encode())
+        job.mkdir(parents=True)
+        pending = state/'pending.json'
+        current = state/'current.json'
+        current.write_text(json.dumps(dict(id='A',sha256='a'*64,config_sha256='b'*64,owner=['old'])))
+        baseline = json.loads(current.read_text())
+        record = dict(owner=owner,before=None,after=None,baseline=baseline,phase='restored',
+                      id='B',sha256='c'*64,config_sha256='d'*64,ai='ai-digest')
+        pending.write_text(json.dumps(record))
+        runtime = Mock(return_value=True)
+        alias = Mock(side_effect=AssertionError('Backend-only release must not inspect Vercel alias'))
+        result = reconcile_host(self.root,owner,runtime,alias,Mock(),Mock(),self.root)
+        self.assertEqual(result,'verify')
+        self.assertFalse(pending.exists())
+        runtime.assert_called_once_with('staging',baseline)
+        alias.assert_not_called()
 
     def test_staging_ai_runtime_reconciles_without_touching_web_alias(self):
         owner = ['supportflow-ai/supportflow-ai-infra','staging-ai-runtime-deploy.yml',
