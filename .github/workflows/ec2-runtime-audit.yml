@@ -61,6 +61,29 @@ jobs:
             docker compose version || true
             docker info --format 'Docker Server: {{.ServerVersion}}' || true
             docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' || true
+            echo "===== EXACT CONTAINER IMAGE IDS / NETWORKS / MOUNTS ====="
+            for container_id in $(docker ps -aq); do
+              docker inspect --format '{{.Name}}|image_ref={{.Config.Image}}|image_id={{.Image}}|state={{.State.Status}}|health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|networks={{json .NetworkSettings.Networks}}|mounts={{json .Mounts}}' "$container_id" || true
+            done
+            echo "===== AI RUNTIME PROJECTS ====="
+            for project in supportflow-ai-runtime supportflow-staging-ai-runtime supportflow-production-ai-runtime; do
+              echo "--- $project ---"
+              docker ps -a --filter "label=com.docker.compose.project=$project" --no-trunc \
+                --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' || true
+            done
+            echo "===== AI NETWORKS ====="
+            for network in supportflow-ai-network supportflow-staging-ai-network supportflow-production-ai-network; do
+              echo "--- $network ---"
+              docker network inspect "$network" --format 'name={{.Name}} driver={{.Driver}} internal={{.Internal}} containers={{json .Containers}}' 2>/dev/null || true
+            done
+            echo "===== RELEASE STATE MANIFESTS ====="
+            for state in staging production ai-runtime staging-ai-runtime production-ai-runtime; do
+              file="/opt/supportflow-ai-infra/.deploy-state/$state/current.json"
+              if [ -f "$file" ]; then
+                echo "--- $state ---"
+                cat "$file"
+              fi
+            done
           else
             echo "Docker is NOT installed"
           fi
