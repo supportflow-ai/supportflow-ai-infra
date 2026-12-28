@@ -48,7 +48,7 @@ def paths(project):
         return common + ['scripts/deploy_ai_runtime_ec2.sh', 'scripts/smoke_production_ai_runtime.py',
                          'scripts/ack_production_ai_runtime.py',
                          'scripts/bootstrap_production_ai_runtime_env.py']
-    return common + ['scripts/deploy_release_ec2.sh', 'scripts/ack_backend_release.py',
+    return common + ['scripts/ensure_ai_runtime_network.py', 'scripts/deploy_release_ec2.sh', 'scripts/ack_backend_release.py',
                      'scripts/check_admin_count.sh', 'deploy/compose.gateway.yml', *STATIC]
 
 
