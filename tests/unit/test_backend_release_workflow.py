@@ -1,10 +1,13 @@
 from pathlib import Path
 import os
 import runpy
+import sys
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import release_bundle
 
 
 class BackendReleaseWorkflowTests(unittest.TestCase):
@@ -24,7 +27,6 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("RELEASE_ARCHIVE: null", staging + production)
 
     def test_backend_bundle_only_contains_backend_images(self):
-        from scripts import release_bundle
         manifest = {
             "releaseId": "be-test-1",
             "sources": {"ai-it-service-desk": "a" * 40},
