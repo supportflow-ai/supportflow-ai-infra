@@ -20,8 +20,14 @@ def location(project, commit, digest):
 
 
 def _aws(args):
-    return subprocess.run(args, timeout=120, check=True,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        return subprocess.run(args, timeout=120, check=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except subprocess.CalledProcessError as exc:
+        # Surface AWS service diagnostics in Actions logs; never print credentials.
+        if exc.stderr:
+            print(exc.stderr.rstrip(), file=sys.stderr)
+        raise
 
 
 def transfer(action, project, commit, digest, file):
