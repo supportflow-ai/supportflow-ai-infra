@@ -84,9 +84,13 @@ def verify_storage(config, svc, container):
 
 
 class Version:
-    def __init__(self, root, target, digest, run):
+    def __init__(self, root, target, digest, run, ai_network=None):
         self.root, self.target, self.run = root,target,run
         self.project = 'supportflow-'+target
+        self.ai_network = ai_network or (
+            'supportflow-staging-ai-network' if target == 'staging' else
+            'supportflow-production-ai-network' if target == 'production' else None
+        )
         self.env = root/'protected.env'
         meta = b.verify((root/'payload.tar.gz').read_bytes(),digest,target)
         for name in [*meta['hashes'],'bundle.json']:
@@ -393,7 +397,8 @@ def deploy(target, archive, approval):
     if prior:
         require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}',prior['id']) and
                 re.fullmatch('[0-9a-f]{64}',prior['sha256']), 'Sai tham chiếu A')
-        previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run)
+        previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run,
+                           prior.get('ai_network','supportflow-ai-network'))
         require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
                 previous.manifest['releaseId']==prior['id'] and
                 all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
@@ -425,7 +430,9 @@ def deploy(target, archive, approval):
     require(b.sha(env)==approval['config_sha256'],'Sai phiên bản cấu hình ngoài Git')
     atomic(root/'protected.env',env)
     atomic(root/'env.sha',b.sha(env).encode())
-    new = Version(root,target,digest,run)
+    new = Version(root,target,digest,run,
+                  'supportflow-staging-ai-network' if target == 'staging' else
+                  'supportflow-production-ai-network' if target == 'production' else None)
     require(new.manifest['releaseId']==rid,'Sai release ID')
     if target == 'staging':
         require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
