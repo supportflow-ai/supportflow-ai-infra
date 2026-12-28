@@ -409,8 +409,8 @@ def deploy(target, archive, approval):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
     expected_workflows = {
-        'staging': ('staging-release.yml','staging-backend-deploy.yml'),
-        'production': ('production-deploy.yml','production-backend-deploy.yml'),
+        'staging': ('staging-backend-deploy.yml',),
+        'production': ('production-backend-deploy.yml',)
         AI: ('production-ai-runtime-deploy.yml',),
         STAGING_AI: ('staging-ai-runtime-deploy.yml',),
     }
