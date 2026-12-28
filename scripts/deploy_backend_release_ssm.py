@@ -160,7 +160,7 @@ for attempt in $(seq 1 120); do
   fi
   sleep 5
 done
-test "$AI_READY" = 1 || { echo 'Independent AI runtime did not become healthy on its environment-only network' >&2; exit 1; }
+test "$AI_READY" = 1 || {{ echo 'Independent AI runtime did not become healthy on its environment-only network' >&2; exit 1; }}
 DEPLOY_ENV={q(target)} RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_release_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
   printf 'status=%s stage=deploy_release_ec2\\n' "$status" > "$WORK/failed"
