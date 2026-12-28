@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
-            echo "::error::Production Backend deployment must run from Infra production."
+            echo "::error::Production Backend deployment must run from Infra main."
             exit 1
           }
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
@@ -225,6 +225,9 @@ jobs:
           set -euo pipefail
           test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
           test -n "${{ vars.PRODUCTION_API_HEALTH_URL }}" || { echo "::error::Set PRODUCTION_API_HEALTH_URL"; exit 1; }
+          test -n "${{ vars.AWS_DEPLOY_ROLE_ARN }}" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          test -n "${{ vars.RELEASE_BUCKET }}" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
+          test -n "${{ vars.RELEASE_ACCOUNT_ID }}" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
           [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v4
