@@ -26,6 +26,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("ghcr-ai-service-", candidate)
         self.assertIn("ai-service.json", candidate)
         self.assertNotIn("docker buildx imagetools inspect", candidate)
+        verifier = (ROOT / "scripts/verify_production_ai_candidate.py").read_text()
         self.assertNotIn("imagetools inspect", verifier)
         self.assertNotIn("staging-ai-runtime", workflow)
         legacy = (ROOT / ".github/workflows/ai-service-deploy.yml").read_text()
