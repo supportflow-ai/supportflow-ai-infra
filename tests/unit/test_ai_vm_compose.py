@@ -9,20 +9,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class AiVmComposeTests(unittest.TestCase):
-    def test_ec2_requires_two_independent_tokens(self):
-        tokens = dict(AI_STAGING_S2S_TOKEN="s"*64, AI_PRODUCTION_S2S_TOKEN="p"*64)
+    def test_production_ec2_runtime_uses_only_production_token(self):
+        token = "p" * 64
         command = ["docker","compose","--env-file","deploy/ai-runtime.env.example",
                    "-f","deploy/compose.ai-ec2.yml","config","--format","json"]
-        env = dict(os.environ, AI_IMAGE="ghcr.io/supportflow-ai/ai-service@sha256:"+"e"*64, **tokens)
+        env = dict(os.environ, AI_IMAGE="ghcr.io/supportflow-ai/ai-service@sha256:"+"e"*64,
+                   AI_PRODUCTION_S2S_TOKEN=token, AI_EMBEDDING_CACHE_REVISION="prd-ci-v1")
         result = subprocess.run(command,env=env,cwd=ROOT,capture_output=True,check=True)
-        service = json.loads(result.stdout)["services"]["ai-service"]
-        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"],tokens["AI_STAGING_S2S_TOKEN"])
-        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN"],tokens["AI_PRODUCTION_S2S_TOKEN"])
+        config = json.loads(result.stdout)
+        service = config["services"]["ai-service"]
+        self.assertEqual(config["name"], "supportflow-production-ai-runtime")
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], token)
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
+        self.assertNotIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", service["environment"])
+        self.assertNotIn("SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER", service["environment"])
         self.assertNotIn("ports", service)
-        for key in tokens:
-            failed = subprocess.run(command,env={**env,key:""},cwd=ROOT,capture_output=True)
-            self.assertNotEqual(failed.returncode,0)
-            self.assertIn(key,failed.stderr.decode())
+        self.assertEqual(config["networks"]["production-ai"]["name"], "supportflow-production-ai-network")
+        self.assertEqual(config["volumes"]["embedding-model-cache"]["name"],
+                         "supportflow-production-ai-embedding-cache-prd-ci-v1")
+        failed = subprocess.run(command,env={**env,"AI_PRODUCTION_S2S_TOKEN":""},
+                                cwd=ROOT,capture_output=True)
+        self.assertNotEqual(failed.returncode,0)
 
 
     def test_staging_runtime_isolated_and_uses_ci_bundled_models(self):
