@@ -130,7 +130,7 @@ def verify(pin):
         print(f"- AI SHA: {ai_sha}", file=out)
         print(f"- Image: `{image}`", file=out)
         print(f"- Bundle SHA-256: {bundle_hash}", file=out)
-        print("- Scope: Production AI Runtime only; no Production fixtures or resources.", file=out)
+        print("- Scope: Production AI Runtime only; no Staging fixtures or resources.", file=out)
     return output
 
 
