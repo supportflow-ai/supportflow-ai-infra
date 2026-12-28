@@ -183,6 +183,12 @@ class HostTests(unittest.TestCase):
             'HostConfig': {'PortBindings': None},
             'State': {'Health': {'Status': 'healthy'}},
             'NetworkSettings': {'Networks': {'supportflow-production-ai-network': {'IPAddress': '172.31.1.2'}}},
+            'Mounts': [{
+                'Destination': '/opt/models',
+                'Type': 'volume',
+                'RW': False,
+                'Name': 'supportflow-production-ai-embedding-cache-prd-test-1',
+            }],
         }
         run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
         h.production_ai(run, {'images': {'ai-service': ref}})
