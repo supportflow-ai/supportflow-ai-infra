@@ -87,17 +87,18 @@ def adopt(args):
     base = host.BASE
     state = base / ".deploy-state" / TARGET
     current = state / "current.json"
-    if current.exists():
+    if current.exists() or current.is_symlink():
         raise ValueError("Backend current.json already exists; refusing to overwrite an adopted or managed baseline")
-    if (state / "pending.json").exists():
+    if (state / "pending.json").exists() or (state / "pending.json").is_symlink():
         raise ValueError("Backend pending.json exists; reconcile the in-flight release first")
     for project in bundle.PROJECTS:
-        if (base / ".deploy-state" / project / "pending.json").exists():
+        pending = base / ".deploy-state" / project / "pending.json"
+        if pending.exists() or pending.is_symlink():
             raise ValueError("A release is pending in a shared EC2 project; reconcile before adoption")
 
     images_file = state / "current-images.env"
-    if not images_file.is_file():
-        raise ValueError("Legacy Backend current-images.env is missing")
+    if not images_file.is_file() or images_file.is_symlink():
+        raise ValueError("Legacy Backend current-images.env is missing or unsafe")
     images = parse_backend_images(images_file.read_text(encoding="utf-8"))
     ai_pointer_image = verify_ai_pointer(base)
 
@@ -130,8 +131,8 @@ def adopt(args):
     release_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     env_file = base / "deploy" / ".env.staging"
-    if not env_file.is_file():
-        raise ValueError("Backend protected environment file is missing")
+    if not env_file.is_file() or env_file.is_symlink():
+        raise ValueError("Backend protected environment file is missing or unsafe")
     protected_env = env_file.read_bytes()
     config_digest = bundle.sha(protected_env)
     web = {"state": args.web_state, "id": args.web_id, "sha": args.web_sha}
