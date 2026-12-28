@@ -161,3 +161,43 @@ class HostTests(unittest.TestCase):
                     with self.assertRaises(TimeoutError):
                         h.wait(probe,420)
                     self.assertEqual(now[0],420)
+
+    def test_production_ai_runtime_requires_production_only_token_and_network(self):
+        ref = 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'a' * 64
+        container = {
+            'Config': {
+                'Image': ref,
+                'Env': [
+                    'SUPPORTFLOW_AI_ENVIRONMENT=production',
+                    'SUPPORTFLOW_AI_AUTH_ENABLED=true',
+                    'SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER=rule',
+                    'SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5',
+                    'SUPPORTFLOW_AI_SERVICE_TOKEN=' + 'p' * 48,
+                ],
+                'Labels': {
+                    'com.docker.compose.project': 'supportflow-production-ai-runtime',
+                    'com.docker.compose.service': 'ai-service',
+                },
+            },
+            'Image': 'sha256:container',
+            'HostConfig': {'PortBindings': None},
+            'State': {'Health': {'Status': 'healthy'}},
+            'NetworkSettings': {'Networks': {'supportflow-production-ai-network': {'IPAddress': '172.31.1.2'}}},
+        }
+        run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
+        h.production_ai(run, {'images': {'ai-service': ref}})
+        run.assert_any_call('docker', 'inspect', 'supportflow-production-ai-runtime-ai-service-1')
+
+        bad = dict(container)
+        bad['NetworkSettings'] = {'Networks': {'supportflow-staging-ai-network': {}}}
+        run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
+        with self.assertRaises(ValueError):
+            h.production_ai(run, {'images': {'ai-service': ref}})
+
+        bad = dict(container)
+        bad['Config'] = dict(container['Config'], Env=container['Config']['Env'] + [
+            'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=ml'
+        ])
+        run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
+        with self.assertRaises(ValueError):
+            h.production_ai(run, {'images': {'ai-service': ref}})
