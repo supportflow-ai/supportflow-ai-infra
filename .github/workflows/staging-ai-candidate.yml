@@ -81,6 +81,8 @@ jobs:
                   if completed[0].get("conclusion") != "success":
                       raise SystemExit(f"AI CI failed for staging@{sha}: {completed[0].get('conclusion')}")
                   print(f"AI CI passed for {sha}: run {completed[0]['id']}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      output.write(f"run_id={completed[0]['id']}\n")
                   break
               print(f"Waiting for AI CI staging@{sha} ({attempt}/180)")
               time.sleep(10)
@@ -129,10 +131,10 @@ jobs:
           image = metadata.get("images", {}).get("ai-service", "")
           if metadata.get("repository") != "supportflow-ai/ai-service" or metadata.get("commit") != sha:
               raise SystemExit("AI digest artifact repository or source SHA mismatch")
-          if not re.fullmatch(r"ghcr\\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
+          if not re.fullmatch(r"ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}", image):
               raise SystemExit("AI CI artifact does not contain an immutable GHCR digest")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"ai_image={image}\\n")
+              output.write(f"ai_image={image}\n")
           print(f"Verified AI image digest from AI CI artifact: {image}")
           PY
 
