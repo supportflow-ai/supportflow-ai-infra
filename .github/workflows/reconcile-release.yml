@@ -6,6 +6,8 @@ on:
       - Production Backend Deploy (Independent)
       - Staging AI Runtime Deploy
       - Production AI Runtime Deploy
+      - Staging Release Candidate
+      - Production Deploy (Approval Required)
     types: [completed]
   schedule:
     - cron: '17,47 * * * *'
