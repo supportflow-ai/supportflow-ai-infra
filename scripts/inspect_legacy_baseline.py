@@ -66,13 +66,48 @@ def inspect(project, state_root, runner=subprocess.run):
     state = Path(state_root) / project
     spec = PROJECTS[project]
     images_path = state / "current-images.env"
+    pointer = state / "current.json"
     errors = []
     images = {}
+    current = None
+    pointer_valid = False
+    if pointer.is_file():
+        try:
+            current = json.loads(pointer.read_bytes())
+            pointer_valid = isinstance(current, dict)
+            if not pointer_valid:
+                raise ValueError("Deployment pointer must be a JSON object")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            errors.append({"scope": "current.json", "error": str(exc)})
+            current = None
+
     if images_path.is_file():
         try:
             images = parse_images(images_path, spec["required_images"])
         except (OSError, ValueError) as exc:
             errors.append({"scope": "current-images.env", "error": str(exc)})
+    elif project == "staging-ai-runtime" and pointer_valid:
+        # AI releases are self-contained: current.json pins the image and the
+        # immutable release directory contains release.json/images.env. They do
+        # not maintain the legacy current-images.env used by Backend.
+        image = current.get("ai")
+        release_id = current.get("id")
+        digest = current.get("sha256")
+        if not isinstance(image, str) or not DIGEST_REF.fullmatch(image):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI image pin"})
+        elif not isinstance(release_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", release_id):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI release ID"})
+        elif not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append({"scope": "current.json", "error": "Missing or invalid AI release digest"})
+        else:
+            manifest_path = state / "releases" / release_id / digest / "release.json"
+            try:
+                manifest = json.loads(manifest_path.read_bytes())
+                if manifest.get("releaseId") != release_id or manifest.get("images", {}).get("ai-service") != image:
+                    raise ValueError("AI current pointer does not match immutable release manifest")
+                images["AI_IMAGE"] = image
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                errors.append({"scope": "AI release manifest", "error": str(exc)})
     else:
         errors.append({"scope": "current-images.env", "error": "Missing project image inventory"})
 
@@ -93,17 +128,21 @@ def inspect(project, state_root, runner=subprocess.run):
             expected_image = images.get(image_key) if image_key else None
             actual_image = item.get("Config", {}).get("Image")
             image_verified = image_key is None
-            if expected_image:
-                if actual_image != expected_image:
+            image_source = "not-applicable" if image_key is None else None
+            if image_key:
+                observed_image = expected_image or actual_image
+                if not observed_image or not DIGEST_REF.fullmatch(observed_image):
+                    raise ValueError("No immutable digest-pinned image is available for verification")
+                if expected_image and actual_image != expected_image:
                     raise ValueError("Container image differs from current-images.env")
-                image_info = docker_json(["image", "inspect", expected_image], runner)[0]
+                image_info = docker_json(["image", "inspect", observed_image], runner)[0]
                 if item.get("Image") != image_info.get("Id"):
                     raise ValueError("Container image ID differs from immutable image")
-                if expected_image not in (image_info.get("RepoDigests") or []):
+                if observed_image not in (image_info.get("RepoDigests") or []):
                     raise ValueError("Local image RepoDigests do not prove the pinned digest")
                 image_verified = True
-            elif image_key:
-                raise ValueError("Expected project image reference is unavailable")
+                image_source = "current-images.env" if expected_image else "live-container-observation"
+
 
             containers.append({
                 "name": name,
@@ -112,6 +151,7 @@ def inspect(project, state_root, runner=subprocess.run):
                 "health": item.get("State", {}).get("Health", {}).get("Status"),
                 "image": actual_image,
                 "image_verified": image_verified,
+                "image_source": image_source,
                 "config_files": config_files,
                 "working_dir": working_dir,
                 "started_at": item.get("State", {}).get("StartedAt"),
@@ -128,37 +168,44 @@ def inspect(project, state_root, runner=subprocess.run):
     # Keep SSM output bounded: summarize history instead of dumping every release tree.
     release_ids_sample = release_ids[-10:]
 
-    pointer = state / "current.json"
     pending = state / "pending.json"
-    pointer_valid = False
-    web_metadata_present = False
-    if pointer.is_file():
-        try:
-            current = json.loads(pointer.read_bytes())
-            pointer_valid = isinstance(current, dict)
-            web_metadata_present = bool(current.get("web")) if pointer_valid else False
-        except (OSError, json.JSONDecodeError):
-            errors.append({"scope": "current.json", "error": "Invalid JSON deployment pointer"})
+    web_metadata_present = bool(current.get("web")) if pointer_valid and project == "staging" else False
 
-    live_valid = (
-        not errors
+    runtime_observation_valid = (
+        not any(error.get("scope") == "container" for error in errors)
         and len(containers) == len(spec["containers"])
         and all(c["status"] == "running" and c["image_verified"] for c in containers)
     )
-    # Backend adoption additionally needs an independently verifiable Web baseline.
-    web_baseline_available = project != "staging" or bool(images.get("WEB_IMAGE")) or web_metadata_present
-    inventory_adoption_candidate = (
-        live_valid and not pointer.is_file() and not pending.exists() and web_baseline_available
-    )
+    release_manifest_valid = not any(
+        error.get("scope") == "current-images.env" for error in errors
+    ) and spec["required_images"].issubset(images)
+    live_valid = runtime_observation_valid and release_manifest_valid
+
+    adoption_blockers = []
+    if not runtime_observation_valid:
+        adoption_blockers.append("Live runtime observation is incomplete or invalid")
+    if not release_manifest_valid:
+        adoption_blockers.append("Project-specific current-images.env is missing or invalid")
+    if pointer.is_file():
+        adoption_blockers.append("current.json already exists; adoption is not applicable")
+    if pending.exists():
+        adoption_blockers.append("pending.json exists; reconcile the in-flight release first")
+    # A WEB_IMAGE reference is not proof of the deployed Vercel state or deployment identity.
+    if project == "staging":
+        adoption_blockers.append(
+            "Backend adoption requires independently verified Web/Vercel deployment metadata"
+        )
+    inventory_adoption_candidate = not adoption_blockers
     return {
-        "schema": "supportflow.independent-runtime-inventory.v3",
+        "schema": "supportflow.independent-runtime-inventory.v4",
         "project": project,
         "compose_project": spec["compose_project"],
         "state_directory": str(state),
         "current_images_sha256": hashlib.sha256(images_path.read_bytes()).hexdigest()
             if images_path.is_file() else None,
         "project_image_keys": sorted(spec["required_images"]),
-        "project_images_present": sorted(images),
+        "project_images_present": sorted(spec["required_images"].intersection(images)),
+        "foreign_image_keys": sorted(set(images) - spec["required_images"]),
         "current_pointer_present": pointer.is_file(),
         "current_pointer_valid": pointer_valid,
         "web_metadata_present": web_metadata_present,
@@ -168,7 +215,10 @@ def inspect(project, state_root, runner=subprocess.run):
         "legacy_release_count": len(release_ids),
         "legacy_release_ids_sample": release_ids_sample,
         "legacy_release_sample_truncated": len(release_ids) > len(release_ids_sample),
+        "runtime_observation_valid": runtime_observation_valid,
+        "release_manifest_valid": release_manifest_valid,
         "live_inventory_valid": live_valid,
+        "adoption_blockers": adoption_blockers,
         "inventory_adoption_candidate": inventory_adoption_candidate,
         "adoption_authorized": False,
         "mutation_performed": False,
