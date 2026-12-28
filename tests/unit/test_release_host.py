@@ -194,6 +194,10 @@ class HostTests(unittest.TestCase):
         self.assertEqual(h.production_ai(run, None), ref)
         run.assert_any_call('docker', 'inspect', 'supportflow-production-ai-runtime-ai-service-1')
 
+        run = Mock(side_effect=[h.json.dumps([container]), 'sha256:container'])
+        with self.assertRaises(ValueError):
+            h.production_ai(run, None, 'different-production-token')
+
         bad = dict(container)
         bad['NetworkSettings'] = {'Networks': {'supportflow-staging-ai-network': {}}}
         run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
