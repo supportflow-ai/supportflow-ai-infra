@@ -115,7 +115,7 @@ class AiVmComposeTests(unittest.TestCase):
         self.assertEqual(production.returncode, 0, production.stderr)
         production_config = json.loads(production.stdout)
         self.assertEqual(production_config["networks"]["ai-runtime"]["name"],
-                         "supportflow-ai-network")
+                         "supportflow-production-ai-network")
 
     def test_ai_service_binds_only_to_wireguard_address_and_has_no_database_access(self):
         env = dict(os.environ)
