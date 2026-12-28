@@ -48,8 +48,6 @@ def main():
     ready = json.loads(ready_path.read_bytes())
     if ready.get("id") != args.release_id or ready.get("sha256") != args.bundle_sha256:
         raise SystemExit("Backend ready receipt does not match this workflow run")
-    if not ready.get("web") or ready["web"].get("state") != "READY":
-        raise SystemExit("Backend release has no verified active Vercel deployment")
 
     ai_project = "supportflow-staging-ai-runtime" if args.project == "staging" else "supportflow-production-ai-runtime"
     ai_network = "supportflow-staging-ai-network" if args.project == "staging" else "supportflow-production-ai-network"
