@@ -1849,6 +1849,55 @@ def _parse_migrator_connection_string(raw):
     }, None
 
 
+_MIGRATOR_CONTRACT_SELECT_PREFIX = "CAND_IDENTITY"
+
+
+def _migrator_contract_sql(marker):
+    return (
+        "BEGIN TRANSACTION READ ONLY;\n"
+        "SET LOCAL statement_timeout = '3s';\n"
+        f"SELECT '{marker}|' || current_user || '|' || session_user || '|' || current_database()"
+        " || '|' || COALESCE((SELECT rolcanlogin::text FROM pg_roles WHERE rolname = current_user), 'false')"
+        " || '|' || COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || COALESCE((SELECT rolcreatedb::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || COALESCE((SELECT rolcreaterole::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || COALESCE((SELECT rolinherit::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || COALESCE((SELECT rolreplication::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || COALESCE((SELECT rolbypassrls::text FROM pg_roles WHERE rolname = current_user), 'true')"
+        " || '|' || (SELECT count(*)::text FROM pg_auth_members am"
+        " JOIN pg_roles r ON r.oid = am.roleid"
+        " JOIN pg_roles m ON m.oid = am.member"
+        " WHERE m.rolname = current_user OR r.rolname = current_user)"
+        " || '|' || COALESCE((SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = 'public'), false)::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'CONNECT')::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'TEMP')::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'CREATE')::text"
+        " || '|' || has_schema_privilege(current_user, 'public', 'CREATE')::text;\n"
+        "ROLLBACK;\n"
+    )
+
+
+def _evaluate_migrator_contract_parts(parts):
+    if len(parts) != 17:
+        return None, None
+    attrs = {
+        "login_ok": parts[4] == "true",
+        "no_super": parts[5] == "false",
+        "no_createdb": parts[6] == "false",
+        "no_createrole": parts[7] == "false",
+        "no_inherit": parts[8] == "false",
+        "no_replication": parts[9] == "false",
+        "no_bypassrls": parts[10] == "false",
+        "no_memberships": parts[11] == "0",
+        "public_owner": parts[12] == "true",
+        "db_connect": parts[13] == "true",
+        "db_temp": parts[14] == "true",
+        "no_db_create": parts[15] == "false",
+        "public_schema_create": parts[16] == "true",
+    }
+    return all(attrs.values()), attrs
+
+
 def _audit_migrator_connection(
     runner, env_values, container=POSTGRES_CONTAINER, expected_database=None
 ):
@@ -1901,11 +1950,8 @@ def _audit_migrator_connection(
         "PGPASSWORD=\"$pw\" exec psql --no-psqlrc -h 127.0.0.1 "
         f"-p {parsed['port']} -U servicedesk_migrator -d {shlex.quote(parsed['database'])} "
         "-X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate <<'SQL'\n"
-        "BEGIN READ ONLY;\n"
-        "SET LOCAL statement_timeout = '3s';\n"
-        "SELECT 'IDENTITY|' || current_user || '|' || session_user || '|' || current_database();\n"
-        "ROLLBACK;\n"
-        "SQL"
+        + _migrator_contract_sql("IDENTITY")
+        + "SQL"
     )
     command = ["docker", "exec", "--interactive", container, "sh", "-c", shell_script]
     stdout, error = _call(command, runner, input_text=parsed["password"] + "\n", timeout=10)
@@ -1927,7 +1973,8 @@ def _audit_migrator_connection(
             "identity_verified": False,
         }
     parts = lines[0].split("|")
-    if len(parts) != 4:
+    role_ok, role_contract = _evaluate_migrator_contract_parts(parts)
+    if role_contract is None:
         return {
             "status": "invalid_identity_metadata",
             "evidence_status": "failed",
@@ -1938,13 +1985,16 @@ def _audit_migrator_connection(
     current_user_ok = parts[1] == "servicedesk_migrator"
     session_user_ok = parts[2] == "servicedesk_migrator"
     actual_db_ok = parts[3] == expected_database
-    verified = current_user_ok and session_user_ok and actual_db_ok
+    identity_ok = current_user_ok and session_user_ok and actual_db_ok
+    verified = identity_ok and role_ok
     if verified:
         status = "ok"
     elif not actual_db_ok:
         status = "database_mismatch"
-    else:
+    elif not identity_ok:
         status = "identity_mismatch"
+    else:
+        status = "role_contract_mismatch"
     return {
         "status": status,
         "evidence_status": "complete",
@@ -1953,6 +2003,8 @@ def _audit_migrator_connection(
         "current_user_is_migrator": current_user_ok,
         "session_user_is_migrator": session_user_ok,
         "actual_db_matches_audit_db": actual_db_ok,
+        "role_contract_ok": role_ok,
+        "role_contract": role_contract,
         "identity_verified": verified,
     }
 
@@ -2006,17 +2058,8 @@ def _verify_migrator_candidates(
         "PGPASSWORD=\"$pw\" exec psql --no-psqlrc -h 127.0.0.1 "
         f"-p 5432 -U servicedesk_migrator -d {shlex.quote(expected_database)} "
         "-X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate <<'SQL'\n"
-        "BEGIN TRANSACTION READ ONLY;\n"
-        "SET LOCAL statement_timeout = '3s';\n"
-        "SELECT 'CAND_IDENTITY|' || current_user || '|' || session_user || '|' || current_database()"
-        " || '|' || COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user), 'false')"
-        " || '|' || COALESCE((SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = 'public'), false)::text"
-        " || '|' || has_database_privilege(current_user, current_database(), 'CONNECT')::text"
-        " || '|' || has_database_privilege(current_user, current_database(), 'TEMP')::text"
-        " || '|' || has_database_privilege(current_user, current_database(), 'CREATE')::text"
-        " || '|' || has_schema_privilege(current_user, 'public', 'CREATE')::text;\n"
-        "ROLLBACK;\n"
-        "SQL"
+        + _migrator_contract_sql("CAND_IDENTITY")
+        + "SQL"
     )
     command = ["docker", "exec", "--interactive", container, "sh", "-c", shell_script]
 
@@ -2047,7 +2090,8 @@ def _verify_migrator_candidates(
             summary["execution_error_count"] += 1
             continue
         parts = lines[0].split("|")
-        if len(parts) != 10:
+        role_ok, role_contract = _evaluate_migrator_contract_parts(parts)
+        if role_contract is None:
             summary["execution_error_count"] += 1
             continue
         current_user_ok = parts[1] == "servicedesk_migrator"
@@ -2056,14 +2100,6 @@ def _verify_migrator_candidates(
         if not (current_user_ok and session_user_ok and actual_db_ok):
             summary["identity_mismatch_count"] += 1
             continue
-        role_ok = (
-            parts[4] == "false"  # rolsuper
-            and parts[5] == "true"  # public_owner
-            and parts[6] == "true"  # db_connect
-            and parts[7] == "true"  # db_temp
-            and parts[8] == "false"  # db_create
-            and parts[9] == "true"  # public_schema_create
-        )
         if not role_ok:
             summary["role_mismatch_count"] += 1
             continue

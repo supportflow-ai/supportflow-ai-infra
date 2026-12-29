@@ -155,10 +155,31 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
             vals.update(overrides)
             return "\n".join(f"{k}={v}" for k, v in vals.items()) + "\n"
 
-        def run_preflight(env_path, pool_path, *, api1_project="supportflow-staging", bad_pool=False):
+        def run_preflight(
+            env_path,
+            pool_path,
+            *,
+            api1_project="supportflow-staging",
+            bad_pool=False,
+            ready_present=True,
+            gw_mounts_ok=True,
+            nginx_test_ok=True,
+            nginx_dump=None,
+        ):
+            default_conf = (ROOT / "nginx" / "conf.d" / "default.conf").read_text(encoding="utf-8")
+            if nginx_dump is None:
+                nginx_dump = "http {\n" + default_conf + "\n}\n"
+            ready_path = pool_path.parent / "staging.ready"
+            if ready_present:
+                ready_path.write_text("", encoding="utf-8")
+            elif ready_path.exists():
+                ready_path.unlink()
             script_local = script.replace(
                 "POOL_FILE = Path('/var/lib/supportflow/pools/staging.inc')",
                 f"POOL_FILE = Path({str(pool_path)!r})",
+            ).replace(
+                "READY_FILE = Path('/var/lib/supportflow/availability/staging.ready')",
+                f"READY_FILE = Path({str(ready_path)!r})",
             )
             net = json.dumps([{
                 "IPAM": {"Config": [{"Subnet": "192.0.2.0/28", "IPRange": "192.0.2.8/29"}]},
@@ -174,6 +195,11 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
                 pool_path.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
 
             def fake_run(argv, **kwargs):
+                if argv[:2] == ["docker", "exec"]:
+                    if argv[-2:] == ["nginx", "-t"]:
+                        return SimpleNamespace(returncode=0 if nginx_test_ok else 1, stdout="", stderr="nginx-secret-err" if not nginx_test_ok else "")
+                    if argv[-2:] == ["nginx", "-T"]:
+                        return SimpleNamespace(returncode=0, stdout=nginx_dump, stderr="")
                 name = argv[2]
                 ips = {
                     "supportflow-gateway-gateway-1": ("192.0.2.2", None),
@@ -184,9 +210,17 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
                 labels = {}
                 if meta:
                     labels = {"com.docker.compose.service": meta[0], "com.docker.compose.project": meta[1]}
+                mounts = []
+                if name == "supportflow-gateway-gateway-1":
+                    mounts = [
+                        {"Destination": "/etc/nginx/pools", "Source": "/var/lib/supportflow/pools", "RW": not gw_mounts_ok},
+                        {"Destination": "/etc/nginx/availability", "Source": "/var/lib/supportflow/availability", "RW": False},
+                    ]
                 return SimpleNamespace(
                     returncode=0,
                     stdout=json.dumps([{
+                        "State": {"Status": "running"},
+                        "Mounts": mounts,
                         "Config": {"Labels": labels},
                         "NetworkSettings": {"Networks": {"supportflow-staging-ingress": {"IPAddress": ip}}},
                     }]),
@@ -216,6 +250,8 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
             self.assertEqual(report["ephemeral_ingress_keys"], ["API_1_IPV4"])
             self.assertEqual(report["unverified_ingress_keys"], [])
             self.assertEqual(report["ingress_mismatches"], [])
+            self.assertTrue(report["gateway_contract_ok"])
+            self.assertTrue(report["ready_flag_present"])
             self.assertNotIn("192.0.2.", out + err)
             self.assertNotIn("/28", out + err)
             self.assertNotIn("fixture-", out + err)
@@ -238,9 +274,56 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             report = json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])
             self.assertFalse(report["pool_matches_expected"])
+            self.assertFalse(report["gateway_contract_ok"])
             self.assertEqual(report["unverified_ingress_keys"], ["API_1_IPV4"])
             self.assertEqual(report["ingress_mismatches"], ["API_2_IPV4"])
             self.assertNotIn("192.0.2.", out + err)
+
+            # Missing staging.ready, RW mount, nginx -t error, and extra staging server block all fail preflight.
+            rc, out, err = run_preflight(env_path, pool_path, ready_present=False)
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])["ready_flag_present"])
+
+            rc, out, err = run_preflight(env_path, pool_path, gw_mounts_ok=False)
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])["gateway_mounts_ok"])
+
+            rc, out, err = run_preflight(env_path, pool_path, nginx_test_ok=False)
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])["gateway_nginx_ok"])
+            self.assertNotIn("nginx-secret-err", out + err)
+
+            default_conf = (ROOT / "nginx" / "conf.d" / "default.conf").read_text(encoding="utf-8")
+            extra_srv = (
+                "server { listen 443 ssl; server_name api-staging.vonguyenanhkiet.id.vn; "
+                "location / { return 200 'ok'; } }\n"
+            )
+            rc, out, err = run_preflight(
+                env_path, pool_path, nginx_dump="http {\n" + extra_srv + default_conf + "\n}\n"
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])["gateway_routes_ok"])
+
+        # Prove SSM main() NEVER invokes S3 put-object or deployment_command when preflight fails.
+        fake_env = {
+            "AWS_REGION": "ap-southeast-2",
+            "EC2_INSTANCE_ID": "i-0123456789abcdef0",
+            "RELEASE_BUCKET": "fixture-bucket",
+            "RELEASE_ACCOUNT_ID": "123456789012",
+            "INFRA_SHA": "1" * 40,
+            "RUN_ID": "123",
+            "RUN_ATTEMPT": "1",
+            "WEB_STATE": "READY",
+            "WEB_DEPLOYMENT_ID": "dpl_fixture123",
+            "WEB_SOURCE_SHA": "2" * 40,
+        }
+        with patch.dict("os.environ", fake_env, clear=True), \
+             patch.object(adoption_ssm, "send_and_wait", side_effect=RuntimeError("preflight failed")) as mock_ssm, \
+             patch.object(adoption_ssm, "transfer") as mock_s3:
+            with self.assertRaisesRegex(RuntimeError, "preflight failed"):
+                adoption_ssm.main()
+            self.assertEqual(mock_ssm.call_count, 1)
+            mock_s3.assert_not_called()
 
     def test_adoption_bundle_contains_only_backend_release_assets(self):
         manifest = {
@@ -349,6 +432,42 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not running"):
                 verify_staging_gateway_contract(make_run(state="exited"), expected_ips, pool_path=pool, ready_path=ready)
 
+            # Extra staging server block BEFORE or AFTER real block (empty, return 200, missing guard/proxy, wrong alias).
+            extra_cases = (
+                "server { listen 443 ssl; server_name api-staging.vonguyenanhkiet.id.vn; }",
+                "server { listen 443 ssl; server_name api-staging.vonguyenanhkiet.id.vn; location / { return 200 'ok'; } }",
+                "server { listen 443 ssl; server_name api-staging.vonguyenanhkiet.id.vn; location / { proxy_pass http://staging_api; } }",
+                "server { listen 443 ssl; server_name api-staging.vonguyenanhkiet.id.vn; location / { if (!-f /etc/nginx/availability/staging.ready) { return 503; } proxy_pass http://production_api; } }",
+                "server { listen 80; server_name api-staging.vonguyenanhkiet.id.vn; location / { return 200 'ok'; } }",
+            )
+            for extra in extra_cases:
+                for wrapped in (
+                    "http {\n" + extra + "\n" + default_conf + "\n}\n",
+                    "http {\n" + default_conf + "\n" + extra + "\n}\n",
+                ):
+                    with self.assertRaises(ValueError):
+                        verify_staging_gateway_contract(make_run(nginx_dump=wrapped), expected_ips, pool_path=pool, ready_path=ready)
+
+            # Extra bypass location inside real staging HTTPS block fails closed.
+            head, sep, tail = wrapped_nginx.partition("server_name api-staging.")
+            self.assertTrue(sep)
+            bypass_conf = head + sep + tail.replace(
+                "location ^~ /internal {",
+                "location /bypass { return 200 'bypass'; }\n    location ^~ /internal {",
+                1,
+            )
+            with self.assertRaises(ValueError):
+                verify_staging_gateway_contract(make_run(nginx_dump=bypass_conf), expected_ips, pool_path=pool, ready_path=ready)
+
+            # Wrong alias inside real staging HTTPS block fails closed.
+            head, sep, tail = default_conf.partition("server_name api-staging.")
+            self.assertTrue(sep)
+            wrong_alias = "http {\n" + head + sep + tail.replace(
+                "proxy_pass http://staging_api;", "proxy_pass http://production_api;", 1
+            ) + "\n}\n"
+            with self.assertRaises(ValueError):
+                verify_staging_gateway_contract(make_run(nginx_dump=wrong_alias), expected_ips, pool_path=pool, ready_path=ready)
+
             # nginx -t failure fails closed without leaking stderr.
             def failing_nginx_run(*argv):
                 if argv[:3] == ("docker", "inspect", "supportflow-gateway-gateway-1"):
@@ -360,12 +479,82 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
                 verify_staging_gateway_contract(failing_nginx_run, expected_ips, pool_path=pool, ready_path=ready)
             self.assertNotIn("nginx-stderr-secret-marker", str(ctx.exception))
 
-        # adopt() must invoke verify_staging_gateway_contract before writing current.json or releases.
+        # adopt() must fail BEFORE creating releases dir AND re-verify under lock before writing current.json.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            state = base / ".deploy-state" / "staging"
+            state.mkdir(parents=True)
+            ai_state = base / ".deploy-state" / "staging-ai-runtime"
+            ai_rel_id = "ai-stg-1-1"
+            ai_dig = "f" * 64
+            ai_img = ref("ai-service", "e")
+            (ai_state / "releases" / ai_rel_id / ai_dig).mkdir(parents=True)
+            (ai_state / "releases" / ai_rel_id / ai_dig / "release.json").write_text(
+                json.dumps({"releaseId": ai_rel_id, "images": {"ai-service": ai_img}}), encoding="utf-8"
+            )
+            (ai_state / "current.json").write_text(
+                json.dumps({"id": ai_rel_id, "sha256": ai_dig, "ai": ai_img}), encoding="utf-8"
+            )
+            images = {
+                "servicedesk-api": ref("servicedesk-api", "a"),
+                "servicedesk-worker": ref("servicedesk-worker", "b"),
+                "servicedesk-database": ref("servicedesk-database", "c"),
+            }
+            (state / "current-images.env").write_text(
+                f"API_IMAGE={images['servicedesk-api']}\nWORKER_IMAGE={images['servicedesk-worker']}\nDATABASE_IMAGE={images['servicedesk-database']}\n",
+                encoding="utf-8",
+            )
+            (base / "deploy").mkdir(parents=True)
+            (base / "deploy" / ".env.staging").write_text("DEPLOY_ENV=staging\n", encoding="utf-8")
+            archive_bytes = release_bundle.package({"releaseId": "baseline-stg-1-1", "images": images}, "staging", "1" * 40)
+            archive_path = base / "bundle.tar.gz"
+            archive_path.write_bytes(archive_bytes)
+            args = type("Args", (), {
+                "web_state": "READY",
+                "web_id": "dpl_fixture123",
+                "web_sha": "2" * 40,
+                "infra_sha": "1" * 40,
+                "release_id": "baseline-stg-1-1",
+                "run_id": 1,
+                "run_attempt": 1,
+                "archive": archive_path,
+            })()
+
+            # Case A: fail on pre-mkdir gateway contract check -> releases/ and current.json MUST NOT exist.
+            with patch.object(adoption.host, "BASE", base), \
+                 patch.object(adoption, "resolve_staging_ingress_env", return_value=({}, {"API_1_IPV4": "192.0.2.3", "API_2_IPV4": "192.0.2.4"})), \
+                 patch.object(adoption, "verify_staging_gateway_contract", side_effect=ValueError("bad gateway")):
+                with self.assertRaisesRegex(ValueError, "bad gateway"):
+                    adoption.adopt(args)
+            self.assertFalse((state / "releases").exists())
+            self.assertFalse((state / "current.json").exists())
+
+            # Case B: pass pre-mkdir check, fail on final under-lock re-check -> final_root and current.json MUST NOT exist.
+            fake_version = type("FakeVersion", (), {
+                "manifest": {"releaseId": "baseline-stg-1-1", "images": images},
+                "config": {
+                    "networks": {"ai-runtime": {"name": "supportflow-staging-ai-network"}},
+                    "services": {"api-1": {"environment": {"Ai__BearerToken": "dummy-0000"}}},
+                },
+                "healthy": lambda self, svc: True,
+            })()
+            with patch.object(adoption.host, "BASE", base), \
+                 patch.object(adoption.host, "Version", return_value=fake_version), \
+                 patch.object(adoption.host, "staging_ai", return_value=ai_img), \
+                 patch.object(adoption, "verify_image_repo_digests"), \
+                 patch.object(adoption, "resolve_staging_ingress_env", return_value=({}, {"API_1_IPV4": "192.0.2.3", "API_2_IPV4": "192.0.2.4"})), \
+                 patch.object(adoption, "verify_staging_gateway_contract", side_effect=[None, ValueError("drift under lock")]) as mock_gw:
+                with self.assertRaisesRegex(ValueError, "drift under lock"):
+                    adoption.adopt(args)
+            self.assertEqual(mock_gw.call_count, 2)
+            digest = release_bundle.sha(archive_bytes)
+            self.assertFalse((state / "releases" / "baseline-stg-1-1" / digest).exists())
+            self.assertFalse((state / "current.json").exists())
+
         adopt_src = (ROOT / "scripts" / "adopt_backend_baseline.py").read_text(encoding="utf-8")
-        self.assertIn("verify_staging_gateway_contract(", adopt_src)
         self.assertLess(
             adopt_src.index("verify_staging_gateway_contract("),
-            adopt_src.index("os.replace(root, final_root)"),
+            adopt_src.index("release_parent.mkdir("),
         )
         self.assertNotIn("unaccent", adopt_src.lower())
         self.assertNotIn("EXPECTED_MIGRATIONS", adopt_src)

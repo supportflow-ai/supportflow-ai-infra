@@ -157,7 +157,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"MIGRATIONS|{full_migrations_json()}"
         )
         self.migrator_conn_result = self.ok(
-            "IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk"
+            "IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|true|false|false|false|false|false|false|0|true|true|true|false|true"
         )
         self.gateway_inspect_result = self.ok(
             json.dumps([{
@@ -844,14 +844,16 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
-        self.migrator_conn_result = self.ok("IDENTITY|servicedesk|servicedesk|servicedesk")
+        self.migrator_conn_result = self.ok(
+            "IDENTITY|servicedesk|servicedesk|servicedesk|true|false|false|false|false|false|false|0|true|true|true|false|true"
+        )
         wrong_id = self.collect()
         self.assertFalse(wrong_id["migrator_connection"]["identity_verified"])
         self.assertEqual(wrong_id["migrator_connection"]["status"], "identity_mismatch")
         self.assertEqual(wrong_id["readiness_status"], "not_ready")
 
         self.migrator_conn_result = self.ok(
-            "IDENTITY|servicedesk_migrator|servicedesk_migrator|other_fixture_db"
+            "IDENTITY|servicedesk_migrator|servicedesk_migrator|other_fixture_db|true|false|false|false|false|false|false|0|true|true|true|false|true"
         )
         wrong_actual_db = self.collect()
         self.assertFalse(wrong_actual_db["migrator_connection"]["identity_verified"])
@@ -1602,7 +1604,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 if pw == "dummy-mig-ok":
                     return subprocess.CompletedProcess(
                         argv, 0,
-                        "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|false|true|true|true|false|true\n",
+                        "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|true|false|false|false|false|false|false|0|true|true|true|false|true\n",
                         "",
                     )
                 return subprocess.CompletedProcess(
@@ -1694,7 +1696,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 2, "", "28P01 authentication failed")
             return subprocess.CompletedProcess(
                 argv, 0,
-                "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|true|true|true|true|false|true\n",
+                "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|true|true|false|false|false|false|false|0|true|true|true|false|true\n",
                 "",
             )
 
@@ -1718,7 +1720,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         def multi_runner(argv, **kwargs):
             return subprocess.CompletedProcess(
                 argv, 0,
-                "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|false|true|true|true|false|true\n",
+                "CAND_IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk|true|false|false|false|false|false|false|0|true|true|true|false|true\n",
                 "",
             )
 
@@ -1752,7 +1754,65 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(cv_pgdb["status"], "ambiguous_postgres_db")
         self.assertEqual(zero_calls, [])
 
-        # 7. Missing env or inspect failure yields appropriate shared match status.
+        # 7. Backend 7d942217 role contract: test EVERY single attribute & membership deviation individually.
+        valid_fields = [
+            "CAND_IDENTITY", "servicedesk_migrator", "servicedesk_migrator", "servicedesk",
+            "true",   # 4: rolcanlogin
+            "false",  # 5: rolsuper
+            "false",  # 6: rolcreatedb
+            "false",  # 7: rolcreaterole
+            "false",  # 8: rolinherit
+            "false",  # 9: rolreplication
+            "false",  # 10: rolbypassrls
+            "0",      # 11: pg_auth_members count
+            "true",   # 12: public_owner
+            "true",   # 13: db_connect
+            "true",   # 14: db_temp
+            "false",  # 15: db_create
+            "true",   # 16: public_schema_create
+        ]
+        deviations = (
+            (4, "false", "login_ok"),
+            (5, "true", "no_super"),
+            (6, "true", "no_createdb"),
+            (7, "true", "no_createrole"),
+            (8, "true", "no_inherit"),
+            (9, "true", "no_replication"),
+            (10, "true", "no_bypassrls"),
+            (11, "1", "no_memberships"),
+            (12, "false", "public_owner"),
+            (13, "false", "db_connect"),
+            (14, "false", "db_temp"),
+            (15, "true", "no_db_create"),
+            (16, "false", "public_schema_create"),
+        )
+        for idx, bad_val, attr_key in deviations:
+            bad_fields = list(valid_fields)
+            bad_fields[idx] = bad_val
+            bad_line = "|".join(bad_fields) + "\n"
+            cv_dev, ev_dev = audit._verify_migrator_candidates(
+                lambda argv, line=bad_line, **kw: subprocess.CompletedProcess(argv, 0, line, ""),
+                [mig_good],
+                expected_database="servicedesk",
+            )
+            self.assertEqual(ev_dev, "complete", attr_key)
+            self.assertEqual(cv_dev["role_mismatch_count"], 1, attr_key)
+            self.assertEqual(cv_dev["verified_count"], 0, attr_key)
+            self.assertFalse(cv_dev["unique_verified"], attr_key)
+
+            single_line = bad_line.replace("CAND_IDENTITY|", "IDENTITY|", 1)
+            single_res = audit._audit_migrator_connection(
+                lambda argv, line=single_line, **kw: subprocess.CompletedProcess(argv, 0, line, ""),
+                {"MIGRATOR_DATABASE_CONNECTION_STRING": mig_good, "POSTGRES_DB": "servicedesk"},
+                expected_database="servicedesk",
+            )
+            self.assertFalse(single_res["identity_verified"], attr_key)
+            self.assertFalse(single_res["role_contract_ok"], attr_key)
+            self.assertFalse(single_res["role_contract"][attr_key], attr_key)
+            self.assertEqual(single_res["status"], "role_contract_mismatch", attr_key)
+            self.assertNotIn("dummy-mig-ok", json.dumps(single_res))
+
+        # 8. Missing env or inspect failure yields appropriate shared match status.
         self.worker_inspect_result = self.failed("No such object: hidden-worker")
         unavail_res = audit.collect(self.base, cand_runner, pool_file=self.pool_file)
         self.assertEqual(unavail_res["ingress_network"]["app_db_conn_shared_match"]["status"], "unavailable")

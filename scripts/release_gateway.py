@@ -342,6 +342,194 @@ def _iter_nginx_blocks(config_text, target_keywords):
         i += 1
 
 
+def _iter_direct_statements_and_blocks(body):
+    statements = []
+    blocks = []
+    depth = 0
+    start = 0
+    in_single = False
+    in_double = False
+    block_header = ''
+    block_start = 0
+    i = 0
+    length = len(body)
+    while i < length:
+        ch = body[i]
+        if in_single:
+            if ch == '\\' and i + 1 < length:
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == '\\' and i + 1 < length:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == ';' and depth == 0:
+            stmt = ' '.join(body[start:i].split())
+            if stmt:
+                statements.append(stmt)
+            start = i + 1
+        elif ch == '{':
+            if depth == 0:
+                block_header = ' '.join(body[start:i].split())
+                block_start = i + 1
+            depth += 1
+        elif ch == '}':
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    blocks.append((block_header, body[block_start:i]))
+                    start = i + 1
+        i += 1
+    return statements, blocks
+
+
+def _is_staging_server_name_token(token):
+    tok = token.strip().strip("'\"").lower()
+    if not tok or tok == '_':
+        return False
+    if tok == 'api-staging.vonguyenanhkiet.id.vn' or tok.startswith('api-staging.'):
+        return True
+    if tok.startswith('~') and 'api-staging' in tok:
+        return True
+    if tok.startswith('*') and ('staging' in tok or tok.endswith('.vonguyenanhkiet.id.vn')):
+        return True
+    return False
+
+
+def _is_http_only_listen(listen_stmt):
+    tokens = listen_stmt.split()[1:]
+    if not tokens:
+        return False
+    if any(tok.lower() in ('ssl', 'http2', 'quic') for tok in tokens):
+        return False
+    addr = tokens[0].strip("'\"")
+    return addr in ('80', '[::]:80', '0.0.0.0:80')
+
+
+def _validate_staging_nginx_config(nginx_dump):
+    cleaned = _strip_nginx_comments(nginx_dump)
+    upstream_blocks = []
+    staging_servers = []
+    for header, body in _iter_nginx_blocks(cleaned, {'upstream', 'server'}):
+        parts = header.split()
+        if len(parts) >= 2 and parts[0] == 'upstream' and parts[1] == 'staging_api':
+            upstream_blocks.append(body)
+        elif parts and parts[0] == 'server':
+            direct_stmts, _ = _iter_direct_statements_and_blocks(body)
+            server_name_tokens = []
+            for stmt in direct_stmts:
+                if stmt.startswith('server_name ') or stmt == 'server_name':
+                    server_name_tokens.extend(stmt.split()[1:])
+            if any(_is_staging_server_name_token(tok) for tok in server_name_tokens):
+                staging_servers.append(body)
+
+    require(len(upstream_blocks) == 1, 'Staging gateway upstream staging_api is missing or ambiguous')
+    up_stmts, up_blocks = _iter_direct_statements_and_blocks(upstream_blocks[0])
+    require(not up_blocks, 'Staging gateway upstream staging_api contains unexpected nested block')
+    includes = []
+    for stmt in up_stmts:
+        parts = stmt.split()
+        require(parts[0] != 'server', 'Staging gateway upstream staging_api does not match pool include contract')
+        if parts[0] == 'include' and len(parts) == 2:
+            includes.append(parts[1].strip("'\""))
+    require(
+        includes == ['/etc/nginx/pools/staging.inc'],
+        'Staging gateway upstream staging_api does not match pool include contract',
+    )
+
+    forbidden_direct = {
+        'proxy_pass', 'return', 'rewrite', 'root', 'alias',
+        'try_files', 'fastcgi_pass', 'uwsgi_pass', 'grpc_pass',
+    }
+    https_staging_blocks = []
+    for srv_body in staging_servers:
+        direct_stmts, direct_blocks = _iter_direct_statements_and_blocks(srv_body)
+        listen_stmts = [s for s in direct_stmts if s.split()[0] == 'listen']
+        require(bool(listen_stmts), 'Staging gateway server block missing listen directive')
+        if all(_is_http_only_listen(s) for s in listen_stmts):
+            require(not direct_blocks, 'Staging gateway HTTP route contains unexpected nested block')
+            non_meta = [s for s in direct_stmts if s.split()[0] not in ('listen', 'server_name')]
+            require(
+                non_meta == ['return 301 https://$host$request_uri'],
+                'Staging gateway HTTP route does not match redirect contract',
+            )
+            continue
+        https_staging_blocks.append((direct_stmts, direct_blocks))
+
+    require(
+        len(https_staging_blocks) == 1,
+        'Staging gateway HTTPS server block must be unique',
+    )
+    srv_stmts, srv_blocks = https_staging_blocks[0]
+    require(
+        all(s.split()[0] not in forbidden_direct for s in srv_stmts),
+        'Staging gateway HTTPS server block has unexpected direct routing directive',
+    )
+    require(bool(srv_blocks), 'Staging gateway HTTPS server block has no location blocks')
+    proxy_location_count = 0
+    ready_guard_re = re.compile(
+        r"^if\s*\(\s*!\s*-f\s+['\"]?/etc/nginx/availability/staging\.ready['\"]?\s*\)$"
+    )
+    for loc_header, loc_body in srv_blocks:
+        require(
+            loc_header.startswith('location '),
+            'Staging gateway HTTPS server block contains unexpected nested block',
+        )
+        loc_stmts, loc_blocks = _iter_direct_statements_and_blocks(loc_body)
+        loc_directives = [s.split()[0] for s in loc_stmts]
+        proxy_stmts = [s for s in loc_stmts if s.split()[0] == 'proxy_pass']
+        non_proxy_bad = {'root', 'alias', 'try_files', 'fastcgi_pass', 'uwsgi_pass', 'grpc_pass', 'rewrite'}
+        require(
+            not any(d in non_proxy_bad for d in loc_directives),
+            'Staging gateway location has unexpected routing directive',
+        )
+        if not proxy_stmts:
+            require(not loc_blocks, 'Staging gateway non-proxy location has unexpected nested block')
+            return_stmts = [s for s in loc_stmts if s.split()[0] == 'return']
+            require(
+                bool(return_stmts)
+                and all(s.split()[1] in ('403', '404', '444') for s in return_stmts if len(s.split()) >= 2)
+                and all(len(s.split()) >= 2 for s in return_stmts),
+                'Staging gateway non-proxy location does not match deny contract',
+            )
+            continue
+        require(len(proxy_stmts) == 1, 'Staging gateway location has ambiguous proxy_pass directives')
+        proxy_parts = proxy_stmts[0].split()
+        require(
+            len(proxy_parts) == 2 and proxy_parts[1] in ('http://staging_api', 'https://staging_api'),
+            'Staging gateway proxy routing does not match release contract',
+        )
+        require(
+            'return' not in loc_directives,
+            'Staging gateway proxy location has unexpected return directive',
+        )
+        guard_ok = False
+        for if_header, if_body in loc_blocks:
+            if_stmts, if_nested = _iter_direct_statements_and_blocks(if_body)
+            require(not if_nested, 'Staging gateway location contains unexpected nested block')
+            if ready_guard_re.fullmatch(if_header) and if_stmts == ['return 503']:
+                guard_ok = True
+        require(guard_ok, 'Staging gateway availability ready guard is missing')
+        proxy_location_count += 1
+    require(proxy_location_count >= 1, 'Staging gateway proxy routing is missing')
+
+
 def verify_staging_gateway_contract(
     run,
     expected_api_ips,
@@ -399,49 +587,7 @@ def verify_staging_gateway_contract(
     except (subprocess.CalledProcessError, OSError):
         raise ValueError('Staging gateway NGINX configuration check failed') from None
 
-    upstream_blocks = []
-    staging_servers = []
-    for header, body in _iter_nginx_blocks(nginx_dump, {'upstream', 'server'}):
-        parts = header.split()
-        if len(parts) >= 2 and parts[0] == 'upstream' and parts[1] == 'staging_api':
-            upstream_blocks.append(body)
-        elif parts and parts[0] == 'server':
-            for match in re.finditer(r'(?:^|[;\s])server_name\s+([^;]+);', body):
-                tokens = match.group(1).split()
-                if any(tok.startswith('api-staging.') for tok in tokens):
-                    staging_servers.append(body)
-                    break
-
-    require(len(upstream_blocks) == 1, 'Staging gateway upstream staging_api is missing or ambiguous')
-    up_body = upstream_blocks[0]
-    includes = [
-        m.strip().strip("'\"")
-        for m in re.findall(r'(?:^|[;\s])include\s+([^;\s]+)\s*;', up_body)
-    ]
-    inline_servers = re.findall(r'(?:^|[;\s])server\s+[^;]+;', up_body)
-    require(
-        includes == ['/etc/nginx/pools/staging.inc'] and not inline_servers,
-        'Staging gateway upstream staging_api does not match pool include contract',
-    )
-    require(bool(staging_servers), 'Staging gateway server block is missing')
-    proxy_targets = []
-    ready_guard_re = re.compile(
-        r"if\s*\(\s*!\s*-f\s+['\"]?/etc/nginx/availability/staging\.ready['\"]?\s*\)\s*\{\s*return\s+503\s*;\s*\}"
-    )
-    proxy_server_blocks = []
-    for srv_body in staging_servers:
-        targets = re.findall(r'(?:^|[;\s])proxy_pass\s+https?://([^/;\s]+)', srv_body)
-        if targets:
-            proxy_targets.extend(targets)
-            proxy_server_blocks.append(srv_body)
-    require(
-        bool(proxy_targets) and set(proxy_targets) == {'staging_api'},
-        'Staging gateway proxy routing does not match release contract',
-    )
-    require(
-        bool(proxy_server_blocks) and all(ready_guard_re.search(b) for b in proxy_server_blocks),
-        'Staging gateway availability ready guard is missing',
-    )
+    _validate_staging_nginx_config(nginx_dump)
 
 
 class Gateway:
