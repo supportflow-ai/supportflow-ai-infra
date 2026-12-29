@@ -159,6 +159,72 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.migrator_conn_result = self.ok(
             "IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk"
         )
+        self.gateway_inspect_result = self.ok(
+            json.dumps([{
+                "State": {"Status": "running"},
+                "Mounts": [
+                    {
+                        "Destination": "/etc/nginx/pools",
+                        "Source": audit.GATEWAY_POOLS_HOST_DIR,
+                        "RW": False,
+                    },
+                    {
+                        "Destination": "/etc/nginx/availability",
+                        "Source": audit.GATEWAY_AVAILABILITY_HOST_DIR,
+                        "RW": False,
+                    },
+                ],
+            }])
+        )
+        self.gateway_ready_flag_result = self.ok("PRESENT")
+        self.gateway_pool_result = self.ok(
+            "server 192.0.2.3:8080;\nserver 192.0.2.4:8080;"
+        )
+        self.gateway_nginx_result = self.ok(
+            "upstream staging_api { include /etc/nginx/pools/staging.inc; }\n"
+            "server {\n"
+            "  server_name api-staging.example.invalid;\n"
+            "  location / { proxy_pass http://staging_api; }\n"
+            "}\n"
+        )
+        self.api_1_inspect_result = self.ok(
+            json.dumps([{
+                "State": {"Status": "running"},
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "supportflow-staging",
+                        "com.docker.compose.service": "api-1",
+                    },
+                    "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+                },
+                "NetworkSettings": {
+                    "Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.3"}}
+                },
+            }])
+        )
+        self.api_2_inspect_result = self.ok(
+            json.dumps([{
+                "State": {"Status": "running"},
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": "supportflow-staging",
+                        "com.docker.compose.service": "api-2",
+                    },
+                    "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+                },
+                "NetworkSettings": {
+                    "Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.4"}}
+                },
+            }])
+        )
+        self.worker_inspect_result = self.ok(
+            json.dumps([{
+                "State": {"Status": "running"},
+                "Config": {
+                    "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+                },
+            }])
+        )
         self.commands = []
 
     def tearDown(self):
@@ -184,12 +250,27 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             return self.ai_result
         if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.CLAMAV_CONTAINER:
             return self.clamav_mount_result
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.GATEWAY_CONTAINER:
+            return self.gateway_inspect_result
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.API_1_CONTAINER:
+            return self.api_1_inspect_result
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.API_2_CONTAINER:
+            return self.api_2_inspect_result
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.WORKER_CONTAINER:
+            return self.worker_inspect_result
         if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.POSTGRES_CONTAINER:
             if argv[3] == "{{.State.Status}}":
                 return self.database_status_result
             return self.mount_result
         if argv[:2] == ["docker", "inspect"]:
             return self.database_status_result
+        if argv[:2] == ["docker", "exec"] and argv[2] == audit.GATEWAY_CONTAINER:
+            if argv[3:] == ["nginx", "-T"]:
+                return self.gateway_nginx_result
+            if "staging.ready" in argv[-1]:
+                return self.gateway_ready_flag_result
+            if "staging.inc" in argv[-1]:
+                return self.gateway_pool_result
         if argv[:2] == ["docker", "exec"]:
             if "IDENTITY|" in argv[-1]:
                 self.migrator_conn_argv = argv
@@ -885,7 +966,10 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(stopped["status"], "container_not_running")
         self.assertEqual(stopped["query_status"], "not_run")
         self.assertFalse(
-            any(argv[:2] == ["docker", "exec"] for argv, _ in self.commands[before:])
+            any(
+                argv[:2] == ["docker", "exec"] and audit.POSTGRES_CONTAINER in argv
+                for argv, _ in self.commands[before:]
+            )
         )
 
     def test_missing_volume_and_command_timeout_emit_only_classifications(self):
@@ -1013,6 +1097,436 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertIn("Verify read-only audit SQL against disposable PostgreSQL", ci)
         self.assertIn("test_staging_backend_audit_postgres.py", ci)
         self.assertIn("legacy-schema-upgrade-check:", ci)
+
+    def test_drift_diagnostics_classify_duplicates_syntax_gateway_pool_and_never_leak(self):
+        # 1. Duplicate keys: identical vs conflicting + malformed syntax classes + zero raw/hash leak.
+        env_path = self.base / "deploy" / ".env.staging"
+        app_conn_a = "Host=postgres;Database=servicedesk;Username=app;Password=placeholder-a"
+        app_conn_b = "Host=postgres;Database=servicedesk;Username=app;Password=placeholder-b"
+        mig_conn = "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=placeholder-m"
+        env_lines = [
+            line for line in valid_env_text().splitlines()
+            if not line.startswith(("APP_DATABASE_CONNECTION_STRING=", "MIGRATOR_DATABASE_CONNECTION_STRING="))
+        ]
+        env_lines.extend([
+            f"APP_DATABASE_CONNECTION_STRING={app_conn_a}",
+            f"APP_DATABASE_CONNECTION_STRING={app_conn_b}",
+            f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_conn}",
+            f'MIGRATOR_DATABASE_CONNECTION_STRING="{mig_conn}"',
+            "export EXTRA_FLAG=placeholder-export",
+            "\ufeffBOM_KEY=placeholder-bom",
+            "lowercase_key=placeholder-lower",
+            "yaml_like: placeholder-yaml",
+            "CONN_COLON: Host=postgres;Database=servicedesk",
+            "malformed-marker-0000",
+            "bad-ident=dummy-0000",
+            "UNKNOWN_DUP=placeholder-u1",
+            "UNKNOWN_DUP=placeholder-u2",
+        ])
+        env_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+        self.api_1_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-1"},
+                "Env": [f"Database__ConnectionString={app_conn_a}"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.10"}}},
+        }]))
+        self.api_2_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "other-project", "com.docker.compose.service": "api-2"},
+                "Env": [f"Database__ConnectionString={app_conn_b}"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.5"}}},
+        }]))
+        self.worker_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {"Env": ["Database__ConnectionString=placeholder-other-live"]},
+        }]))
+        self.ingress_result = self.ok(json.dumps([{
+            "IPAM": {"Config": [{"Subnet": "192.0.2.0/28", "IPRange": "192.0.2.8/29"}]},
+            "Containers": {
+                "gw": {"Name": audit.GATEWAY_CONTAINER, "IPv4Address": "192.0.2.2/28"},
+                "a1": {"Name": audit.API_1_CONTAINER, "IPv4Address": "192.0.2.10/28"},
+                "a2": {"Name": audit.API_2_CONTAINER, "IPv4Address": "192.0.2.5/28"},
+                "rogue": {"Name": "legacy-rogue-container", "IPv4Address": "192.0.2.3/28"},
+            },
+        }]))
+        self.gateway_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Mounts": [
+                {"Destination": "/etc/nginx/pools", "Source": "/opt/private-legacy-pools", "RW": False},
+                {"Destination": "/etc/nginx/availability", "Source": "/opt/private-legacy-avail", "RW": True},
+            ],
+        }]))
+        self.gateway_ready_flag_result = self.ok("MISSING")
+        self.gateway_pool_result = self.ok("server legacy-api-dns.internal:8080;")
+        self.gateway_nginx_result = self.ok(
+            "upstream staging_api { include /opt/private-other/staging.inc; }\n"
+            "server {\n"
+            "  server_name api-staging.example.invalid;\n"
+            "  location / { proxy_pass http://staging_api; }\n"
+            "}\n"
+        )
+        self.pool_file.unlink()
+
+        result = self.collect()
+        serialized = json.dumps(result)
+        self.assertLess(len(serialized.encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
+        self.assertTrue(audit.is_valid_audit_output(serialized, "partial"))
+        self.assertEqual(result["readiness_status"], "not_ready")
+
+        # Anti-leakage checks: zero values, hashes, paths, hostnames, IPs, CIDRs, container names, raw lines.
+        for forbidden in (
+            "placeholder-a", "placeholder-b", "placeholder-m",
+            "placeholder-export", "placeholder-bom", "placeholder-lower",
+            "placeholder-yaml", "dummy-0000", "placeholder-u1", "placeholder-u2",
+            "placeholder-other-live", "malformed-marker-0000",
+            "/opt/private-legacy-pools", "/opt/private-legacy-avail",
+            "/opt/private-other/staging.inc", "legacy-api-dns.internal",
+            "legacy-rogue-container", "other-project",
+            "192.0.2.", "/28", "/29",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+        dep = result["deploy_env"]
+        dup_status = dep["duplicate_key_status"]
+        self.assertFalse(dup_status["APP_DATABASE_CONNECTION_STRING"]["all_identical"])
+        self.assertFalse(dup_status["MIGRATOR_DATABASE_CONNECTION_STRING"]["all_identical"])
+        self.assertTrue(dup_status["MIGRATOR_DATABASE_CONNECTION_STRING"]["all_identical_unquoted"])
+        self.assertNotIn("UNKNOWN_DUP", dup_status)
+        self.assertEqual(dep["colon_syntax_key_count"], 1)
+        self.assertEqual(dep["malformed_line_classes"], {
+            "export_prefix": 1,
+            "invalid_key_syntax": 1,
+            "lowercase_or_mixed_key": 1,
+            "missing_equals": 1,
+            "utf8_bom_prefix": 1,
+            "yaml_colon_syntax": 1,
+        })
+        self.assertEqual(dep["malformed_compose_syntax_likely_count"], 4)
+
+        ing = result["ingress_network"]
+        self.assertTrue(ing["expected_ip_conflict"])
+        self.assertEqual(ing["unexpected_container_count"], 1)
+        self.assertEqual(ing["gateway"]["pools_mount_status"], "other_host_path_ro")
+        self.assertEqual(ing["gateway"]["availability_mount_status"], "other_host_path_rw")
+        self.assertEqual(ing["gateway"]["ready_flag_status"], "missing")
+        self.assertEqual(ing["gateway"]["pool_file_status"], "dns_upstream_entry")
+        self.assertEqual(ing["gateway"]["upstream_mode"], "pool_include_other")
+        self.assertEqual(ing["gateway"]["staging_proxy_mode"], "upstream_staging_api")
+        self.assertEqual(ing["api_replicas"]["api_1"]["ingress_offset_status"], "dynamic_upper_half")
+        self.assertTrue(ing["api_replicas"]["api_1"]["compose_labels_match"])
+        self.assertEqual(ing["api_replicas"]["api_2"]["ingress_offset_status"], "other_lower_half")
+        self.assertFalse(ing["api_replicas"]["api_2"]["compose_labels_match"])
+        self.assertTrue(ing["app_db_conn_matches_live"]["api_1"]["matched_any"])
+        self.assertEqual(ing["app_db_conn_matches_live"]["api_1"]["matched_count"], 1)
+        self.assertTrue(ing["app_db_conn_matches_live"]["api_2"]["matched_any"])
+        self.assertFalse(ing["app_db_conn_matches_live"]["worker"]["matched_any"])
+
+        # 2. Pure helper edge cases: nginx upstream modes, pool contents, offsets, and stderr redaction.
+        self.assertEqual(
+            audit._classify_nginx_staging_config(
+                "upstream staging_api { server legacy-dns:8080; } "
+                "server { server_name api-staging.example.invalid; location / { proxy_pass http://staging_api; } }"
+            ),
+            ("dns_upstream", "upstream_staging_api"),
+        )
+        self.assertEqual(
+            audit._classify_nginx_staging_config(
+                "upstream staging_api { server 192.0.2.9:8080; } "
+                "server { server_name api-staging.example.invalid; location / { proxy_pass http://192.0.2.9:8080; } }"
+            ),
+            ("static_ip_upstream", "direct_ip"),
+        )
+        self.assertEqual(
+            audit._classify_nginx_staging_config("server { server_name other.example.invalid; }"),
+            ("missing_upstream", "missing"),
+        )
+        self.assertEqual(
+            audit._classify_pool_contents("server 127.0.0.1:1;\n", ("192.0.2.3", "192.0.2.4"))[0],
+            "placeholder_closed",
+        )
+        net = audit.ipaddress.ip_network("192.0.2.0/28")
+        upper = list(net.subnets())[1]
+        self.assertEqual(audit._classify_ingress_offset("192.0.2.3", "192.0.2.3", net, upper), "expected_offset")
+        self.assertEqual(audit._classify_ingress_offset("192.0.2.9", "192.0.2.3", net, upper), "dynamic_upper_half")
+        self.assertEqual(audit._classify_ingress_offset("192.0.2.5", "192.0.2.3", net, upper), "other_lower_half")
+        self.assertEqual(audit._classify_ingress_offset("198.51.100.5", "192.0.2.3", net, upper), "outside_subnet")
+        self.assertEqual(audit._classify_ingress_offset("", "192.0.2.3", net, upper), "unattached")
+
+        # 3. Quoted-empty detection vs quoted spaces + valid KEY: value end-to-end through collect().
+        q_env = valid_env_text(SMTP_HOST='""', ALLOWED_ORIGIN="''", R2_BUCKET='"   "')
+        (self.base / "deploy" / ".env.staging").write_text(q_env, encoding="utf-8")
+        q_report, _ = audit._audit_deploy_env(self.base)
+        self.assertEqual(q_report["status"], "incomplete")
+        self.assertEqual(q_report["empty_required_keys"], ["ALLOWED_ORIGIN", "SMTP_HOST"])
+        self.assertNotIn("R2_BUCKET", q_report["empty_required_keys"])
+
+        # Valid uppercase KEY: value (including '=' in connection string and URL ':') works end-to-end.
+        colon_lines = []
+        for ln in valid_env_text().splitlines():
+            if ln.startswith("SMTP_HOST="):
+                colon_lines.append("SMTP_HOST: smtp.example.invalid")
+            elif ln.startswith("ALLOWED_ORIGIN="):
+                colon_lines.append("ALLOWED_ORIGIN: https://staging.example.invalid")
+            elif ln.startswith("APP_DATABASE_CONNECTION_STRING="):
+                colon_lines.append("APP_DATABASE_CONNECTION_STRING: fixture-val-app_database_connection_string")
+            elif ln.startswith("MIGRATOR_DATABASE_CONNECTION_STRING="):
+                colon_lines.append(
+                    "MIGRATOR_DATABASE_CONNECTION_STRING: "
+                    "Host=postgres;Port=5432;Database=servicedesk;"
+                    "Username=servicedesk_migrator;Password=fixture-mig-pw-0000"
+                )
+            else:
+                colon_lines.append(ln)
+        (self.base / "deploy" / ".env.staging").write_text("\n".join(colon_lines) + "\n", encoding="utf-8")
+        self.pool_file.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
+        self.ingress_result = self.ok(valid_ingress_json())
+        self.gateway_ready_flag_result = self.ok("PRESENT")
+        self.gateway_pool_result = self.ok("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;")
+        default_conf_for_colon = (ROOT / "nginx" / "conf.d" / "default.conf").read_text(encoding="utf-8")
+        self.gateway_nginx_result = self.ok("http {\n" + default_conf_for_colon + "\n}\n")
+        self.gateway_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Mounts": [
+                {"Destination": "/etc/nginx/pools", "Source": audit.GATEWAY_POOLS_HOST_DIR, "RW": False},
+                {"Destination": "/etc/nginx/availability", "Source": audit.GATEWAY_AVAILABILITY_HOST_DIR, "RW": False},
+            ],
+        }]))
+        self.api_1_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-1"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.3"}}},
+        }]))
+        self.api_2_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-2"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.4"}}},
+        }]))
+        self.worker_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {"Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"]},
+        }]))
+        colon_res = self.collect()
+        self.assertEqual(colon_res["deploy_env"]["status"], "ok")
+        self.assertEqual(colon_res["deploy_env"]["malformed_line_count"], 0)
+        self.assertEqual(colon_res["deploy_env"]["colon_syntax_key_count"], 4)
+        self.assertEqual(colon_res["deploy_env"]["missing_required_keys"], [])
+        self.assertEqual(colon_res["deploy_env"]["empty_required_keys"], [])
+        self.assertTrue(colon_res["migrator_connection"]["identity_verified"])
+        self.assertEqual(colon_res["status"], "complete")
+        self.assertEqual(colon_res["readiness_status"], "ready")
+
+        # Colon quoted-empty / blank / invalid dash key / duplicate mixed '=' and ':'.
+        colon_edge = [
+            ln for ln in valid_env_text().splitlines()
+            if not ln.startswith(("SMTP_HOST=", "ALLOWED_ORIGIN=", "R2_BUCKET=", "R2_ENDPOINT="))
+        ] + [
+            'SMTP_HOST: ""',
+            "ALLOWED_ORIGIN: ''",
+            "R2_BUCKET:",
+            'R2_ENDPOINT: "   "',
+            "API_1_IPV4: 192.0.2.9",
+            "BAD-DASH: dummy-0000",
+        ]
+        (self.base / "deploy" / ".env.staging").write_text("\n".join(colon_edge) + "\n", encoding="utf-8")
+        edge_res = self.collect()
+        self.assertEqual(edge_res["deploy_env"]["status"], "ambiguous")
+        self.assertEqual(edge_res["deploy_env"]["empty_required_keys"], ["ALLOWED_ORIGIN", "R2_BUCKET", "SMTP_HOST"])
+        self.assertNotIn("R2_ENDPOINT", edge_res["deploy_env"]["empty_required_keys"])
+        self.assertEqual(edge_res["deploy_env"]["duplicate_keys"], ["API_1_IPV4"])
+        self.assertFalse(edge_res["deploy_env"]["duplicate_key_status"]["API_1_IPV4"]["all_identical"])
+        self.assertEqual(edge_res["deploy_env"]["malformed_line_count"], 1)
+        self.assertEqual(edge_res["deploy_env"]["malformed_line_classes"], {"invalid_key_syntax": 1})
+        self.assertEqual(edge_res["readiness_status"], "not_ready")
+        self.assertNotIn("192.0.2.", json.dumps(edge_res))
+
+        # 4. Real repo NGINX config (standalone and wrapped in http {} like real nginx -T).
+        default_conf = (ROOT / "nginx" / "conf.d" / "default.conf").read_text(encoding="utf-8")
+        self.assertEqual(
+            audit._classify_nginx_staging_config(default_conf),
+            ("pool_include_contract", "upstream_staging_api"),
+        )
+        wrapped_nginx_t = (
+            "# configuration file /etc/nginx/nginx.conf:\n"
+            "http {\n"
+            "# configuration file /etc/nginx/conf.d/default.conf:\n"
+            + default_conf
+            + "\n}\n"
+        )
+        self.assertEqual(
+            audit._classify_nginx_staging_config(wrapped_nginx_t),
+            ("pool_include_contract", "upstream_staging_api"),
+        )
+        # Wrong upstream alias mapping (api-staging pointing to production_api).
+        head, sep, tail = default_conf.partition("server_name api-staging.")
+        self.assertTrue(sep)
+        wrong_map_conf = head + sep + tail.replace(
+            "proxy_pass http://staging_api;", "proxy_pass http://production_api;", 1
+        )
+        self.assertEqual(
+            audit._classify_nginx_staging_config(wrong_map_conf),
+            ("pool_include_contract", "wrong_upstream_alias"),
+        )
+        # Other pool include.
+        self.assertEqual(
+            audit._classify_nginx_staging_config(
+                "http { upstream staging_api { include /etc/other/staging.inc; } "
+                "server { server_name api-staging.example.invalid; location / { if ($a) { return 503; } proxy_pass http://staging_api; } } }"
+            ),
+            ("pool_include_other", "upstream_staging_api"),
+        )
+
+        # 5. Readiness fails closed on any broken gateway mount/upstream/proxy/flag/pool or API label.
+        self.pool_file.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
+        (self.base / "deploy" / ".env.staging").write_text(valid_env_text(), encoding="utf-8")
+        self.ingress_result = self.ok(valid_ingress_json())
+        self.gateway_ready_flag_result = self.ok("PRESENT")
+        self.gateway_pool_result = self.ok("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;")
+        self.gateway_nginx_result = self.ok(wrapped_nginx_t)
+        self.api_1_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-1"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.3"}}},
+        }]))
+        self.api_2_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-2"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.4"}}},
+        }]))
+        self.worker_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {"Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"]},
+        }]))
+        self.gateway_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Mounts": [
+                {"Destination": "/etc/nginx/pools", "Source": audit.GATEWAY_POOLS_HOST_DIR, "RW": False},
+                {"Destination": "/etc/nginx/availability", "Source": audit.GATEWAY_AVAILABILITY_HOST_DIR, "RW": False},
+            ],
+        }]))
+        baseline_ok = self.collect()
+        self.assertEqual(baseline_ok["status"], "complete")
+        self.assertEqual(baseline_ok["readiness_status"], "ready")
+        self.assertTrue(baseline_ok["ingress_network"]["gateway_contract_ok"])
+        self.assertTrue(baseline_ok["ingress_network"]["api_replicas_contract_ok"])
+
+        self.gateway_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Mounts": [
+                {"Destination": "/etc/nginx/pools", "Source": "/opt/wrong-pools", "RW": False},
+                {"Destination": "/etc/nginx/availability", "Source": audit.GATEWAY_AVAILABILITY_HOST_DIR, "RW": False},
+            ],
+        }]))
+        bad_mount = self.collect()
+        self.assertFalse(bad_mount["ingress_network"]["gateway_contract_ok"])
+        self.assertEqual(bad_mount["ingress_network"]["status"], "mismatch")
+        self.assertEqual(bad_mount["readiness_status"], "not_ready")
+        self.assertNotIn("/opt/wrong-pools", json.dumps(bad_mount))
+
+        # Restore mount, break upstream (wrong proxy mapping).
+        self.gateway_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Mounts": [
+                {"Destination": "/etc/nginx/pools", "Source": audit.GATEWAY_POOLS_HOST_DIR, "RW": False},
+                {"Destination": "/etc/nginx/availability", "Source": audit.GATEWAY_AVAILABILITY_HOST_DIR, "RW": False},
+            ],
+        }]))
+        self.gateway_nginx_result = self.ok(wrong_map_conf)
+        bad_proxy = self.collect()
+        self.assertFalse(bad_proxy["ingress_network"]["gateway_contract_ok"])
+        self.assertEqual(bad_proxy["ingress_network"]["gateway"]["staging_proxy_mode"], "wrong_upstream_alias")
+        self.assertEqual(bad_proxy["readiness_status"], "not_ready")
+
+        # Unavailable nginx -T marks evidence partial and readiness not_ready.
+        self.gateway_nginx_result = self.failed("nginx: stderr-marker-0000")
+        err_res = self.collect()
+        self.assertEqual(err_res["ingress_network"]["gateway"]["upstream_mode"], "unavailable")
+        self.assertEqual(err_res["ingress_network"]["evidence_status"], "partial")
+        self.assertEqual(err_res["status"], "partial")
+        self.assertEqual(err_res["readiness_status"], "not_ready")
+        self.assertNotIn("stderr-marker-0000", json.dumps(err_res))
+
+        # 6. Top-level evidence_status distinguishes inspect failure (partial) vs valid read mismatch (complete).
+        self.gateway_nginx_result = self.ok(wrapped_nginx_t)
+        self.api_1_inspect_result = self.failed("No such object: api-1-hidden")
+        api1_err = self.collect()
+        self.assertEqual(api1_err["ingress_network"]["evidence_status"], "partial")
+        self.assertEqual(api1_err["evidence_status"], "partial")
+        self.assertEqual(api1_err["status"], "partial")
+        self.assertEqual(api1_err["readiness_status"], "not_ready")
+        self.assertNotIn("api-1-hidden", json.dumps(api1_err))
+
+        # Restore api-1, fail api-2 inspect -> also partial.
+        self.api_1_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-1"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.3"}}},
+        }]))
+        self.api_2_inspect_result = self.failed("permission denied: api-2-hidden")
+        api2_err = self.collect()
+        self.assertEqual(api2_err["ingress_network"]["evidence_status"], "partial")
+        self.assertEqual(api2_err["evidence_status"], "partial")
+        self.assertEqual(api2_err["status"], "partial")
+        self.assertEqual(api2_err["readiness_status"], "not_ready")
+        self.assertNotIn("api-2-hidden", json.dumps(api2_err))
+
+        # Valid api-2 read with wrong Compose label -> evidence complete, status mismatch, readiness not_ready.
+        self.api_2_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "other-project", "com.docker.compose.service": "api-2"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.4"}}},
+        }]))
+        api2_mismatch = self.collect()
+        self.assertEqual(api2_mismatch["ingress_network"]["evidence_status"], "complete")
+        self.assertEqual(api2_mismatch["ingress_network"]["status"], "mismatch")
+        self.assertEqual(api2_mismatch["evidence_status"], "complete")
+        self.assertEqual(api2_mismatch["status"], "complete")
+        self.assertEqual(api2_mismatch["readiness_status"], "not_ready")
+
+        # Worker inspect failure -> partial and not_ready.
+        self.api_2_inspect_result = self.ok(json.dumps([{
+            "State": {"Status": "running"},
+            "Config": {
+                "Labels": {"com.docker.compose.project": "supportflow-staging", "com.docker.compose.service": "api-2"},
+                "Env": ["Database__ConnectionString=fixture-val-app_database_connection_string"],
+            },
+            "NetworkSettings": {"Networks": {audit.INGRESS_NETWORK: {"IPAddress": "192.0.2.4"}}},
+        }]))
+        self.worker_inspect_result = self.failed("No such object: worker-hidden")
+        worker_err = self.collect()
+        self.assertEqual(worker_err["ingress_network"]["evidence_status"], "partial")
+        self.assertEqual(worker_err["evidence_status"], "partial")
+        self.assertEqual(worker_err["status"], "partial")
+        self.assertEqual(worker_err["readiness_status"], "not_ready")
+        self.assertNotIn("worker-hidden", json.dumps(worker_err))
+
+        # Confirm no write or reload command was ever issued.
+        for argv, _ in self.commands:
+            self.assertNotIn("reload", argv)
+            self.assertNotIn("restart", argv)
+            self.assertNotIn("up", argv)
+            self.assertNotIn("rm", argv)
 
 
 if __name__ == "__main__":
