@@ -70,7 +70,7 @@ ARCHIVE_KEY="$BACKUP_PREFIX/$POSTGRES_DB/$BACKUP_ID.dump.age"
 MANIFEST_KEY="$ARCHIVE_KEY.manifest.json"
 
 echo "Creating PostgreSQL custom-format archive for database '$POSTGRES_DB'"
-docker exec -T "$POSTGRES_CONTAINER" pg_dump \
+docker exec "$POSTGRES_CONTAINER" pg_dump \
   -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner > "$DUMP_FILE"
 test -s "$DUMP_FILE"
 docker exec -i "$POSTGRES_CONTAINER" pg_restore --list < "$DUMP_FILE" >/dev/null

@@ -141,7 +141,7 @@ docker --context "$RESTORE_DOCKER_CONTEXT" exec -i "$RESTORE_POSTGRES_CONTAINER"
   pg_restore --list < "$DUMP_FILE" >/dev/null
 
 USER_TABLE_COUNT="$(
-  docker --context "$RESTORE_DOCKER_CONTEXT" exec -T "$RESTORE_POSTGRES_CONTAINER" \
+  docker --context "$RESTORE_DOCKER_CONTEXT" exec "$RESTORE_POSTGRES_CONTAINER" \
     psql -X -v ON_ERROR_STOP=1 -U "$RESTORE_POSTGRES_USER" -d "$RESTORE_POSTGRES_DB" -Atc \
     "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
 )"
@@ -156,7 +156,7 @@ docker --context "$RESTORE_DOCKER_CONTEXT" exec -i "$RESTORE_POSTGRES_CONTAINER"
     --single-transaction --exit-on-error --no-owner --no-privileges < "$DUMP_FILE"
 
 RESTORED_TABLE_COUNT="$(
-  docker --context "$RESTORE_DOCKER_CONTEXT" exec -T "$RESTORE_POSTGRES_CONTAINER" \
+  docker --context "$RESTORE_DOCKER_CONTEXT" exec "$RESTORE_POSTGRES_CONTAINER" \
     psql -X -v ON_ERROR_STOP=1 -U "$RESTORE_POSTGRES_USER" -d "$RESTORE_POSTGRES_DB" -Atc \
     "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
 )"

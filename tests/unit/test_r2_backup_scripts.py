@@ -1,8 +1,20 @@
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _write_exec(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 class R2BackupScriptTests(unittest.TestCase):
@@ -62,6 +74,265 @@ class R2BackupScriptTests(unittest.TestCase):
         self.assertNotIn("docker compose", self.restore)
         self.assertNotIn("down -v", self.restore)
         self.assertNotIn("docker rm", self.restore)
+
+    def test_scripts_never_pass_compose_only_dash_t_flag_to_docker_exec(self):
+        # Standard `docker exec` rejects `-T` (exit 125); only `docker compose exec` accepts `-T`.
+        pattern = re.compile(r"docker\b[^\n]*\bexec\s+(?:-[A-Za-z]*T\b|--no-tty\b)")
+        for name, text in (
+            ("backup_postgres_r2.sh", self.backup),
+            ("restore_postgres_r2_disposable.sh", self.restore),
+        ):
+            with self.subTest(script=name):
+                self.assertIsNone(pattern.search(text), f"{name} must not pass -T to docker exec")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "POSIX bash shim test")
+    def test_backup_and_restore_scripts_success_and_failure_paths_with_isolated_shims(self):
+        # Binary payload containing NUL, high byte, LF, and CRLF verifies no TTY mangling.
+        binary_dump = b"PGDMP\x00\x01\xff\x0a\x0dSYNTHETIC-ARCHIVE-PAYLOAD"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            store_dir = root / "r2"
+            work_dir = root / "work"
+            state_dir = root / "state"
+            for d in (bin_dir, store_dir, work_dir, state_dir):
+                d.mkdir(parents=True)
+            age_key = root / "fake-age.key"
+            age_key.write_text("FAKE-AGE-KEY-NOT-SECRET\n", encoding="utf-8")
+            docker_log = state_dir / "docker.log"
+            dump_src = state_dir / "dump.bin"
+            dump_src.write_bytes(binary_dump)
+            restored_out = state_dir / "restored.bin"
+
+            _write_exec(
+                bin_dir / "docker",
+                """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "${SHIM_STATE}/docker.log"
+# Strip optional --context <ctx> prefix.
+if [[ "${1:-}" == "--context" ]]; then
+  shift 2
+fi
+if [[ "${1:-}" == "context" && "${2:-}" == "show" ]]; then
+  echo "disposable-ci"
+  exit 0
+fi
+if [[ "${1:-}" != "exec" ]]; then
+  echo "unexpected docker command: $*" >&2
+  exit 99
+fi
+shift
+# Strictly mimic standard docker exec rejecting -T.
+if [[ "${1:-}" == "-T" ]]; then
+  echo "unknown shorthand flag: 'T' in -T" >&2
+  exit 125
+fi
+if [[ "${1:-}" == "-i" ]]; then
+  shift
+fi
+container="$1"
+shift
+cmd="$1"
+shift
+if [[ "$cmd" == "pg_dump" ]]; then
+  if [[ "${SHIM_DUMP_MODE:-ok}" == "empty" ]]; then
+    exit 0
+  elif [[ "${SHIM_DUMP_MODE:-ok}" == "fail" ]]; then
+    echo "pg_dump failed" >&2
+    exit 2
+  fi
+  cat "${SHIM_STATE}/dump.bin"
+  exit 0
+fi
+if [[ "$cmd" == "pg_restore" && "${1:-}" == "--list" ]]; then
+  data="$(cat | wc -c | tr -d ' ')"
+  if [[ "${SHIM_LIST_FAIL:-0}" == "1" || "$data" == "0" ]]; then
+    echo "pg_restore list failed" >&2
+    exit 1
+  fi
+  echo "TOC ok ($data bytes)"
+  exit 0
+fi
+if [[ "$cmd" == "pg_restore" ]]; then
+  cat > "${SHIM_STATE}/restored.bin"
+  if [[ "${SHIM_RESTORE_FAIL:-0}" == "1" ]]; then
+    echo "pg_restore failed" >&2
+    exit 3
+  fi
+  exit 0
+fi
+if [[ "$cmd" == "psql" ]]; then
+  if [[ "${SHIM_TABLE_QUERY_COUNT:-0}" == "0" ]]; then
+    count_file="${SHIM_STATE}/psql_calls"
+    n=0
+    [[ -f "$count_file" ]] && n="$(cat "$count_file")"
+    n=$((n + 1))
+    echo "$n" > "$count_file"
+    if [[ "$n" == "1" ]]; then
+      echo "${SHIM_INITIAL_TABLES:-0}"
+    else
+      echo "${SHIM_RESTORED_TABLES:-3}"
+    fi
+  fi
+  exit 0
+fi
+echo "unexpected docker exec cmd: $cmd $*" >&2
+exit 98
+""",
+            )
+
+            _write_exec(
+                bin_dir / "age",
+                """#!/usr/bin/env bash
+set -euo pipefail
+mode="encrypt"
+out=""
+src=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --decrypt) mode="decrypt"; shift ;;
+    --recipient|--identity) shift 2 ;;
+    --output) out="$2"; shift 2 ;;
+    *) src="$1"; shift ;;
+  esac
+done
+python3 - "$mode" "$src" "$out" <<'PY'
+import sys
+mode, src, out = sys.argv[1:]
+raw = open(src, "rb").read()
+marker = b"FAKE-AGE-V1:"
+if mode == "encrypt":
+    open(out, "wb").write(marker + raw)
+else:
+    if not raw.startswith(marker):
+        raise SystemExit("fake age decrypt failed")
+    open(out, "wb").write(raw[len(marker):])
+PY
+""",
+            )
+
+            _write_exec(
+                bin_dir / "aws",
+                """#!/usr/bin/env bash
+set -euo pipefail
+python3 - "$@" <<'PY'
+import os, shutil, sys
+store = os.environ["SHIM_R2"]
+args = sys.argv[1:]
+def strip_s3(uri):
+    assert uri.startswith("s3://"), uri
+    return os.path.join(store, uri[5:].replace("/", os.sep))
+if args[:2] == ["s3", "cp"]:
+    src, dst = args[2], args[3]
+    target = strip_s3(dst)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(src, target)
+    raise SystemExit(0)
+if args[:2] == ["s3api", "get-object"]:
+    bucket = args[args.index("--bucket") + 1]
+    key = args[args.index("--key") + 1]
+    out = args[-1]
+    src = os.path.join(store, bucket, key.replace("/", os.sep))
+    if not os.path.exists(src):
+        sys.stderr.write("NoSuchKey\\n")
+        raise SystemExit(254)
+    if os.environ.get("SHIM_CORRUPT_GET") == "1" and key.endswith(".dump.age"):
+        with open(src, "rb") as fh:
+            data = bytearray(fh.read())
+        data[-1] ^= 0xFF
+        open(out, "wb").write(data)
+    else:
+        shutil.copyfile(src, out)
+    raise SystemExit(0)
+sys.stderr.write(f"unexpected aws args: {args}\\n")
+raise SystemExit(97)
+PY
+""",
+            )
+
+            base_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "SHIM_STATE": str(state_dir),
+                "SHIM_R2": str(store_dir),
+                "POSTGRES_CONTAINER": "fake-pg-src",
+                "POSTGRES_USER": "servicedesk",
+                "POSTGRES_DB": "servicedesk",
+                "R2_ENDPOINT": "https://r2.example.invalid",
+                "R2_BACKUP_BUCKET": "fake-backup-bucket",
+                "AWS_ACCESS_KEY_ID": "fake-key-id",
+                "AWS_SECRET_ACCESS_KEY": "fake-secret-value",
+                "AGE_RECIPIENT": "age1fake000000000000000000000000000000000000000000000000000000",
+                "BACKUP_TMP_DIR": str(work_dir),
+                "VERIFY_TMP_DIR": str(work_dir),
+                "BACKUP_ID": "test-backup-001",
+            }
+
+            def run_script(script_name, extra_env=None):
+                env = dict(base_env)
+                if extra_env:
+                    env.update(extra_env)
+                return subprocess.run(
+                    ["bash", str(ROOT / "scripts" / script_name)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            # 1. Backup failure modes must never publish a manifest.
+            manifest_path = store_dir / "fake-backup-bucket/postgres/servicedesk/test-backup-001.dump.age.manifest.json"
+            for mode_name, extra in (
+                ("empty_dump", {"SHIM_DUMP_MODE": "empty"}),
+                ("failed_dump", {"SHIM_DUMP_MODE": "fail"}),
+                ("failed_toc", {"SHIM_LIST_FAIL": "1"}),
+                ("remote_sha_mismatch", {"SHIM_CORRUPT_GET": "1"}),
+            ):
+                with self.subTest(backup_failure=mode_name):
+                    proc = run_script("backup_postgres_r2.sh", extra)
+                    self.assertNotEqual(proc.returncode, 0, mode_name)
+                    self.assertFalse(manifest_path.exists(), f"manifest published on {mode_name}")
+
+            # 2. Backup success publishes manifest after round-trip SHA-256 check.
+            ok_backup = run_script("backup_postgres_r2.sh")
+            self.assertEqual(ok_backup.returncode, 0, ok_backup.stderr)
+            self.assertTrue(manifest_path.exists())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["plaintext"]["sizeBytes"], len(binary_dump))
+
+            restore_env = {
+                "RESTORE_TARGET_CONFIRMATION": "DISPOSABLE_TARGET_ONLY",
+                "RESTORE_DOCKER_CONTEXT": "disposable-ci",
+                "RESTORE_POSTGRES_CONTAINER": "fake-pg-dst",
+                "RESTORE_POSTGRES_USER": "servicedesk",
+                "RESTORE_POSTGRES_DB": "restore_test_ci",
+                "BACKUP_MANIFEST_KEY": "postgres/servicedesk/test-backup-001.dump.age.manifest.json",
+                "AGE_IDENTITY_FILE": str(age_key),
+            }
+
+            # 3. Restore failure modes refuse overwrite / corrupt archive / failed restore.
+            for mode_name, extra in (
+                ("missing_confirmation", {"RESTORE_TARGET_CONFIRMATION": "NOPE"}),
+                ("source_db_name_refused", {"RESTORE_POSTGRES_DB": "servicedesk"}),
+                ("non_empty_target", {"SHIM_INITIAL_TABLES": "1"}),
+                ("corrupt_remote_archive", {"SHIM_CORRUPT_GET": "1"}),
+                ("restore_exit_nonzero", {"SHIM_RESTORE_FAIL": "1"}),
+            ):
+                with self.subTest(restore_failure=mode_name):
+                    (state_dir / "psql_calls").unlink(missing_ok=True)
+                    restored_out.unlink(missing_ok=True)
+                    proc = run_script("restore_postgres_r2_disposable.sh", {**restore_env, **extra})
+                    self.assertNotEqual(proc.returncode, 0, mode_name)
+                    if mode_name != "restore_exit_nonzero":
+                        self.assertFalse(restored_out.exists(), mode_name)
+
+            # 4. Restore success preserves exact binary dump bytes and never invokes -T on docker exec.
+            (state_dir / "psql_calls").unlink(missing_ok=True)
+            restored_out.unlink(missing_ok=True)
+            ok_restore = run_script("restore_postgres_r2_disposable.sh", restore_env)
+            self.assertEqual(ok_restore.returncode, 0, ok_restore.stderr)
+            self.assertEqual(restored_out.read_bytes(), binary_dump)
+            self.assertNotIn("exec -T", docker_log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
