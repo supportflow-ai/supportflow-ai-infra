@@ -6,7 +6,12 @@ class WorkflowTests(unittest.TestCase):
         for name in ("production-backend-deploy", "staging-backend-deploy",
                      "production-ai-candidate", "staging-ai-candidate"):
             flow = Path(".github/workflows", name + ".yml").read_text(encoding="utf8")
-            self.assertIn("head_sha", flow)
+            if name == "staging-backend-deploy":
+                self.assertIn("scripts/wait_staging_ci.py", flow)
+                gate = Path("scripts/backend_release_gate.py").read_text(encoding="utf8")
+                self.assertIn('run.get("head_sha")', gate)
+            else:
+                self.assertIn("head_sha", flow)
             self.assertNotIn("send-command", flow)
             self.assertNotIn("DEPLOY_HOOK", flow)
         for name in ("production-deploy", "staging-release"):
