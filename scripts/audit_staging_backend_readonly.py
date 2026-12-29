@@ -1196,6 +1196,12 @@ def _all_bytes_equal(items):
 
 def _classify_duplicate_dsn_in_memory(raw_items):
     """Compare duplicate DSN occurrences purely in memory without DB probes, values, indices, or hashes."""
+    if not raw_items:
+        return {
+            "all_passwords_identical": None,
+            "non_auth_options_differ": None,
+            "duplicate_diff_class": "unparseable_candidate",
+        }
     unquoted_items = [_strip_matching_quotes(item) for item in raw_items]
     unquoted_bytes = [item.encode("utf-8") for item in unquoted_items]
     if _all_bytes_equal(unquoted_bytes):
@@ -2491,20 +2497,15 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
                 "MIGRATOR_DATABASE_CONNECTION_STRING", ()
             )
         )
-        candidate_verification, cand_evidence = _verify_migrator_candidates(
-            runner,
-            migrator_occurrences,
-            expected_database=audit_db_name,
-            env_values=env_values,
-            postgres_db_duplicated=bool((env_context or {}).get("postgres_db_duplicated")),
-        )
         migrator_connection = {
             "status": "ambiguous_connection_string",
-            "evidence_status": cand_evidence,
+            "evidence_status": "complete",
             "configured_user_is_migrator": False,
             "configured_db_matches_audit_db": False,
             "identity_verified": False,
-            "candidate_verification": candidate_verification,
+            "duplicate_classification": _classify_duplicate_dsn_in_memory(
+                migrator_occurrences
+            ),
         }
     else:
         migrator_connection = _audit_migrator_connection(

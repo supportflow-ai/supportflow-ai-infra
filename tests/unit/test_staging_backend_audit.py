@@ -1659,22 +1659,22 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(shared["shared_occurrence_match_count"], 1)
         self.assertEqual(shared["shared_distinct_value_match_count"], 1)
 
-        # Env conflict STILL blocks readiness and identity_verified stays False.
+        # Env conflict MUST NOT probe any migrator candidate; only classify in memory and block readiness.
+        self.assertEqual(cand_calls, [])
         self.assertEqual(res["deploy_env"]["status"], "ambiguous")
         self.assertEqual(res["migrator_connection"]["status"], "ambiguous_connection_string")
         self.assertFalse(res["migrator_connection"]["identity_verified"])
         self.assertEqual(res["migrator_connection"]["evidence_status"], "complete")
+        self.assertNotIn("candidate_verification", res["migrator_connection"])
+        self.assertEqual(
+            res["migrator_connection"]["duplicate_classification"],
+            {
+                "all_passwords_identical": False,
+                "non_auth_options_differ": False,
+                "duplicate_diff_class": "different_passwords",
+            },
+        )
         self.assertEqual(res["readiness_status"], "not_ready")
-
-        cv = res["migrator_connection"]["candidate_verification"]
-        self.assertEqual(cv["status"], "unique_verified")
-        self.assertTrue(cv["unique_verified"])
-        self.assertEqual(cv["occurrence_count"], 2)
-        self.assertEqual(cv["distinct_candidate_count"], 2)
-        self.assertEqual(cv["eligible_count"], 2)
-        self.assertEqual(cv["auth_failed_count"], 1)
-        self.assertEqual(cv["execution_error_count"], 0)
-        self.assertEqual(cv["verified_count"], 1)
 
         serialized = json.dumps(res)
         for forbidden in (
@@ -1683,9 +1683,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, serialized)
         self.assertNotIn("index", json.dumps(shared).lower())
-        self.assertNotIn("index", json.dumps(cv).lower())
+        self.assertNotIn("index", json.dumps(res["migrator_connection"]).lower())
         self.assertNotIn("hash", json.dumps(shared).lower())
-        self.assertNotIn("hash", json.dumps(cv).lower())
+        self.assertNotIn("hash", json.dumps(res["migrator_connection"]).lower())
         self.assertLessEqual(len(serialized.encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
 
         # 2. Split APP candidates across containers: per-container matched_count=1 but NO common candidate.
@@ -2054,6 +2054,120 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         _, metrics = audit.build_ssm_audit_parameters(script_bytes)
         self.assertLess(metrics["parameters_json_bytes"], audit.MAX_SSM_PARAMETERS_BYTES)
         self.assertLessEqual(len(json.dumps(self.collect()).encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
+
+    def test_collect_never_probes_migrator_on_duplicate_missing_or_invalid_dsn(self):
+        base_lines = [
+            ln for ln in valid_env_text().splitlines()
+            if not ln.startswith("MIGRATOR_DATABASE_CONNECTION_STRING=")
+        ]
+        mig_a = "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-a"
+        mig_b = "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-b"
+        mig_opt = f"{mig_a};Timeout=45"
+
+        cases = (
+            (
+                "duplicate_identical",
+                [f'MIGRATOR_DATABASE_CONNECTION_STRING="{mig_a}"', f"MIGRATOR_DATABASE_CONNECTION_STRING='{mig_a}'"],
+                "ambiguous_connection_string",
+                "identical_unquoted",
+            ),
+            (
+                "duplicate_different_passwords",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_b}"],
+                "ambiguous_connection_string",
+                "different_passwords",
+            ),
+            (
+                "duplicate_same_password_different_options",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_opt}"],
+                "ambiguous_connection_string",
+                "same_password_different_options",
+            ),
+            (
+                "duplicate_with_empty_occurrence",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", "MIGRATOR_DATABASE_CONNECTION_STRING="],
+                "ambiguous_connection_string",
+                "unparseable_candidate",
+            ),
+            (
+                "duplicate_with_invalid_occurrence",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", "MIGRATOR_DATABASE_CONNECTION_STRING=not-a-dsn"],
+                "ambiguous_connection_string",
+                "unparseable_candidate",
+            ),
+            (
+                "missing",
+                [],
+                "missing_connection_string",
+                None,
+            ),
+            (
+                "invalid_single",
+                ["MIGRATOR_DATABASE_CONNECTION_STRING=not-a-dsn"],
+                "invalid_connection_string",
+                None,
+            ),
+            (
+                "untrusted_host_single",
+                ["MIGRATOR_DATABASE_CONNECTION_STRING=Host=evil.invalid;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-a"],
+                "unexpected_host",
+                None,
+            ),
+        )
+
+        env_path = self.base / "deploy" / ".env.staging"
+        for name, mig_lines, expected_status, expected_diff_class in cases:
+            with self.subTest(case=name):
+                env_path.write_text("\n".join(base_lines + mig_lines) + "\n", encoding="utf-8")
+                probe_calls = []
+
+                def tracking_runner(argv, **kwargs):
+                    joined = " ".join(argv)
+                    if "PGPASSWORD" in joined or "CAND_IDENTITY|" in joined or "IDENTITY|" in joined:
+                        probe_calls.append((argv, kwargs.get("input", "")))
+                    return self.runner(argv, **kwargs)
+
+                with unittest.mock.patch.object(
+                    audit,
+                    "_verify_migrator_candidates",
+                    side_effect=AssertionError("_verify_migrator_candidates must not be called from collect"),
+                ):
+                    res = audit.collect(self.base, tracking_runner, pool_file=self.pool_file)
+
+                self.assertEqual(probe_calls, [], name)
+                mig_res = res["migrator_connection"]
+                self.assertEqual(mig_res["status"], expected_status, name)
+                self.assertFalse(mig_res["identity_verified"], name)
+                self.assertEqual(res["readiness_status"], "not_ready", name)
+                self.assertNotIn("candidate_verification", mig_res, name)
+                if expected_diff_class is not None:
+                    self.assertEqual(
+                        mig_res["duplicate_classification"]["duplicate_diff_class"],
+                        expected_diff_class,
+                        name,
+                    )
+                    self.assertEqual(mig_res["evidence_status"], "complete", name)
+                serialized = json.dumps(res)
+                for forbidden in ("probe-ban-a", "probe-ban-b", "evil.invalid", "not-a-dsn"):
+                    self.assertNotIn(forbidden, serialized, name)
+                self.assertNotIn("index", json.dumps(mig_res).lower(), name)
+                self.assertNotIn("hash", json.dumps(mig_res).lower(), name)
+
+        # Unique valid MIGRATOR_DATABASE_CONNECTION_STRING still verifies identity once with expected role.
+        env_path.write_text("\n".join(base_lines + [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}"]) + "\n", encoding="utf-8")
+        unique_calls = []
+
+        def unique_runner(argv, **kwargs):
+            joined = " ".join(argv)
+            if "PGPASSWORD" in joined or "IDENTITY|" in joined:
+                unique_calls.append(argv)
+            return self.runner(argv, **kwargs)
+
+        ok_res = audit.collect(self.base, unique_runner, pool_file=self.pool_file)
+        self.assertEqual(len(unique_calls), 1)
+        self.assertEqual(ok_res["migrator_connection"]["status"], "ok")
+        self.assertTrue(ok_res["migrator_connection"]["identity_verified"])
+        self.assertEqual(ok_res["readiness_status"], "ready")
 
 
 if __name__ == "__main__":
