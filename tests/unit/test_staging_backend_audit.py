@@ -83,6 +83,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         result = audit.collect(self.base, self.runner)
         self.assertEqual(result["target"], "staging")
         self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["evidence_status"], "complete")
+        self.assertEqual(result["readiness_status"], "ready")
         ai = result["ai_runtime"]
         self.assertEqual(ai["expected_digest"], "sha256:" + self.digest)
         self.assertEqual(ai["configured_digest"], "sha256:" + self.digest)
@@ -125,7 +127,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertIn("ROLLBACK;", sql)
         self.assertNotRegex(
             sql,
-            r"(?im)^\\s*(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\\b",
+            r"(?im)^\s*(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\b",
         )
         self.assertNotIn("SELECT *", sql.upper())
         self.assertNotIn("FROM public.articles", sql)
@@ -142,7 +144,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(result["postgres_volume"]["status"], "mount_read_only")
         self.assertEqual(result["postgres_volume"]["mount_status"], "mount_read_only")
         self.assertFalse(result["postgres_volume"]["mount_rw"])
-        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["readiness_status"], "not_ready")
 
     def test_missing_or_multiple_postgres_mounts_fail_closed(self):
         self.mount_result = self.ok("")
@@ -228,7 +231,10 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             'MIGRATIONS|[{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"}]'
         )
         result = audit.collect(self.base, self.runner)["database"]
-        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["query_status"], "ok")
+        self.assertEqual(result["evidence_status"], "complete")
+        self.assertEqual(result["readiness_status"], "not_ready")
         self.assertEqual(result["vector_status"], "not_installed")
         self.assertEqual(result["migration_history_status"], "missing_expected")
         self.assertEqual(
@@ -236,33 +242,53 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             set(audit.EXPECTED_MIGRATIONS[1:]),
         )
         self.assertEqual(len(result["migrations"]), 1)
+        collected = audit.collect(self.base, self.runner)
+        self.assertEqual(collected["status"], "complete")
+        self.assertEqual(collected["readiness_status"], "not_ready")
+        self.assertTrue(audit.is_valid_audit_output(json.dumps(collected), "complete"))
 
-    def test_missing_table_empty_history_and_product_version_mismatch_are_distinct(self):
+    def test_missing_table_empty_and_product_versions_do_not_conflate_readiness(self):
         self.db_result = self.ok("VECTOR|0.8.0\nMIGRATIONS|TABLE_MISSING")
         missing = audit.collect(self.base, self.runner)["database"]
+        self.assertEqual(missing["query_status"], "ok")
+        self.assertEqual(missing["evidence_status"], "complete")
         self.assertEqual(missing["migration_history_status"], "table_missing")
-        self.assertEqual(missing["status"], "incomplete")
+        self.assertEqual(missing["missing_expected_migrations"], sorted(audit.EXPECTED_MIGRATIONS))
+        self.assertEqual(missing["readiness_status"], "not_ready")
 
         self.db_result = self.ok(
             "VECTOR|0.8.0\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
         )
         empty = audit.collect(self.base, self.runner)["database"]
         self.assertEqual(empty["migration_history_status"], "empty")
-        self.assertEqual(empty["status"], "incomplete")
+        self.assertEqual(empty["missing_expected_migrations"], sorted(audit.EXPECTED_MIGRATIONS))
+        self.assertEqual(empty["readiness_status"], "not_ready")
 
         self.db_result = self.ok(
             "VECTOR|0.8.0\nMIGRATION_COUNT|3\n"
             "MIGRATIONS|["
             '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"9.0.11"},'
-            '{"migration_id":"20261226075240_AddKnowledgeIndexProfileHash","product_version":"10.0.16"},'
-            '{"migration_id":"20261226132240_AddArticleVersionVisibility","product_version":"10.0.16"}]'
+            '{"migration_id":"20261226075240_AddKnowledgeIndexProfileHash","product_version":"10.0.15"},'
+            '{"migration_id":"20261226132240_AddArticleVersionVisibility","product_version":"10.0.17"}]'
         )
-        version_mismatch = audit.collect(self.base, self.runner)["database"]
+        version_variants = audit.collect(self.base, self.runner)["database"]
+        self.assertEqual(version_variants["migration_history_status"], "complete")
+        self.assertEqual(version_variants["missing_expected_migrations"], [])
+        self.assertEqual(version_variants["product_versions"], ["10.0.15", "10.0.17", "9.0.11"])
+        self.assertEqual(version_variants["readiness_status"], "ready")
+
+        self.db_result = self.ok(
+            "VECTOR|0.8.0\nMIGRATION_COUNT|3\n"
+            'MIGRATIONS|[{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"9.0.11"}]'
+        )
+        partial = audit.collect(self.base, self.runner)["database"]
+        self.assertEqual(partial["migration_history_status"], "missing_expected")
         self.assertEqual(
-            version_mismatch["migration_history_status"],
-            "product_version_mismatch",
+            partial["missing_expected_migrations"],
+            sorted(audit.EXPECTED_MIGRATIONS[1:]),
         )
-        self.assertEqual(version_mismatch["status"], "incomplete")
+        self.assertEqual(partial["readiness_status"], "not_ready")
+
 
     def test_database_parser_rejects_duplicate_conflicting_and_unexpected_rows(self):
         cases = (
@@ -292,7 +318,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             "VECTOR|0.8.1-rc1+build.4\nMIGRATIONS|TABLE_MISSING"
         )
         self.assertEqual(accepted["vector_status"], "installed")
-        self.assertEqual(accepted["status"], "incomplete")
+        self.assertEqual(accepted["status"], "ok")
+        self.assertEqual(accepted["readiness_status"], "not_ready")
 
     def test_permission_authentication_timeout_and_stopped_container_are_classified(self):
         for stderr in (
@@ -302,8 +329,13 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ):
             with self.subTest(stderr=stderr):
                 self.db_result = self.failed(stderr)
-                result = audit.collect(self.base, self.runner)["database"]
+                collected = audit.collect(self.base, self.runner)
+                result = collected["database"]
+                self.assertEqual(collected["status"], "partial")
                 self.assertEqual(result["status"], "authentication_failed")
+                self.assertEqual(result["query_status"], "failed")
+                self.assertEqual(result["evidence_status"], "partial")
+                self.assertEqual(result["readiness_status"], "not_ready")
                 self.assertNotIn(stderr, json.dumps(result))
 
         self.db_result = self.failed("ERROR: 42501: permission denied for relation")
@@ -371,10 +403,30 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(symlink_result["status"], "incomplete")
 
     def test_ssm_output_requires_bounded_valid_staging_json(self):
-        complete = json.dumps({"target": "staging", "status": "complete"})
-        partial = json.dumps({"target": "staging", "status": "partial"})
+        complete = json.dumps(
+            {
+                "target": "staging",
+                "status": "complete",
+                "evidence_status": "complete",
+                "readiness_status": "not_ready",
+            }
+        )
+        partial = json.dumps(
+            {
+                "target": "staging",
+                "status": "partial",
+                "evidence_status": "partial",
+                "readiness_status": "not_ready",
+            }
+        )
         self.assertTrue(audit.is_valid_audit_output(complete, "complete"))
         self.assertTrue(audit.is_valid_audit_output(partial, "partial"))
+        self.assertFalse(
+            audit.is_valid_audit_output(
+                json.dumps({"target": "staging", "status": "complete"}),
+                "complete",
+            )
+        )
         self.assertFalse(audit.is_valid_audit_output("{", "complete"))
         self.assertFalse(
             audit.is_valid_audit_output(
@@ -412,6 +464,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("--timeout-seconds 60", workflow)
         self.assertIn("ssm_invocation_lookup_retryable", workflow)
+        self.assertIn("describe-instance-information", workflow)
+        self.assertIn("11d5960a326750d5838078e36cf38b85af677262", workflow)
+        self.assertIn("7474bc4690e29a8392af63c5b98e7449536d5c3a", workflow)
         self.assertIn("bash -c", workflow)
         self.assertIn("python3 -E -s -", workflow)
         self.assertIn("is_valid_audit_output", workflow)

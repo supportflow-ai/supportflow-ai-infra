@@ -29,7 +29,6 @@ VECTOR_VERSION = re.compile(
     r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
 )
 CREATED_AT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?$")
-EXPECTED_PRODUCT_VERSION = "10.0.16"
 EXPECTED_MIGRATIONS = (
     "20261219080424_AddKnowledgeRagVectorIndex",
     "20261226075240_AddKnowledgeIndexProfileHash",
@@ -94,6 +93,8 @@ def is_valid_audit_output(payload, expected_status):
         isinstance(result, dict)
         and result.get("target") == "staging"
         and result.get("status") == expected_status
+        and result.get("evidence_status") == expected_status
+        and result.get("readiness_status") in {"ready", "not_ready"}
     )
 
 
@@ -163,7 +164,11 @@ def _audit_ai(base, runner):
         expected = _image_digest(state.get("ai")) if isinstance(state, dict) else None
         state_status = "valid" if expected else "invalid"
 
-    result = {"state_status": state_status, "state_sha256": state_hash}
+    result = {
+        "state_status": state_status,
+        "state_sha256": state_hash,
+        "evidence_status": "partial",
+    }
     if expected:
         result["expected_digest"] = expected
 
@@ -279,6 +284,9 @@ def _audit_ai(base, runner):
         and repository_digest_matches_state
         else "incomplete"
     )
+    result["evidence_status"] = (
+        "complete" if state_status == "valid" and image_inspect_error is None else "partial"
+    )
     return result
 
 
@@ -304,7 +312,7 @@ def _audit_postgres_volume(runner):
         ],
         runner,
     )
-    result = {"status": "ok"}
+    result = {"status": "ok", "evidence_status": "partial"}
     if volume_error:
         result["status"] = volume_error
     else:
@@ -355,10 +363,23 @@ def _audit_postgres_volume(runner):
             result["status"] = "mount_mismatch"
         elif not mount_rw:
             result["status"] = "mount_read_only"
+    result["evidence_status"] = (
+        "complete"
+        if result.get("name") == POSTGRES_VOLUME and "mount_destination" in result
+        else "partial"
+    )
     return result
 
 
 def _parse_database_output(stdout):
+    def invalid_metadata():
+        return {
+            "status": "invalid_database_metadata",
+            "query_status": "ok",
+            "evidence_status": "failed",
+            "readiness_status": "not_ready",
+        }
+
     records = {}
     for line in stdout.splitlines():
         if line.startswith("VECTOR|"):
@@ -368,13 +389,13 @@ def _parse_database_output(stdout):
         elif line.startswith("MIGRATIONS|"):
             key = "migrations"
         else:
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
         if key in records:
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
         records[key] = line.partition("|")[2]
 
     if "vector" not in records or "migrations" not in records:
-        return {"status": "invalid_database_metadata"}
+        return invalid_metadata()
 
     vector_version = records["vector"]
     if vector_version == "NOT_INSTALLED":
@@ -382,81 +403,76 @@ def _parse_database_output(stdout):
     elif VECTOR_VERSION.fullmatch(vector_version):
         vector_status = "installed"
     else:
-        return {"status": "invalid_database_metadata"}
+        return invalid_metadata()
 
     expected = set(EXPECTED_MIGRATIONS)
     if records["migrations"] == "TABLE_MISSING":
         if "migration_count" in records:
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
         history_status = "table_missing"
         migration_count = None
         migrations = []
         missing_expected = sorted(expected)
-        version_mismatch = []
     else:
         if (
             "migration_count" not in records
             or not re.fullmatch(r"[0-9]{1,19}", records["migration_count"])
         ):
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
         migration_count = int(records["migration_count"])
         try:
             rows = json.loads(records["migrations"])
         except json.JSONDecodeError:
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
         if not isinstance(rows, list):
-            return {"status": "invalid_database_metadata"}
+            return invalid_metadata()
 
         migrations = []
         seen = set()
-        version_mismatch = []
         for row in rows:
             if not isinstance(row, dict):
-                return {"status": "invalid_database_metadata"}
+                return invalid_metadata()
             migration_id = row.get("migration_id")
             product_version = row.get("product_version")
             if not isinstance(migration_id, str) or not MIGRATION_ID.fullmatch(migration_id):
-                return {"status": "invalid_database_metadata"}
+                return invalid_metadata()
             if migration_id not in expected or migration_id in seen:
-                return {"status": "invalid_database_metadata"}
+                return invalid_metadata()
             if not isinstance(product_version, str) or not PRODUCT_VERSION.fullmatch(product_version):
-                return {"status": "invalid_database_metadata"}
+                return invalid_metadata()
             seen.add(migration_id)
             migrations.append(
                 {"migration_id": migration_id, "product_version": product_version}
             )
-            if product_version != EXPECTED_PRODUCT_VERSION:
-                version_mismatch.append(migration_id)
 
         missing_expected = sorted(expected - seen)
         if migration_count < len(seen):
-            return {"status": "invalid_database_metadata"}
-        if version_mismatch:
-            history_status = "product_version_mismatch"
-        elif migration_count == 0:
+            return invalid_metadata()
+        if migration_count == 0:
             history_status = "empty"
         elif missing_expected:
             history_status = "missing_expected"
         else:
             history_status = "complete"
 
+    readiness_status = (
+        "ready"
+        if vector_status == "installed" and history_status == "complete"
+        else "not_ready"
+    )
     result = {
+        "status": "ok",
         "query_status": "ok",
-        "status": (
-            "ok"
-            if vector_status == "installed"
-            and history_status == "complete"
-            else "incomplete"
-        ),
+        "evidence_status": "complete",
+        "readiness_status": readiness_status,
         "vector_status": vector_status,
         "migration_history_status": history_status,
         "expected_migrations": list(EXPECTED_MIGRATIONS),
         "missing_expected_migrations": missing_expected,
         "migration_count": migration_count,
         "migrations": migrations,
+        "product_versions": sorted({row["product_version"] for row in migrations}),
     }
-    if version_mismatch:
-        result["product_version_mismatch"] = version_mismatch
     if vector_status == "installed":
         result["vector_version"] = vector_version
     return result
@@ -468,9 +484,19 @@ def _audit_database(runner, container=POSTGRES_CONTAINER):
         runner,
     )
     if container_error:
-        return {"status": container_error, "query_status": "not_run"}
+        return {
+            "status": container_error,
+            "query_status": "not_run",
+            "evidence_status": "partial",
+            "readiness_status": "not_ready",
+        }
     if container_status != "running":
-        return {"status": "container_not_running", "query_status": "not_run"}
+        return {
+            "status": "container_not_running",
+            "query_status": "not_run",
+            "evidence_status": "partial",
+            "readiness_status": "not_ready",
+        }
 
     command = [
         "docker",
@@ -483,7 +509,12 @@ def _audit_database(runner, container=POSTGRES_CONTAINER):
     ]
     stdout, error = _call(command, runner, input_text=READ_ONLY_SQL, timeout=10)
     if error:
-        return {"status": error, "query_status": "failed"}
+        return {
+            "status": error,
+            "query_status": "failed",
+            "evidence_status": "partial",
+            "readiness_status": "not_ready",
+        }
     return _parse_database_output(stdout)
 
 
@@ -491,15 +522,22 @@ def collect(base=BASE, runner=subprocess.run):
     ai = _audit_ai(base, runner)
     postgres_volume = _audit_postgres_volume(runner)
     database = _audit_database(runner)
-    complete = (
+    evidence_complete = all(
+        component.get("evidence_status") == "complete"
+        for component in (ai, postgres_volume, database)
+    )
+    readiness = (
         ai.get("status") == "ok"
         and postgres_volume.get("status") == "ok"
         and postgres_volume.get("mount_status") == "ok"
-        and database.get("status") == "ok"
+        and database.get("readiness_status") == "ready"
     )
+    collection_status = "complete" if evidence_complete else "partial"
     return {
         "target": "staging",
-        "status": "complete" if complete else "partial",
+        "status": collection_status,
+        "evidence_status": collection_status,
+        "readiness_status": "ready" if readiness else "not_ready",
         "ai_runtime": ai,
         "postgres_volume": postgres_volume,
         "database": database,
