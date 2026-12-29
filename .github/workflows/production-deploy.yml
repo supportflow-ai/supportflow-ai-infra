@@ -93,9 +93,14 @@ jobs:
           rid = os.environ.get("INPUT_RELEASE_ID", "").strip()
           mapping = {}
           if rid:
-              if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
+              if ".." in rid or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", rid):
                   raise SystemExit("release_id không hợp lệ.")
-              manifest_path = pathlib.Path("releases") / rid / "release.json"
+              releases_root = pathlib.Path("releases").resolve()
+              manifest_path = (releases_root / rid / "release.json").resolve()
+              try:
+                  manifest_path.relative_to(releases_root)
+              except ValueError:
+                  raise SystemExit("release_id không hợp lệ.")
               if not manifest_path.is_file():
                   raise SystemExit(f"Không tìm thấy {manifest_path}.")
               manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -110,7 +115,7 @@ jobs:
 
           for image in ("servicedesk-api", "servicedesk-worker", "servicedesk-database", "ai-service"):
               ref = mapping.get(image, "")
-              if not re.fullmatch(rf"ghcr\\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
+              if not re.fullmatch(rf"ghcr\.io/supportflow-ai/{re.escape(image)}@sha256:[0-9a-f]{{64}}", ref):
                   raise SystemExit(f"Digest bất biến không hợp lệ cho {image}: {ref}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -133,10 +138,15 @@ jobs:
           API_IMAGE: ${{ steps.resolve.outputs.api_image }}
           WORKER_IMAGE: ${{ steps.resolve.outputs.worker_image }}
           DATABASE_IMAGE: ${{ steps.resolve.outputs.database_image }}
+          AI_IMAGE: ${{ steps.resolve.outputs.ai_image }}
         shell: bash
         run: |
           set -euo pipefail
-          for ref in "${API_IMAGE}" "${WORKER_IMAGE}" "${DATABASE_IMAGE}"; do
+          for ref in "${API_IMAGE}" "${WORKER_IMAGE}" "${DATABASE_IMAGE}" "${AI_IMAGE}"; do
+            if [[ -z "${ref}" ]]; then
+              echo "::error::Missing immutable image reference for GHCR verification."
+              exit 1
+            fi
             docker buildx imagetools inspect "${ref}" >/dev/null
             echo "Verified GHCR digest: ${ref}"
           done
@@ -147,6 +157,7 @@ jobs:
           API_IMAGE: ${{ steps.resolve.outputs.api_image }}
           WORKER_IMAGE: ${{ steps.resolve.outputs.worker_image }}
           DATABASE_IMAGE: ${{ steps.resolve.outputs.database_image }}
+          AI_IMAGE: ${{ steps.resolve.outputs.ai_image }}
         shell: bash
         run: |
           {
@@ -155,6 +166,7 @@ jobs:
             echo "- API: \`${API_IMAGE}\`"
             echo "- Worker: \`${WORKER_IMAGE}\`"
             echo "- Database/Migrator: \`${DATABASE_IMAGE}\`"
+            echo "- AI Service: \`${AI_IMAGE}\`"
             if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
               echo "- Trạng thái: **Đang chờ phê duyệt triển khai.** Để triển khai lên Production, chạy \`workflow_dispatch\` trên nhánh \`main\` với \`confirm_production=DEPLOY-PRODUCTION\`."
             fi
@@ -163,7 +175,7 @@ jobs:
   production-approval:
     name: Production Approval Gate
     needs: prepare-and-validate
-    if: github.event_name == 'workflow_dispatch' && inputs.confirm_production == 'DEPLOY-PRODUCTION' && inputs.skip_ec2_deploy != true
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_production == 'DEPLOY-PRODUCTION' && inputs.skip_ec2_deploy != true
     runs-on: ubuntu-latest
     environment: production
     permissions: {}
@@ -180,6 +192,7 @@ jobs:
   deploy-production-ec2:
     name: Deploy immutable Production release to EC2 via SSM
     needs: [prepare-and-validate, production-approval]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_production == 'DEPLOY-PRODUCTION' && inputs.skip_ec2_deploy != true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

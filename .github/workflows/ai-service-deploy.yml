@@ -7,6 +7,11 @@ on:
         description: 'Exact AI Service main commit whose CI and image must be verified'
         type: string
         required: true
+      confirm_ai_production:
+        description: 'Nhập chính xác DEPLOY-PRODUCTION-AI để phê duyệt triển khai AI Runtime Production'
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -17,6 +22,7 @@ concurrency:
 jobs:
   validate-candidate:
     name: Verify AI CI and immutable runtime image
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -111,13 +117,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             echo "## AI Runtime Production candidate"
-            echo "- Source: `supportflow-ai/ai-service@$SOURCE_SHA`"
-            echo "- Release: `$RELEASE_ID`"
-            echo "- Immutable image: `$AI_IMAGE`"
+            echo "- Source: \`supportflow-ai/ai-service@$SOURCE_SHA\`"
+            echo "- Release: \`$RELEASE_ID\`"
+            echo "- Immutable image: \`$AI_IMAGE\`"
             echo "- Scope: AI Runtime only; Backend containers and database are not changed."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Runtime smoke: Production Rule classifier and local embedding must both work
+      - name: "Runtime smoke: Production Rule classifier and local embedding must both work"
         env:
           AI_IMAGE: ${{ steps.resolve.outputs.ai_image }}
           AI_TOKEN: ci-only-${{ github.run_id }}-synthetic-token-012345678901234567890
@@ -194,6 +200,7 @@ jobs:
   deploy-shared-ai:
     name: Deploy AI Runtime after independent Production approval
     needs: validate-candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_ai_production == 'DEPLOY-PRODUCTION-AI'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
