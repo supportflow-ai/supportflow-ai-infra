@@ -175,6 +175,151 @@ def _target_tables_sql_expr():
     return "json_build_object(" + ", ".join(entries) + ")::text"
 
 
+def _history_acl_sql_expr():
+    hist_exists = "to_regclass('public.\"__EFMigrationsHistory\"') IS NOT NULL"
+    app_exists = "EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')"
+    guard = f"({hist_exists} AND {app_exists})"
+    parts = [
+        f"'checked', {guard}",
+        (
+            f"'acl_readable', CASE WHEN NOT {guard} THEN false "
+            "ELSE EXISTS (SELECT 1 FROM pg_class c "
+            "WHERE c.oid = to_regclass('public.\"__EFMigrationsHistory\"')) END"
+        ),
+        (
+            f"'app_is_owner', CASE WHEN NOT {guard} THEN false "
+            "ELSE COALESCE((SELECT c.relowner = r.oid FROM pg_class c "
+            "JOIN pg_roles r ON r.rolname = 'servicedesk_app' "
+            "WHERE c.oid = to_regclass('public.\"__EFMigrationsHistory\"')), false) END"
+        ),
+    ]
+    for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+        key = priv.lower()
+        parts.append(
+            f"'app_{key}', CASE WHEN NOT {guard} THEN false "
+            f"ELSE has_table_privilege('servicedesk_app'::name, 'public.\"__EFMigrationsHistory\"'::text, '{priv}'::text) END"
+        )
+        parts.append(
+            f"'direct_app_{key}', CASE WHEN NOT {guard} THEN false "
+            "ELSE EXISTS ("
+            "SELECT 1 FROM ("
+            "SELECT c.relacl FROM pg_class c "
+            "WHERE c.oid = to_regclass('public.\"__EFMigrationsHistory\"') AND c.relacl IS NOT NULL "
+            "OFFSET 0"
+            ") h "
+            "CROSS JOIN LATERAL aclexplode(h.relacl) a "
+            "JOIN pg_roles r ON r.rolname = 'servicedesk_app' "
+            f"WHERE a.grantee = r.oid AND a.privilege_type = '{priv}') END"
+        )
+        parts.append(
+            f"'public_{key}', CASE WHEN NOT {guard} THEN false "
+            "ELSE EXISTS ("
+            "SELECT 1 FROM ("
+            "SELECT c.relacl FROM pg_class c "
+            "WHERE c.oid = to_regclass('public.\"__EFMigrationsHistory\"') AND c.relacl IS NOT NULL "
+            "OFFSET 0"
+            ") h "
+            "CROSS JOIN LATERAL aclexplode(h.relacl) a "
+            f"WHERE a.grantee = 0::oid AND a.privilege_type = '{priv}') END"
+        )
+    return "json_build_object(" + ", ".join(parts) + ")::text"
+
+
+def _evaluate_history_table_isolation(raw_json, app_role):
+    """Classify CRUD privilege bits and finite grant source for __EFMigrationsHistory without raw ACLs."""
+    bool_fields = (
+        "checked",
+        "acl_readable",
+        "app_is_owner",
+        "app_select",
+        "app_insert",
+        "app_update",
+        "app_delete",
+        "direct_app_select",
+        "direct_app_insert",
+        "direct_app_update",
+        "direct_app_delete",
+        "public_select",
+        "public_insert",
+        "public_update",
+        "public_delete",
+    )
+    if raw_json is None:
+        if not app_role["object_privileges_checked"] or not app_role["exists"]:
+            return {
+                "checked": False,
+                "evidence_status": "complete",
+                "grant_source": "not_checked",
+                **{f: False for f in bool_fields[1:]},
+            }, True
+        return {
+            "checked": False,
+            "evidence_status": "partial",
+            "grant_source": "unknown_or_other",
+            **{f: False for f in bool_fields[1:]},
+        }, True
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None, False
+    if not isinstance(parsed, dict) or set(parsed) != set(bool_fields):
+        return None, False
+    if not all(isinstance(parsed[f], bool) for f in bool_fields):
+        return None, False
+
+    item = {f: parsed[f] for f in bool_fields}
+    if not item["checked"]:
+        if app_role["object_privileges_checked"] and app_role["exists"]:
+            item["evidence_status"] = "partial"
+            item["grant_source"] = "unknown_or_other"
+        else:
+            item["evidence_status"] = "complete"
+            item["grant_source"] = "not_checked"
+        return item, True
+
+    if not item["acl_readable"]:
+        item["evidence_status"] = "partial"
+        item["grant_source"] = "unknown_or_other"
+        return item, True
+
+    eff_flags = (
+        (item["app_select"], item["direct_app_select"], item["public_select"]),
+        (item["app_insert"], item["direct_app_insert"], item["public_insert"]),
+        (item["app_update"], item["direct_app_update"], item["public_update"]),
+        (item["app_delete"], item["direct_app_delete"], item["public_delete"]),
+    )
+    effective_any = any(eff for eff, _, _ in eff_flags)
+    if effective_any == app_role["history_table_isolated"]:
+        item["evidence_status"] = "partial"
+        item["grant_source"] = "unknown_or_other"
+        return item, True
+
+    if not effective_any:
+        item["evidence_status"] = "complete"
+        item["grant_source"] = "none"
+        return item, True
+
+    direct_any = any(d for _, d, _ in eff_flags)
+    public_any = any(p for _, _, p in eff_flags)
+    uncovered = any(eff and not (d or p) for eff, d, p in eff_flags)
+    if item["app_is_owner"] or uncovered:
+        item["evidence_status"] = "partial"
+        item["grant_source"] = "unknown_or_other"
+    elif direct_any and public_any:
+        item["evidence_status"] = "complete"
+        item["grant_source"] = "direct_app_and_public"
+    elif direct_any:
+        item["evidence_status"] = "complete"
+        item["grant_source"] = "direct_app"
+    elif public_any:
+        item["evidence_status"] = "complete"
+        item["grant_source"] = "public_role"
+    else:
+        item["evidence_status"] = "partial"
+        item["grant_source"] = "unknown_or_other"
+    return item, True
+
+
 READ_ONLY_SQL = """BEGIN READ ONLY;
 SET LOCAL statement_timeout = '3s';
 SELECT 'AUDIT_DB|' || current_database();
@@ -327,6 +472,7 @@ SELECT 'APP_ROLE|' || json_build_object(
                 AND NOT has_function_privilege('servicedesk_app'::name, p.oid, 'EXECUTE'::text))
         END
 )::text;
+SELECT 'HISTORY_ACL|' || """ + _history_acl_sql_expr() + """;
 SELECT 'TARGET_TABLES|' || """ + _target_tables_sql_expr() + """;
 SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS history_exists \\gset
 \\if :history_exists
@@ -751,6 +897,8 @@ def _parse_database_output_with_context(stdout):
             key = "migrator_role"
         elif line.startswith("APP_ROLE|"):
             key = "app_role"
+        elif line.startswith("HISTORY_ACL|"):
+            key = "history_acl"
         elif line.startswith("TARGET_TABLES|"):
             key = "target_tables"
         elif line.startswith("MIGRATION_COUNT|"):
@@ -885,6 +1033,12 @@ def _parse_database_output_with_context(stdout):
     else:
         app_object_privileges_ok = True
     app_role_ready = app_role_attributes_ok and app_object_privileges_ok
+
+    history_table_isolation, history_acl_valid = _evaluate_history_table_isolation(
+        records.get("history_acl"), app_role
+    )
+    if not history_acl_valid:
+        return invalid_metadata()
 
     try:
         tables_raw = json.loads(records["target_tables"])
@@ -1033,10 +1187,15 @@ def _parse_database_output_with_context(stdout):
         if bootstrap_prerequisites_ready and schema_migrated and app_role_ready
         else "not_ready"
     )
+    db_evidence_status = (
+        "partial"
+        if history_table_isolation["evidence_status"] == "partial"
+        else "complete"
+    )
     result = {
         "status": "ok",
         "query_status": "ok",
-        "evidence_status": "complete",
+        "evidence_status": db_evidence_status,
         "target_table_phase": target_table_phase,
         "bootstrap_prerequisites_ready": bootstrap_prerequisites_ready,
         "schema_migrated": schema_migrated,
@@ -1053,6 +1212,7 @@ def _parse_database_output_with_context(stdout):
         "app_role_attributes_ok": app_role_attributes_ok,
         "app_object_privileges_ok": app_object_privileges_ok,
         "app_role_ready": app_role_ready,
+        "history_table_isolation": history_table_isolation,
         "target_tables": target_tables,
         "target_tables_ready": target_tables_ready,
         "missing_required_target_tables": missing_required_target_tables,
