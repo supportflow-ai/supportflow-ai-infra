@@ -123,10 +123,10 @@ services:
       Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
-      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
-      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
     healthcheck:
       test:
       - CMD-SHELL
@@ -189,10 +189,10 @@ services:
       Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
-      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
-      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
     healthcheck:
       test:
       - CMD-SHELL
@@ -243,10 +243,10 @@ services:
       Attachments__MalwareScanning__Port: "3310"
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
-      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
-      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:-}
     depends_on:
       seed-roles:
         condition: service_completed_successfully
