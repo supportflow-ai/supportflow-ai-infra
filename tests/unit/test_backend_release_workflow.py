@@ -168,14 +168,25 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('"previous_web": baseline.get("web") if baseline else None', payload)
         self.assertNotIn('Backend-only deployment requires an existing release with verified Web metadata', payload)
 
-    def test_backend_ack_checks_active_ai_runtime_and_web_health(self):
+    def test_backend_ack_keeps_staging_ai_gate_but_allows_production_ai_deferred(self):
         ack = (ROOT / "scripts/ack_backend_release.py").read_text()
+        self.assertIn('if args.project == "staging" or ready.get("ai") is not None:', ack)
         self.assertIn("supportflow-staging-ai-runtime", ack)
         self.assertIn("supportflow-production-ai-runtime", ack)
-        self.assertIn("supportflow-staging-ai-network", ack)
-        self.assertIn("supportflow-production-ai-network", ack)
         self.assertIn("urllib.request.urlopen", ack)
         self.assertIn("deliver(job, proof)", ack)
+
+    def test_production_backend_can_bootstrap_without_ai_runtime(self):
+        compose = (ROOT / "deploy/compose.release.yml").read_text()
+        release_host = (ROOT / "scripts/release_host.py").read_text()
+        deploy_ssm = (ROOT / "scripts/deploy_backend_release_ssm.py").read_text()
+        self.assertEqual(compose.count("${AI_S2S_BEARER_TOKEN:-}"), 6)
+        self.assertIn("env['Ai__Enabled']=='false' and env['KnowledgeIndex__Enabled']=='false'", release_host)
+        self.assertIn("elif production_ai_enabled:", release_host)
+        self.assertIn("active_ai_image = None", release_host)
+        self.assertIn("docker", release_host)
+        self.assertIn("if [ {q(target)} = staging ]; then", deploy_ssm)
+        self.assertNotIn("Independent AI Production runtime did not become healthy", deploy_ssm)
 
 
 if __name__ == "__main__":
