@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +35,34 @@ def migrator_role_line(**overrides):
     }
     data.update(overrides)
     return "MIGRATOR_ROLE|" + json.dumps(data)
+
+
+def app_role_line(**overrides):
+    data = {
+        "exists": True,
+        "login_ok": True,
+        "no_super": True,
+        "no_createdb": True,
+        "no_createrole": True,
+        "no_inherit": True,
+        "no_replication": True,
+        "no_bypassrls": True,
+        "no_memberships": True,
+        "db_connect": True,
+        "no_db_create": True,
+        "no_db_temp": True,
+        "public_schema_usage": True,
+        "no_public_schema_create": True,
+        "object_privileges_checked": True,
+        "history_table_isolated": True,
+        "missing_crud_table_count": 0,
+        "forbidden_table_priv_count": 0,
+        "missing_seq_priv_count": 0,
+        "forbidden_seq_update_count": 0,
+        "missing_fn_execute_count": 0,
+    }
+    data.update(overrides)
+    return "APP_ROLE|" + json.dumps(data)
 
 
 def immutable_unaccent_line(**overrides):
@@ -152,6 +181,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             "UNACCENT|1.1|public\n"
             f"{immutable_unaccent_line()}\n"
             f"{migrator_role_line()}\n"
+            f"{app_role_line()}\n"
             f"{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -478,6 +508,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             "UNACCENT|NOT_INSTALLED\n"
             f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
             f"{migrator_role_line()}\n"
+            f"{app_role_line()}\n"
             f"{target_tables_line(**legacy_tables)}\n"
             "MIGRATION_COUNT|22\n"
             f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
@@ -514,7 +545,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         tables_none = target_tables_line(all_exists=False)
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm_absent}\n"
-            f"{migrator_role_line()}\n{tables_none}\nMIGRATIONS|TABLE_MISSING"
+            f"{migrator_role_line()}\n{app_role_line(object_privileges_checked=False)}\n{tables_none}\nMIGRATIONS|TABLE_MISSING"
         )
         missing = self.collect()["database"]
         self.assertEqual(missing["query_status"], "ok")
@@ -530,7 +561,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm_absent}\n"
-            f"{migrator_role_line()}\n{tables_none}\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
+            f"{migrator_role_line()}\n{app_role_line(object_privileges_checked=False)}\n{tables_none}\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
         )
         empty = self.collect()["database"]
         self.assertEqual(empty["target_table_phase"], "pre_init")
@@ -546,7 +577,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ]
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(variant_rows)}\n"
             f"MIGRATIONS|{json.dumps(variant_rows)}"
         )
@@ -558,7 +589,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
             "MIGRATION_COUNT|1\n"
             f'MIGRATIONS|[{{"migration_id":"{audit.EXPECTED_MIGRATIONS[0]}","product_version":"9.0.11"}}]'
         )
@@ -573,8 +604,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
     def test_database_parser_rejects_duplicate_conflicting_and_unexpected_rows(self):
         imm = immutable_unaccent_line()
         role = migrator_role_line()
+        app_role = app_role_line()
         tables = target_tables_line()
-        prefix = f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\n"
+        prefix = f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{app_role}\n{tables}\n"
         cases = (
             f"{prefix}VECTOR|0.8.1|public\nMIGRATIONS|TABLE_MISSING",
             f"{prefix}MIGRATION_COUNT|0\nMIGRATIONS|TABLE_MISSING",
@@ -588,7 +620,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{tables}\nMIGRATIONS|TABLE_MISSING",
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\nMIGRATOR_ROLE|{{}}\n{tables}\nMIGRATIONS|TABLE_MISSING",
-            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{app_role}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\nAPP_ROLE|{{}}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\nTARGET_TABLES|{{}}\nMIGRATIONS|TABLE_MISSING",
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
@@ -605,9 +639,10 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
     def test_vector_prerelease_is_accepted_and_duplicate_migration_ids_are_rejected(self):
         imm = immutable_unaccent_line()
         role = migrator_role_line()
+        app_role = app_role_line()
         tables = target_tables_line(all_exists=False)
         result = audit._parse_database_output(
-            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{app_role}\n{tables}\n"
             "MIGRATION_COUNT|2\n"
             "MIGRATIONS|["
             '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"},'
@@ -615,7 +650,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "invalid_database_metadata")
         accepted = audit._parse_database_output(
-            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{app_role}\n{tables}\nMIGRATIONS|TABLE_MISSING"
         )
         self.assertEqual(accepted["vector_status"], "installed")
         self.assertEqual(accepted["vector_schema"], "public")
@@ -693,7 +728,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         tables = target_tables_line()
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|NOT_INSTALLED\n{imm}\n"
-            f"{migrator_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -707,7 +742,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line(public_schema_create=False)}\n{tables}\n"
+            f"{migrator_role_line(public_schema_create=False)}\n{app_role_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -730,7 +765,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             with self.subTest(role_override=overrides):
                 self.db_result = self.ok(
                     f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-                    f"{migrator_role_line(**overrides)}\n{tables}\n"
+                    f"{migrator_role_line(**overrides)}\n{app_role_line()}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -747,7 +782,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             with self.subTest(vector=vector_raw, unaccent=unaccent_raw):
                 self.db_result = self.ok(
                     f"AUDIT_DB|servicedesk\nVECTOR|{vector_raw}\nUNACCENT|{unaccent_raw}\n{imm}\n"
-                    f"{migrator_role_line()}\n{tables}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -763,7 +798,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         # Bug 1 regression: 31 migrations complete with ALL target tables missing must NOT be ready.
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{target_tables_line(all_exists=False)}\n"
+            f"{migrator_role_line()}\n{app_role_line(object_privileges_checked=False)}\n{target_tables_line(all_exists=False)}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -786,7 +821,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.db_result = self.ok(
             "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
             f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
-            f"{migrator_role_line()}\n{target_tables_line(**missing_legacy_article)}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line(**missing_legacy_article)}\n"
             "MIGRATION_COUNT|22\n"
             f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
         )
@@ -802,6 +837,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.db_result = self.ok(
                     f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
                     f"{migrator_role_line()}\n"
+                    f"{app_role_line()}\n"
                     f"{target_tables_line(**{table: {'exists': True, 'owner_ok': False}})}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
@@ -816,6 +852,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
             f"{migrator_role_line()}\n"
+            f"{app_role_line()}\n"
             f"{target_tables_line(AspNetUsers={'exists': True, 'owner_ok': False, 'references_ok': True})}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -828,6 +865,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
             f"{migrator_role_line()}\n"
+            f"{app_role_line()}\n"
             f"{target_tables_line(support_teams={'exists': True, 'owner_ok': False, 'references_ok': False})}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -840,7 +878,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         # Bug 2 regression: wrong current_user/session_user OR wrong database fails closed without leaking names.
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{target_tables_line()}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -893,7 +931,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.db_result = self.ok(
                     "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
                     f"{immutable_unaccent_line(**overrides)}\n"
-                    f"{migrator_role_line()}\n{target_tables_line()}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -912,7 +950,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.db_result = self.ok(
                     "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
                     f"{immutable_unaccent_line(**pre_overrides)}\n"
-                    f"{migrator_role_line()}\n{target_tables_line(**{t: {'exists': False, 'owner_ok': False} for t in audit.MIGRATION_NEW_OWNED_TABLES})}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line(**{t: {'exists': False, 'owner_ok': False} for t in audit.MIGRATION_NEW_OWNED_TABLES})}\n"
                     "MIGRATION_COUNT|22\n"
                     f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
                 )
@@ -924,7 +962,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         with_extra = list(audit.EXPECTED_MIGRATIONS) + ["20261230000000_UnknownMigration"]
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{immutable_unaccent_line()}\n"
-            f"{migrator_role_line()}\n{target_tables_line()}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(with_extra)}\n"
             f"MIGRATIONS|{full_migrations_json(subset=with_extra)}"
         )
@@ -1622,22 +1660,22 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(shared["shared_occurrence_match_count"], 1)
         self.assertEqual(shared["shared_distinct_value_match_count"], 1)
 
-        # Env conflict STILL blocks readiness and identity_verified stays False.
+        # Env conflict MUST NOT probe any migrator candidate; only classify in memory and block readiness.
+        self.assertEqual(cand_calls, [])
         self.assertEqual(res["deploy_env"]["status"], "ambiguous")
         self.assertEqual(res["migrator_connection"]["status"], "ambiguous_connection_string")
         self.assertFalse(res["migrator_connection"]["identity_verified"])
         self.assertEqual(res["migrator_connection"]["evidence_status"], "complete")
+        self.assertNotIn("candidate_verification", res["migrator_connection"])
+        self.assertEqual(
+            res["migrator_connection"]["duplicate_classification"],
+            {
+                "all_passwords_identical": False,
+                "non_auth_options_differ": False,
+                "duplicate_diff_class": "different_passwords",
+            },
+        )
         self.assertEqual(res["readiness_status"], "not_ready")
-
-        cv = res["migrator_connection"]["candidate_verification"]
-        self.assertEqual(cv["status"], "unique_verified")
-        self.assertTrue(cv["unique_verified"])
-        self.assertEqual(cv["occurrence_count"], 2)
-        self.assertEqual(cv["distinct_candidate_count"], 2)
-        self.assertEqual(cv["eligible_count"], 2)
-        self.assertEqual(cv["auth_failed_count"], 1)
-        self.assertEqual(cv["execution_error_count"], 0)
-        self.assertEqual(cv["verified_count"], 1)
 
         serialized = json.dumps(res)
         for forbidden in (
@@ -1646,9 +1684,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, serialized)
         self.assertNotIn("index", json.dumps(shared).lower())
-        self.assertNotIn("index", json.dumps(cv).lower())
+        self.assertNotIn("index", json.dumps(res["migrator_connection"]).lower())
         self.assertNotIn("hash", json.dumps(shared).lower())
-        self.assertNotIn("hash", json.dumps(cv).lower())
+        self.assertNotIn("hash", json.dumps(res["migrator_connection"]).lower())
         self.assertLessEqual(len(serialized.encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
 
         # 2. Split APP candidates across containers: per-container matched_count=1 but NO common candidate.
@@ -1912,8 +1950,225 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertIn('--parameters "file://$PARAMS_FILE"', workflow)
         self.assertIn("build_ssm_audit_parameters", workflow)
         self.assertIn("classify_ssm_send_error", workflow)
-        self.assertIn('2>"$SEND_ERROR_FILE"', workflow)
+        self.assertIn('--output text 2>"$SEND_ERROR_FILE"', workflow) if '--output text 2>"$SEND_ERROR_FILE"' in workflow else self.assertIn('2>"$SEND_ERROR_FILE"', workflow)
         self.assertNotIn('--output text 2>/dev/null', workflow.split("send-command", 1)[1])
+
+    def test_app_role_contract_and_in_memory_duplicate_dsn_diff_classification(self):
+        imm = immutable_unaccent_line()
+        mig = migrator_role_line()
+        tables = target_tables_line()
+        migs = f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\nMIGRATIONS|{full_migrations_json()}"
+
+        def parse_with_app(app_line):
+            return audit._parse_database_output(
+                f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+                f"{imm}\n{mig}\n{app_line}\n{tables}\n{migs}"
+            )
+
+        ok_db = parse_with_app(app_role_line())
+        self.assertEqual(ok_db["evidence_status"], "complete")
+        self.assertTrue(ok_db["app_role_ready"])
+        self.assertEqual(ok_db["readiness_status"], "ready")
+
+        # Every single attribute, membership, DB/schema privilege, and object-privilege violation fails closed.
+        bool_failures = (
+            "exists", "login_ok", "no_super", "no_createdb", "no_createrole",
+            "no_inherit", "no_replication", "no_bypassrls", "no_memberships",
+            "db_connect", "no_db_create", "no_db_temp", "public_schema_usage",
+            "no_public_schema_create", "history_table_isolated",
+        )
+        for field in bool_failures:
+            bad = parse_with_app(app_role_line(**{field: False}))
+            self.assertEqual(bad["evidence_status"], "complete", field)
+            self.assertFalse(bad["app_role_ready"], field)
+            self.assertEqual(bad["readiness_status"], "not_ready", field)
+
+        for count_field in (
+            "missing_crud_table_count",
+            "forbidden_table_priv_count",
+            "missing_seq_priv_count",
+            "forbidden_seq_update_count",
+            "missing_fn_execute_count",
+        ):
+            bad = parse_with_app(app_role_line(**{count_field: 1}))
+            self.assertEqual(bad["evidence_status"], "complete", count_field)
+            self.assertFalse(bad["app_role_ready"], count_field)
+            self.assertEqual(bad["readiness_status"], "not_ready", count_field)
+
+        # In pre_init (object_privileges_checked=False), object counts are not required.
+        pre_init = audit._parse_database_output(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+            f"{imm}\n{mig}\n{app_role_line(object_privileges_checked=False, history_table_isolated=True)}\n"
+            f"{target_tables_line(all_exists=False)}\nMIGRATIONS|TABLE_MISSING"
+        )
+        self.assertTrue(pre_init["app_role_ready"])
+        self.assertEqual(pre_init["readiness_status"], "not_ready")
+
+        # Missing or malformed APP_ROLE line is distinguished as failed evidence, not mismatch.
+        missing_app = audit._parse_database_output(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n{mig}\n{tables}\n{migs}"
+        )
+        self.assertEqual(missing_app["evidence_status"], "failed")
+        self.assertEqual(missing_app["status"], "invalid_database_metadata")
+        bad_app_type = parse_with_app(app_role_line(missing_crud_table_count="0"))
+        self.assertEqual(bad_app_type["evidence_status"], "failed")
+
+        # Pure in-memory duplicate DSN diff classification (zero probes, zero values/indices/hashes leaked).
+        dsn_cases = (
+            (
+                ['"Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a"',
+                 "'Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a'"],
+                "identical_unquoted", True, False,
+            ),
+            (
+                ["Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a;Timeout=30",
+                 "Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a;Timeout=60"],
+                "same_password_different_options", True, True,
+            ),
+            (
+                ["Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a",
+                 "Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-b"],
+                "different_passwords", False, False,
+            ),
+            (
+                ["Host=postgres;Port=5432;Database=servicedesk;Username=u;Password=dummy-a",
+                 "Server=postgres;Database=servicedesk;User ID=u;Port=5432;Password=dummy-a"],
+                "same_credentials_formatting_only", True, False,
+            ),
+            (
+                ["Host=postgres;Password=dummy-a;Pwd=dummy-b",
+                 "Host=postgres;Password=dummy-a"],
+                "unparseable_candidate", None, None,
+            ),
+        )
+        for items, exp_class, exp_pw_same, exp_opt_diff in dsn_cases:
+            summary = audit._classify_duplicate_dsn_in_memory(items)
+            self.assertEqual(summary["duplicate_diff_class"], exp_class)
+            self.assertEqual(summary["all_passwords_identical"], exp_pw_same)
+            self.assertEqual(summary["non_auth_options_differ"], exp_opt_diff)
+            serialized = json.dumps(summary)
+            for forbidden in ("dummy-a", "dummy-b", "index", "hash", "servicedesk"):
+                self.assertNotIn(forbidden, serialized.lower())
+
+        # Verify compressed SSM payload & JSON output remain strictly within bounds.
+        script_bytes = (ROOT / "scripts" / "audit_staging_backend_readonly.py").read_bytes()
+        _, metrics = audit.build_ssm_audit_parameters(script_bytes)
+        self.assertLess(metrics["parameters_json_bytes"], audit.MAX_SSM_PARAMETERS_BYTES)
+        self.assertLessEqual(len(json.dumps(self.collect()).encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
+
+    def test_collect_never_probes_migrator_on_duplicate_missing_or_invalid_dsn(self):
+        base_lines = [
+            ln for ln in valid_env_text().splitlines()
+            if not ln.startswith("MIGRATOR_DATABASE_CONNECTION_STRING=")
+        ]
+        mig_a = "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-a"
+        mig_b = "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-b"
+        mig_opt = f"{mig_a};Timeout=45"
+
+        cases = (
+            (
+                "duplicate_identical",
+                [f'MIGRATOR_DATABASE_CONNECTION_STRING="{mig_a}"', f"MIGRATOR_DATABASE_CONNECTION_STRING='{mig_a}'"],
+                "ambiguous_connection_string",
+                "identical_unquoted",
+            ),
+            (
+                "duplicate_different_passwords",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_b}"],
+                "ambiguous_connection_string",
+                "different_passwords",
+            ),
+            (
+                "duplicate_same_password_different_options",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_opt}"],
+                "ambiguous_connection_string",
+                "same_password_different_options",
+            ),
+            (
+                "duplicate_with_empty_occurrence",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", "MIGRATOR_DATABASE_CONNECTION_STRING="],
+                "ambiguous_connection_string",
+                "unparseable_candidate",
+            ),
+            (
+                "duplicate_with_invalid_occurrence",
+                [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}", "MIGRATOR_DATABASE_CONNECTION_STRING=not-a-dsn"],
+                "ambiguous_connection_string",
+                "unparseable_candidate",
+            ),
+            (
+                "missing",
+                [],
+                "missing_connection_string",
+                None,
+            ),
+            (
+                "invalid_single",
+                ["MIGRATOR_DATABASE_CONNECTION_STRING=not-a-dsn"],
+                "invalid_connection_string",
+                None,
+            ),
+            (
+                "untrusted_host_single",
+                ["MIGRATOR_DATABASE_CONNECTION_STRING=Host=evil.invalid;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=probe-ban-a"],
+                "unexpected_host",
+                None,
+            ),
+        )
+
+        env_path = self.base / "deploy" / ".env.staging"
+        for name, mig_lines, expected_status, expected_diff_class in cases:
+            with self.subTest(case=name):
+                env_path.write_text("\n".join(base_lines + mig_lines) + "\n", encoding="utf-8")
+                probe_calls = []
+
+                def tracking_runner(argv, **kwargs):
+                    joined = " ".join(argv)
+                    if "PGPASSWORD" in joined or "CAND_IDENTITY|" in joined or "IDENTITY|" in joined:
+                        probe_calls.append((argv, kwargs.get("input", "")))
+                    return self.runner(argv, **kwargs)
+
+                with unittest.mock.patch.object(
+                    audit,
+                    "_verify_migrator_candidates",
+                    side_effect=AssertionError("_verify_migrator_candidates must not be called from collect"),
+                ):
+                    res = audit.collect(self.base, tracking_runner, pool_file=self.pool_file)
+
+                self.assertEqual(probe_calls, [], name)
+                mig_res = res["migrator_connection"]
+                self.assertEqual(mig_res["status"], expected_status, name)
+                self.assertFalse(mig_res["identity_verified"], name)
+                self.assertEqual(res["readiness_status"], "not_ready", name)
+                self.assertNotIn("candidate_verification", mig_res, name)
+                if expected_diff_class is not None:
+                    self.assertEqual(
+                        mig_res["duplicate_classification"]["duplicate_diff_class"],
+                        expected_diff_class,
+                        name,
+                    )
+                    self.assertEqual(mig_res["evidence_status"], "complete", name)
+                serialized = json.dumps(res)
+                for forbidden in ("probe-ban-a", "probe-ban-b", "evil.invalid", "not-a-dsn"):
+                    self.assertNotIn(forbidden, serialized, name)
+                self.assertNotIn("index", json.dumps(mig_res).lower(), name)
+                self.assertNotIn("hash", json.dumps(mig_res).lower(), name)
+
+        # Unique valid MIGRATOR_DATABASE_CONNECTION_STRING still verifies identity once with expected role.
+        env_path.write_text("\n".join(base_lines + [f"MIGRATOR_DATABASE_CONNECTION_STRING={mig_a}"]) + "\n", encoding="utf-8")
+        unique_calls = []
+
+        def unique_runner(argv, **kwargs):
+            joined = " ".join(argv)
+            if "PGPASSWORD" in joined or "IDENTITY|" in joined:
+                unique_calls.append(argv)
+            return self.runner(argv, **kwargs)
+
+        ok_res = audit.collect(self.base, unique_runner, pool_file=self.pool_file)
+        self.assertEqual(len(unique_calls), 1)
+        self.assertEqual(ok_res["migrator_connection"]["status"], "ok")
+        self.assertTrue(ok_res["migrator_connection"]["identity_verified"])
+        self.assertEqual(ok_res["readiness_status"], "ready")
 
 
 if __name__ == "__main__":
