@@ -4,7 +4,7 @@
 
 `deploy/compose.release.yml` nhận hai chuỗi kết nối riêng: `MIGRATOR_DATABASE_CONNECTION_STRING` cho migrate/seed roles và `APP_DATABASE_CONNECTION_STRING` cho API/Worker. `POSTGRES_USER` cùng `POSTGRES_PASSWORD` chỉ dùng để khởi tạo tài khoản quản trị của container PostgreSQL. Tạo trước hai role riêng bằng quy trình quản trị database đã duyệt; role ứng dụng không được sở hữu schema hoặc có quyền DDL. Cấp quyền mặc định để migration tạo bảng/sequence mới mà ứng dụng vẫn dùng được. Đặt các chuỗi kết nối và mật khẩu trong secret manager hoặc env file được bảo vệ, không dùng placeholder trong môi trường triển khai.
 
-Backend và AI Service cùng chạy trên Backend EC2 nhưng Staging và Production dùng hai AI network/runtime riêng. Production tiếp tục dùng runtime/network hiện tại `supportflow-ai-network`; Staging chuyển sang `supportflow-staging-ai-network` và Compose project `supportflow-staging-ai-runtime`. Cả hai runtime chỉ là internal service, không publish port 8000, không tham gia ingress, không nối PostgreSQL và không nhận DB credential. API/Worker gọi `http://ai-service:8000` qua network tương ứng. Staging runtime chỉ nhận `AI_STAGING_S2S_TOKEN`; không đưa Production token vào runtime này. Production runtime hiện hữu không bị thay đổi trong đợt tách Staging.
+Trên cùng một EC2 host có bốn runtime độc lập: Backend Staging, Backend Production, AI Staging và AI Production. Backend có Compose project/database/volume/env/ingress riêng theo môi trường. AI Staging dùng project `supportflow-staging-ai-runtime` và network `supportflow-staging-ai-network`; AI Production dùng project `supportflow-production-ai-runtime` và network `supportflow-production-ai-network`. Mỗi AI runtime có image, env, S2S token, model cache và release state riêng; không publish port 8000, không tham gia public ingress, không nối PostgreSQL và không nhận DB credentials. Backend chỉ gọi AI cùng môi trường qua `http://ai-service:8000`.
 
 ## Cấu hình danh tính và hàng đợi OTP
 
@@ -52,7 +52,7 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
-Không deploy Production AI Runtime khi Backend Staging CI chạy. Staging AI Runtime đã có release target riêng; Production shared runtime chỉ được cập nhật qua workflow phê duyệt Production. Backend Staging chỉ được chuyển sau khi Runtime Staging riêng đã được xác minh.
+CI/deploy của mỗi khối chỉ được cập nhật đúng runtime tương ứng. Backend Staging không kéo image AI; Backend Production không kéo image AI; AI Staging không restart Backend hoặc AI Production; AI Production không restart Backend hoặc AI Staging.
 
 ## AI Runtime Staging riêng biệt
 
@@ -84,7 +84,7 @@ AI_ENABLED=true
 KNOWLEDGE_INDEX_ENABLED=true
 ```
 
-`AI_S2S_BEARER_TOKEN` phải khớp chính xác `AI_STAGING_S2S_TOKEN` trong env Runtime Staging; `Ai__Endpoint` và `KnowledgeIndex__Endpoint` cùng trỏ `http://ai-service:8000`. Release Host sẽ từ chối Backend Staging nếu một trong hai capability bị tắt hoặc token lệch. Không đặt `AI_RUNTIME_NETWORK_NAME` trong `.env.production`: giá trị mặc định vẫn là `supportflow-ai-network`. Staging API #1, API #2 và Worker sẽ tham gia network Staging mới; Production API/Worker tiếp tục ở network hiện tại.
+`AI_S2S_BEARER_TOKEN` phải khớp chính xác `AI_STAGING_S2S_TOKEN` trong env Runtime Staging; `Ai__Endpoint` và `KnowledgeIndex__Endpoint` cùng trỏ `http://ai-service:8000`. Release Host sẽ từ chối Backend Staging nếu một trong hai capability bị tắt hoặc token lệch. Backend env phải dùng `AI_RUNTIME_NETWORK_NAME` khớp môi trường: `supportflow-staging-ai-network` cho Staging và `supportflow-production-ai-network` cho Production. Mỗi Backend chỉ tham gia network AI của chính môi trường đó.
 
 Preflight cấu hình (không thay đổi container):
 
@@ -113,7 +113,7 @@ Smoke kiểm tra:
 
 Backend adapter hiện gửi Bearer nhưng chưa cấu hình header `X-SupportFlow-Classifier`; do đó luồng phân loại Backend mặc định dùng provider Staging đã cấu hình (ML). Rule vẫn được expose và kiểm thử trực tiếp qua header ở runtime; nếu yêu cầu nghiệp vụ là Backend chọn Rule/ML theo từng use case thì cần thay đổi riêng ở repo Backend trước khi tuyên bố luồng đó đã được tích hợp.
 
-Production non-regression phải đối chiếu trước/sau: image digest của Production API/Worker, env hash không chứa giá trị secret, network membership chỉ còn `supportflow-ai-network` cho AI, endpoint và bearer identity giữ nguyên; Production containers và shared runtime không được recreate. Chỉ sau khi các đối chiếu này cùng smoke Staging đạt mới ghi nhận tách môi trường hoàn tất.
+Production non-regression phải đối chiếu trước/sau: image digest của Production API/Worker, env hash không chứa giá trị secret, network membership chỉ còn `supportflow-production-ai-network` cho AI, endpoint và bearer identity giữ nguyên; Production containers và shared runtime không được recreate. Chỉ sau khi các đối chiếu này cùng smoke Staging đạt mới ghi nhận tách môi trường hoàn tất.
 
 **Release gate hiện tại vẫn khóa deploy** theo [P0 candidate gate](P0-candidate.md). Các lệnh trên là runbook cho sau khi gate được mở; không dùng thay thế hoặc bypass xác minh runtime, staging receipt, ACK và candidate evidence.
 
@@ -155,7 +155,7 @@ Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
 - `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
-- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_S2S_BEARER_TOKEN` phải riêng cho từng Backend environment và khớp token đã provision trong AI Runtime. Backend gọi endpoint Docker nội bộ `http://ai-service:8000` trên `supportflow-ai-network`; không cấu hình `AI_SERVICE_BASE_URL` trỏ tới AI VM/WireGuard hoặc hostname public. Hai Backend dùng hai token riêng.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_S2S_BEARER_TOKEN` phải riêng cho từng Backend environment và khớp token đã provision trong AI Runtime. Backend gọi endpoint Docker nội bộ `http://ai-service:8000` trên `supportflow-production-ai-network`; không cấu hình `AI_SERVICE_BASE_URL` trỏ tới AI VM/WireGuard hoặc hostname public. Hai Backend dùng hai token riêng.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
 Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; NGINX chỉ dùng IP tĩnh của từng replica trong pool đã kiểm chứng. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
@@ -223,7 +223,7 @@ R2 không phải service trong Compose và phải được provision sẵn ngoà
 
 ## Triển khai AI Service cùng Backend trên EC2
 
-AI runtime dùng chung chạy trên Backend EC2 `i-0c0162dcfdec31470` trong Compose project riêng `supportflow-ai-runtime`. Backend Staging và Production vẫn dùng hai Compose project, database, volumes, credentials và ingress độc lập. Chỉ API/Worker được tham gia thêm Docker network internal `supportflow-ai-network`; AI container chỉ tham gia network này, không có `ports:`, không tham gia public ingress, không kết nối PostgreSQL và không có DB credentials.
+Backend Staging, Backend Production, AI Staging và AI Production chạy trên cùng Backend EC2 nhưng có bốn Compose project/runtime độc lập. Backend stacks có database, volumes, credentials và ingress riêng. AI Staging và AI Production có network internal riêng; API/Worker chỉ tham gia network AI tương ứng. AI containers không có `ports:`, không tham gia public ingress, không kết nối PostgreSQL và không có DB credentials.
 
 ### 1. Provision secret trên EC2
 
@@ -302,7 +302,7 @@ Không bật `AI_ENABLED=true` hoặc Knowledge indexing chỉ vì container hea
 Các lệnh kiểm tra trên EC2:
 
 ```bash
-docker network inspect supportflow-ai-network
+docker network inspect supportflow-staging-ai-network\ndocker network inspect supportflow-production-ai-network
 state=.deploy-state/ai-runtime
 current="$state/releases/$(jq -er .id "$state/current.json")/$(jq -er .sha256 "$state/current.json")"
 docker compose --project-name supportflow-ai-runtime \
