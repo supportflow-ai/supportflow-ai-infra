@@ -19,7 +19,7 @@ class ProductionPipelineSafetyTests(unittest.TestCase):
         self.assertEqual(deploy["environment"], "production")
         self.assertIn("production", deploy["name"].lower())
         source = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
-        self.assertIn("scripts/deploy_release_ec2.sh", source)
+        self.assertIn("scripts/deploy_backend_release_ssm.py", source)
         self.assertNotIn("AI_IMAGE", deploy.get("env", {}))
 
     def test_ai_staging_and_production_have_independent_workflows_and_projects(self):
