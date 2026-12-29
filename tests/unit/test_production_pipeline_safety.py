@@ -34,6 +34,7 @@ def _run_resolve(tmp: Path, release_id: str = "", run_id: str = "999") -> subpro
     out_file.write_text("", encoding="utf-8")
     env = dict(os.environ)
     env["INPUT_RELEASE_ID"] = release_id
+    env["GITHUB_EVENT_NAME"] = "push"
     env["GITHUB_RUN_ID"] = run_id
     env["GITHUB_OUTPUT"] = str(out_file)
     return subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True)
@@ -135,6 +136,22 @@ class ProductionPipelineSafetyTests(unittest.TestCase):
             out = (tmp / "github_output.txt").read_text(encoding="utf-8")
             self.assertIn("release_id=rc-20261215-01", out)
             self.assertIn(f"api_image=ghcr.io/supportflow-ai/servicedesk-api@{DIGEST_A}", out)
+
+    def test_manual_production_dispatch_requires_explicit_release_manifest(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            _write_lock(tmp, _valid_digests())
+            env = dict(os.environ)
+            env["INPUT_RELEASE_ID"] = ""
+            env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            env["GITHUB_RUN_ID"] = "999"
+            out_file = tmp / "github_output.txt"
+            out_file.write_text("", encoding="utf-8")
+            env["GITHUB_OUTPUT"] = str(out_file)
+            proc = subprocess.run([sys.executable, "-c", _extract_prod_resolve_python()],
+                                  cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("bắt buộc phải truyền release_id", proc.stderr)
 
     def test_resolve_rejects_bad_images_missing_images_and_invalid_release_ids(self):
         # Missing each of the 4 images
