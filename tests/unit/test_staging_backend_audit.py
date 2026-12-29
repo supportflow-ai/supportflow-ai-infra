@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
