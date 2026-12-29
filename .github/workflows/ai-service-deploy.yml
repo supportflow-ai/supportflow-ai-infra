@@ -264,6 +264,7 @@ jobs:
           echo "${SCRIPT_B64}" | base64 -d > "${TMP_SCRIPT}"
           chmod 700 "${TMP_SCRIPT}"
           export AI_IMAGE="${AI_IMAGE}"
+          export AI_ENVIRONMENT="${AI_ENVIRONMENT}"
           export INFRA_ROOT="${INFRA_ROOT}"
           export AI_ENV_FILE="${AI_ENV_FILE}"
           export GHCR_READ_USER="${GHCR_READ_USER}"
