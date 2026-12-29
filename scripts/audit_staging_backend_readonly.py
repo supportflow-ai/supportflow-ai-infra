@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect filtered staging Backend/AI/PostgreSQL audit metadata without writes."""
 
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -11,6 +12,7 @@ import re
 import shlex
 import stat
 import subprocess
+import zlib
 
 
 BASE = Path("/opt/supportflow-ai-infra")
@@ -41,6 +43,7 @@ POSTGRES_DESTINATION = "/var/lib/postgresql/data"
 CLAMAV_CONFIG_DESTINATION = "/etc/clamav/clamd.conf"
 MAX_STATE_BYTES = 64 * 1024
 MAX_SSM_OUTPUT_BYTES = 24000
+MAX_SSM_PARAMETERS_BYTES = 96000
 AI_IMAGE = re.compile(r"^ghcr\.io/supportflow-ai/ai-service@(sha256:[0-9a-f]{64})$")
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 MIGRATION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
@@ -271,6 +274,70 @@ def _error_status(stderr):
 
 def ssm_invocation_lookup_retryable(stderr):
     return bool(re.search(r"\bInvocationDoesNotExist\b", stderr or ""))
+
+
+def classify_ssm_send_error(stderr):
+    """Map AWS SSM send-command stderr to a fixed safe enum without ever returning raw text."""
+    text = (stderr or "").lower()
+    if any(
+        token in text
+        for token in (
+            "maxdocumentsizeexceeded",
+            "exceeds the 100kb limit",
+            "exceeds maximum allowed size",
+            "maximum length",
+            "document size",
+            "too large",
+            "argument list too long",
+        )
+    ):
+        return "max_document_size_exceeded"
+    if "invalidparameters" in text or "invalid parameter" in text:
+        return "invalid_parameters"
+    if "validationexception" in text or "parameter validation failed" in text:
+        return "parameter_validation_error"
+    if any(token in text for token in ("accessdenied", "unauthorizedoperation", "not authorized")):
+        return "access_denied"
+    if any(token in text for token in ("throttling", "rate exceeded", "toomanyrequests")):
+        return "throttled"
+    if any(token in text for token in ("invalidinstanceid", "invalidinstanceinformation")):
+        return "invalid_instance"
+    if any(token in text for token in ("command not found", "no such file or directory")):
+        return "cli_unavailable"
+    return "unknown_send_error"
+
+
+def build_ssm_audit_parameters(raw_bytes, *, max_parameters_bytes=MAX_SSM_PARAMETERS_BYTES):
+    """Build integrity-checked, zlib-compressed AWS-RunShellScript parameters JSON.
+
+    Keeps the payload strictly below the AWS SSM 100 KB Parameters limit without adding S3 writes
+    or extra IAM permissions. Verifies exact SHA-256 on the target before compile/exec.
+    """
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("audit script payload must be non-empty bytes")
+    raw = bytes(raw_bytes)
+    digest = hashlib.sha256(raw).hexdigest()
+    compressed = zlib.compress(raw, level=9)
+    encoded = base64.b64encode(compressed).decode("ascii")
+    remote_script = (
+        "python3 -E -s -c "
+        "'import base64,hashlib,zlib;"
+        f'raw=zlib.decompress(base64.b64decode("{encoded}"));'
+        f'hashlib.sha256(raw).hexdigest()=="{digest}" or (_ for _ in ()).throw(SystemExit("integrity_mismatch"));'
+        'exec(compile(raw,"audit_staging_backend_readonly.py","exec"),{"__name__":"__main__"})'
+        "'"
+    )
+    parameters_json = json.dumps({"commands": [remote_script]})
+    metrics = {
+        "raw_bytes": len(raw),
+        "compressed_bytes": len(compressed),
+        "encoded_bytes": len(encoded),
+        "parameters_json_bytes": len(parameters_json.encode("utf-8")),
+        "max_parameters_bytes": max_parameters_bytes,
+    }
+    if metrics["parameters_json_bytes"] > max_parameters_bytes:
+        raise ValueError("ssm_parameters_exceed_safe_limit")
+    return parameters_json, metrics
 
 
 def is_valid_audit_output(payload, expected_status):
