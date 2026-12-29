@@ -304,11 +304,11 @@ class Version:
         if target == 'production':
             for service in ('api-1','api-2','worker'):
                 env = self.config['services'][service]['environment']
-                require(env['Ai__Enabled']=='true' and env['KnowledgeIndex__Enabled']=='true' and
+                require(env['Ai__Enabled']=='false' and env['KnowledgeIndex__Enabled']=='false' and
                         env['Ai__Endpoint']=='http://ai-service:8000' and
                         env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
-                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
-                        'Production Backend must use its independent Production AI runtime and token')
+                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken']=='',
+                        'Backend Production bootstrap requires AI and Knowledge Index disabled until AI Production is deployed')
 
     def compose(self,*args):
         extra = {'DEPLOY_ENV': self.target}
@@ -643,15 +643,26 @@ def deploy(target, archive, approval):
             run('docker','network','inspect',ai_network)
         except subprocess.CalledProcessError:
             run('docker','network','create','--driver','bridge','--internal',ai_network)
+    if target == 'production':
+        try:
+            run('docker','network','inspect',ai_network)
+        except subprocess.CalledProcessError:
+            run('docker','network','create','--driver','bridge','--internal',ai_network)
     require(run('docker','network','inspect','-f','{{.Internal}}',ai_network).strip()=='true' and
             run('docker','network','inspect','-f','{{.Driver}}',ai_network).strip()=='bridge',
             'AI network phải là internal bridge network')
     gateway = None
+    production_ai_enabled = (
+        target == 'production' and
+        new.config['services']['api-1']['environment']['Ai__Enabled'] == 'true'
+    )
     if not ai:
         if target == 'staging':
             active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
-        else:
+        elif production_ai_enabled:
             active_ai_image = production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+        else:
+            active_ai_image = None
         if previous:
             compare_foundation(previous,new)
         gateway = Gateway(target,run)
@@ -660,8 +671,10 @@ def deploy(target, archive, approval):
     if not ai:
         if target == 'staging':
             active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
-        else:
+        elif production_ai_enabled:
             active_ai_image = production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
+        else:
+            active_ai_image = None
     record = dict(id=rid,sha256=digest,config_sha256=approval['config_sha256'],owner=identity,
                    ai=new.manifest['images']['ai-service'] if ai else active_ai_image,
                    ai_network=new.config['networks']['ai-runtime']['name'] if not ai else None)
@@ -714,7 +727,7 @@ def deploy(target, archive, approval):
             if target == 'staging':
                 require(staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])==record['ai'],
                         'AI Staging runtime changed during Backend release')
-            else:
+            elif production_ai_enabled:
                 require(production_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])==record['ai'],
                         'AI Production runtime changed during Backend release')
             gateway.probe(APIS)
