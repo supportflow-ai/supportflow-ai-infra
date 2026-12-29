@@ -13,11 +13,11 @@ import time
 if __package__:
     from . import release_bundle as bundle
     from . import release_host as host
-    from .release_gateway import atomic
+    from .release_gateway import atomic, resolve_staging_ingress_env
 else:
     import release_bundle as bundle
     import release_host as host
-    from release_gateway import atomic
+    from release_gateway import atomic, resolve_staging_ingress_env
 
 TARGET = "staging"
 IMAGE_KEYS = {
@@ -153,8 +153,15 @@ def adopt(args):
 
         run = host.Commands()
         run.end = time.monotonic() + 900
+        ingress_overrides, _ = resolve_staging_ingress_env(
+            protected_env,
+            run,
+            allow_missing_api_containers=False,
+            has_baseline=True,
+        )
         baseline = host.Version(
-            root, TARGET, digest, run, "supportflow-staging-ai-network"
+            root, TARGET, digest, run, "supportflow-staging-ai-network",
+            extra_env=ingress_overrides,
         )
         if baseline.manifest.get("releaseId") != args.release_id:
             raise ValueError("Baseline manifest release ID mismatch")

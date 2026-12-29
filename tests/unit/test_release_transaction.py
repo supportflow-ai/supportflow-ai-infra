@@ -24,6 +24,9 @@ class TransactionTests(unittest.TestCase):
         self.ai_state.write_text(h.json.dumps(self.ai_pointer))
         (self.base/'deploy').mkdir()
         (self.base/'deploy/.env.staging').write_bytes(b'CONFIG=B')
+        prior_dir = self.state/'releases'/'A'/('a'*64)
+        prior_dir.mkdir(parents=True)
+        (prior_dir/'protected.env').write_bytes(b'CONFIG=A')
         self.prior = dict(id='A',sha256='a'*64,config_sha256=h.b.sha(b'CONFIG=A'),web={'id':'old'})
         self.current.write_text(h.json.dumps(self.prior))
         manifest = dict(releaseId=self.release_id,sources={'ai-it-service-desk':'d'*40,'ai-it-service-desk-web':'c'*40},
@@ -56,9 +59,11 @@ class TransactionTests(unittest.TestCase):
         self.commands.side_effect = lambda *args: (
             datetime.now(timezone.utc).isoformat() if args[-1].endswith('worker-1') else
             'bridge' if '{{.Driver}}' in args else 'true')
+        self.resolve_ingress = Mock(return_value=({}, {'API_1_IPV4': '192.0.2.3'}))
         for name,value in [('BASE',self.base),('Version',Mock(side_effect=[self.old,self.new])),
                            ('Gateway',Mock(return_value=self.gateway)),('production_ai',Mock(return_value='ghcr.io/supportflow-ai/ai-service@sha256:'+'e'*64)),
                            ('staging_ai',Mock(return_value='ghcr.io/supportflow-ai/ai-service@sha256:'+'e'*64)),
+                           ('resolve_staging_ingress_env',self.resolve_ingress),
                            ('Commands',Mock(return_value=self.commands))]:
             ctx = patch.object(h,name,value)
             ctx.start()
