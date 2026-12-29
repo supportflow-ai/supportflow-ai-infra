@@ -688,10 +688,13 @@ jobs:
           import json, os, subprocess, sys
           sys.path.insert(0, "scripts")
           import audit_staging_backend_readonly as audit
-          db = audit._audit_database(subprocess.run, container=os.environ["PG_CONTAINER"])
+          db, audit_db_name = audit._audit_database_with_context(
+              subprocess.run, container=os.environ["PG_CONTAINER"]
+          )
           print(json.dumps(db, sort_keys=True))
           assert db["status"] == "ok", db
           assert db["readiness_status"] == "ready", db
+          assert db["target_table_phase"] == "post_migration", db
           assert db["migration_count"] == 31, db
           assert db["migration_history_status"] == "complete", db
           assert db["missing_expected_migrations"] == [], db
@@ -702,8 +705,15 @@ jobs:
           assert db["unaccent_status"] == "installed", db
           assert db["unaccent_schema"] == "public", db
           assert db["unaccent_schema_ok"] is True, db
+          assert db["immutable_unaccent_ready"] is True, db
+          assert db["immutable_unaccent"]["exists"] is True, db
+          assert db["immutable_unaccent"]["signature_ok"] is True, db
+          assert db["immutable_unaccent"]["owner_ok"] is True, db
+          assert db["immutable_unaccent"]["wrong_schema_count"] == 0, db
+          assert db["immutable_unaccent"]["wrong_signature_count"] == 0, db
           assert db["migrator_ready"] is True, db
           assert db["target_tables_ready"] is True, db
+          assert db["missing_required_target_tables"] == [], db
           assert db["unowned_target_tables"] == [], db
           assert db["missing_fk_privilege_tables"] == [], db
           assert db["bootstrap_prerequisites_ready"] is True, db
@@ -712,12 +722,24 @@ jobs:
               subprocess.run,
               {"MIGRATOR_DATABASE_CONNECTION_STRING": os.environ["MIG_CONN_ENV"]},
               container=os.environ["PG_CONTAINER"],
+              expected_database=audit_db_name,
           )
           print(json.dumps(mig_conn, sort_keys=True))
           assert mig_conn["status"] == "ok", mig_conn
           assert mig_conn["identity_verified"] is True, mig_conn
+          assert mig_conn["configured_db_matches_audit_db"] is True, mig_conn
+          assert mig_conn["actual_db_matches_audit_db"] is True, mig_conn
           assert mig_conn["current_user_is_migrator"] is True, mig_conn
           assert mig_conn["session_user_is_migrator"] is True, mig_conn
+          wrong_db_conn = audit._audit_migrator_connection(
+              subprocess.run,
+              {"MIGRATOR_DATABASE_CONNECTION_STRING": os.environ["MIG_CONN_ENV"].replace("Database=servicedesk", "Database=other_fixture_db")},
+              container=os.environ["PG_CONTAINER"],
+              expected_database=audit_db_name,
+          )
+          assert wrong_db_conn["status"] == "database_mismatch", wrong_db_conn
+          assert wrong_db_conn["identity_verified"] is False, wrong_db_conn
+          assert "other_fixture_db" not in json.dumps(wrong_db_conn), wrong_db_conn
           PY
 
           DATA_CHECK="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc "SELECT (SELECT visibility FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT visibility FROM public.article_versions WHERE \"Id\"='33333333-3333-3333-3333-333333333333') || '|' || (SELECT (search_vector IS NOT NULL)::text FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT (profile_hash IS NULL)::text FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444') || '|' || (SELECT count(*)::text FROM public.\"AspNetUsers\" WHERE \"Id\"='11111111-1111-1111-1111-111111111111');")"
