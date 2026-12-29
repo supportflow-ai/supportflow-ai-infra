@@ -13,19 +13,25 @@ concurrency:
 
 jobs:
   audit:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Read-only Production Backend Runtime Audit
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       AWS_REGION: ap-southeast-2
       INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      CONFIGURED_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
 
     steps:
-      - name: Require main ref and valid configured SSM destination
+      - name: Require main workflow_dispatch and valid configured target format
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] || {
+            echo "::error::This audit only runs via workflow_dispatch."
+            exit 1
+          }
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
             echo "::error::This audit only runs from refs/heads/main."
             exit 1
@@ -34,6 +40,11 @@ jobs:
             echo "::error::The configured Production SSM destination is missing or invalid."
             exit 1
           }
+          [[ "$CONFIGURED_ROLE_ARN" =~ ^arn:aws(-[a-z0-9-]+)?:iam::[0-9]{12}:role/.+$ ]] || {
+            echo "::error::The configured AWS OIDC role ARN is missing or invalid."
+            exit 1
+          }
+          echo "Target identity basis: repo_vars_with_environment_production_gate"
 
       - name: Checkout the Production audit script only
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -50,31 +61,58 @@ jobs:
           aws-region: ap-southeast-2
           role-session-name: SupportFlowProductionReadOnlyAudit
 
-      - name: Verify temporary AWS credentials without printing identity
+      - name: Verify STS identity matches configured account and role in memory
         shell: bash
         run: |
           set -euo pipefail
-          if ! aws sts get-caller-identity --output json >/dev/null 2>&1; then
-            echo "::error::The configured AWS identity could not be verified."
+          umask 077
+          STS_FILE="$(mktemp)"
+          trap 'rm -f "$STS_FILE"' EXIT
+          if ! aws sts get-caller-identity --output json >"$STS_FILE" 2>/dev/null; then
+            echo "::error::The configured AWS identity could not be verified (reason=sts_call_failed)."
             exit 1
           fi
+          VERIFY_STATUS="$(python3 -c '
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from audit_production_backend_readonly import verify_sts_identity
+          ok, status = verify_sts_identity(Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace"), os.environ.get("CONFIGURED_ROLE_ARN", ""))
+          print(status)
+          raise SystemExit(0 if ok else 1)
+          ' "$STS_FILE")" || {
+            echo "::error::STS identity verification failed (reason=${VERIFY_STATUS:-unknown})."
+            exit 1
+          }
+          echo "STS identity verification: $VERIFY_STATUS"
 
-      - name: Confirm the configured instance is Online in SSM
+      - name: Confirm the configured Linux instance is exact match and Online in SSM
         shell: bash
         run: |
           set -euo pipefail
-          if ! PING_STATUS="$(aws ssm describe-instance-information \
+          umask 077
+          SSM_INFO_FILE="$(mktemp)"
+          trap 'rm -f "$SSM_INFO_FILE"' EXIT
+          if ! aws ssm describe-instance-information \
             --region "$AWS_REGION" \
             --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
-            --query 'InstanceInformationList[0].PingStatus' \
-            --output text 2>/dev/null)"; then
+            --output json >"$SSM_INFO_FILE" 2>/dev/null; then
             echo "::error::The configured SSM destination status could not be read."
             exit 1
           fi
-          [[ "$PING_STATUS" == "Online" ]] || {
-            echo "::error::The configured SSM destination is not Online."
+          SSM_STATUS="$(python3 -c '
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from audit_production_backend_readonly import verify_ssm_destination
+          ok, status = verify_ssm_destination(Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace"), os.environ.get("INSTANCE_ID", ""))
+          print(status)
+          raise SystemExit(0 if ok else 1)
+          ' "$SSM_INFO_FILE")" || {
+            echo "::error::SSM destination verification failed (reason=${SSM_STATUS:-unknown})."
             exit 1
           }
+          echo "SSM destination verification: $SSM_STATUS"
 
       - name: Run the filtered read-only Production audit over SSM
         shell: bash

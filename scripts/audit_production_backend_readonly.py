@@ -4,8 +4,10 @@
 Safety guarantees:
 - Strictly read-only (no writes, no restarts, no pulls, no migrations, no exec mutations).
 - Filters all output to a strict allowlist directly on the target host.
-- Never prints env file contents, raw container logs, raw stderr, IPs, ports, URLs, DSNs, or secrets.
-- Distinguishes stopped containers, missing containers, permission failures, and wrong-target evidence.
+- Never prints env file contents, raw container logs, raw stderr, IPs, ports, URLs, DSNs, IDs, ARNs, or secrets.
+- Distinguishes stopped containers, missing containers, permission failures, daemon unavailability,
+  timeouts, staging-only hosts, and unverified destination identity without conflating them.
+- Separates DATABASE_IMAGE (migrator/seed-roles) from POSTGRES_IMAGE (postgres server).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import zlib
 
 SCHEMA_VERSION = 1
 TARGET = "production"
+EXPECTED_AUDIT_SESSION_NAME = "SupportFlowProductionReadOnlyAudit"
 BASE = Path("/opt/supportflow-ai-infra")
 MAX_SSM_OUTPUT_BYTES = 24000
 MAX_SSM_PARAMETERS_BYTES = 96000
@@ -56,6 +59,7 @@ AI_CONTAINER_CANDIDATES = (
     "supportflow-ai-runtime-ai-service-1",
     "supportflow-staging-ai-runtime-ai-service-1",
 )
+PRODUCTION_CRITICAL_CONTAINERS = PRODUCTION_CORE_CONTAINERS + (GATEWAY_CONTAINER,)
 ALL_ALLOWLISTED_CONTAINERS = (
     PRODUCTION_CORE_CONTAINERS
     + PRODUCTION_JOB_CONTAINERS
@@ -81,7 +85,7 @@ ALLOWLISTED_NETWORKS = (
     "supportflow-ai-network",
     "supportflow-staging-ai-network",
 )
-STATE_IMAGE_KEYS = ("API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE", "AI_IMAGE")
+STATE_IMAGE_KEYS = ("API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE", "AI_IMAGE", "POSTGRES_IMAGE")
 REQUIRED_BACKEND_IMAGE_KEYS = ("API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE")
 
 ALLOWED_CONTAINER_STATES = frozenset({
@@ -89,6 +93,9 @@ ALLOWED_CONTAINER_STATES = frozenset({
 })
 ALLOWED_INSPECT_STATUSES = frozenset({
     "present", "not_found", "permission_denied", "daemon_unavailable", "timeout", "inspect_error"
+})
+INCOMPLETE_INSPECT_STATUSES = frozenset({
+    "permission_denied", "daemon_unavailable", "timeout", "inspect_error"
 })
 ALLOWED_HEALTH_STATUSES = frozenset({"healthy", "unhealthy", "starting", "none", "missing", "unknown"})
 ALLOWED_LOG_SCAN_STATUSES = frozenset({
@@ -98,6 +105,9 @@ ALLOWED_PROBE_STATUSES = frozenset({
     "ok", "http_error", "dns_failed", "connection_refused", "timeout", "reset",
     "probe_unavailable", "container_not_running", "container_not_found",
     "permission_denied", "daemon_unavailable", "probe_error",
+})
+INCOMPLETE_PROBE_STATUSES = frozenset({
+    "timeout", "permission_denied", "daemon_unavailable", "probe_unavailable", "probe_error"
 })
 ALLOWED_DNS_STATUSES = frozenset({
     "resolved", "unresolved", "container_not_running", "container_not_found",
@@ -113,15 +123,28 @@ ALLOWED_CLASSIFICATIONS = frozenset({
     "docker_unavailable",
     "audit_incomplete",
 })
+ALLOWED_READINESS_STATUSES = frozenset({"ready", "not_ready", "unknown"})
 ALLOWED_TARGET_EVIDENCE = frozenset({
     "confirmed_production_artifacts",
     "partial_production_artifacts",
     "no_production_artifacts",
     "unknown",
 })
+ALLOWED_HOST_IDENTITY_STATUSES = frozenset({
+    "production_evidence_present",
+    "staging_only_detected",
+    "no_production_or_staging_evidence",
+    "unverified",
+})
+ALLOWED_DESTINATION_IDENTITY_STATUSES = frozenset({"unverified"})
+ALLOWED_DIGEST_MATCH_STATUSES = frozenset({"match", "mismatch", "unknown_missing_evidence"})
+ALLOWED_POSTGRES_EXPECTED_SOURCES = frozenset({"state_postgres_image", "compose_release_pin", "missing"})
 ALLOWED_NGINX_CHECK_STATUSES = frozenset({
     "ok", "failed", "timeout", "container_not_running", "container_not_found",
     "permission_denied", "daemon_unavailable", "probe_error",
+})
+ALLOWED_VOLUME_LIST_STATUSES = frozenset({
+    "ok", "permission_denied", "daemon_unavailable", "timeout", "inspect_error"
 })
 ALLOWED_OOM_SCAN_STATUSES = frozenset({"ok", "permission_denied", "unavailable", "timeout", "error"})
 ALLOWED_SAFE_ERROR_CODES = frozenset({
@@ -131,7 +154,10 @@ ALLOWED_SAFE_ERROR_CODES = frozenset({
     "docker_inspect_error",
     "volume_list_error",
     "volume_list_permission_denied",
+    "volume_list_timeout",
+    "volume_list_daemon_unavailable",
     "network_inspect_error",
+    "probe_incomplete",
     "state_read_error",
     "ram_read_error",
     "disk_read_error",
@@ -139,12 +165,29 @@ ALLOWED_SAFE_ERROR_CODES = frozenset({
     "audit_exception",
 })
 
+IMAGE_KEY_REGEXES = {
+    "API_IMAGE": re.compile(r"^ghcr\.io/supportflow-ai/servicedesk-api@sha256:[0-9a-f]{64}$"),
+    "WORKER_IMAGE": re.compile(r"^ghcr\.io/supportflow-ai/servicedesk-worker@sha256:[0-9a-f]{64}$"),
+    "DATABASE_IMAGE": re.compile(r"^ghcr\.io/supportflow-ai/servicedesk-database@sha256:[0-9a-f]{64}$"),
+    "AI_IMAGE": re.compile(r"^ghcr\.io/supportflow-ai/ai-service@sha256:[0-9a-f]{64}$"),
+    "POSTGRES_IMAGE": re.compile(r"^pgvector/pgvector(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"),
+}
 IMAGE_DIGEST_RE = re.compile(
     r"^ghcr\.io/supportflow-ai/(?:servicedesk-api|servicedesk-worker|servicedesk-database|ai-service)@sha256:[0-9a-f]{64}$"
 )
 INFRA_DIGEST_RE = re.compile(
     r"^(?:pgvector/pgvector|nginx|clamav/clamav)(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
 )
+COMPOSE_POSTGRES_IMAGE_RE = re.compile(
+    r"^\s*image:\s*['\"]?(pgvector/pgvector(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64})['\"]?\s*$"
+)
+IAM_ROLE_ARN_RE = re.compile(
+    r"^arn:aws(?:-[a-z0-9-]+)?:iam::([0-9]{12}):role/(?:[A-Za-z0-9+=,.@_-]+/)*([A-Za-z0-9+=,.@_-]+)$"
+)
+STS_ASSUMED_ROLE_ARN_RE = re.compile(
+    r"^arn:aws(?:-[a-z0-9-]+)?:sts::([0-9]{12}):assumed-role/([^/]+)/([^/]+)$"
+)
+INSTANCE_ID_RE = re.compile(r"^i-[0-9a-f]{8,17}$")
 SHA256_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -155,7 +198,6 @@ CREATED_AT_RE = re.compile(
 RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 MODE_OCTAL_RE = re.compile(r"^0[0-7]{3}$")
 
-# Safety scan patterns used by runner-side output validator to reject leaks.
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 IPV6_RE = re.compile(r"(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{0,4}:){1,6}:[0-9a-fA-F]{0,4}")
 SECRET_LEAK_RE = re.compile(
@@ -189,9 +231,7 @@ GATEWAY_LOG_SIGNATURES = (
     ("tls_error", re.compile(r"(?i)(ssl_.*error|certificate.*(invalid|expired|missing))")),
     ("nginx_config_error", re.compile(r"(?i)(\[emerg\]|nginx: configuration file .* failed)")),
 )
-ALLOWED_ERROR_FLAGS = frozenset(
-    name for name, _ in (APP_LOG_SIGNATURES + GATEWAY_LOG_SIGNATURES)
-)
+ALLOWED_ERROR_FLAGS = frozenset(name for name, _ in (APP_LOG_SIGNATURES + GATEWAY_LOG_SIGNATURES))
 
 CONTAINER_INSPECT_FORMAT = (
     "{{.State.Status}}|"
@@ -243,6 +283,67 @@ AI_PROBE_SH = (
     "\nexcept urllib.error.HTTPError as e:\n print(\"PY:0:\"+str(e.code))"
     "\nexcept Exception:\n print(\"PY:1:\")' \"$1\" 2>/dev/null || echo 'NOTOOL:127:'"
 )
+
+
+def verify_sts_identity(
+    sts_json_text: str,
+    configured_role_arn: str,
+    expected_session_name: str = EXPECTED_AUDIT_SESSION_NAME,
+) -> tuple[bool, str]:
+    """Verify STS caller identity against configured IAM role ARN purely in memory."""
+    role_match = IAM_ROLE_ARN_RE.fullmatch((configured_role_arn or "").strip())
+    if not role_match:
+        return False, "configured_role_arn_invalid"
+    expected_account, expected_role = role_match.group(1), role_match.group(2)
+    try:
+        data = json.loads(sts_json_text)
+    except (TypeError, json.JSONDecodeError):
+        return False, "sts_json_invalid"
+    if not isinstance(data, dict):
+        return False, "sts_fields_invalid"
+    account = data.get("Account")
+    arn = data.get("Arn")
+    if not isinstance(account, str) or not isinstance(arn, str):
+        return False, "sts_fields_invalid"
+    if account != expected_account:
+        return False, "sts_account_mismatch"
+    arn_match = STS_ASSUMED_ROLE_ARN_RE.fullmatch(arn.strip())
+    if not arn_match:
+        return False, "sts_arn_invalid"
+    arn_account, arn_role, arn_session = arn_match.group(1), arn_match.group(2), arn_match.group(3)
+    if arn_account != expected_account:
+        return False, "sts_account_mismatch"
+    if arn_role != expected_role:
+        return False, "sts_role_mismatch"
+    if arn_session != expected_session_name:
+        return False, "sts_session_mismatch"
+    return True, "matched_configured_role"
+
+
+def verify_ssm_destination(ssm_json_text: str, expected_instance_id: str) -> tuple[bool, str]:
+    """Verify SSM describe-instance-information JSON matches exact configured Linux Online instance."""
+    target = (expected_instance_id or "").strip()
+    if not INSTANCE_ID_RE.fullmatch(target):
+        return False, "configured_instance_id_invalid"
+    try:
+        data = json.loads(ssm_json_text)
+    except (TypeError, json.JSONDecodeError):
+        return False, "ssm_json_invalid"
+    if not isinstance(data, dict):
+        return False, "ssm_json_invalid"
+    items = data.get("InstanceInformationList")
+    if not isinstance(items, list) or len(items) == 0:
+        return False, "ssm_target_missing"
+    if len(items) != 1 or not isinstance(items[0], dict):
+        return False, "ssm_target_ambiguous"
+    entry = items[0]
+    if entry.get("InstanceId") != target:
+        return False, "ssm_target_mismatch"
+    if entry.get("PingStatus") != "Online":
+        return False, "ssm_target_not_online"
+    if entry.get("PlatformType") != "Linux":
+        return False, "ssm_target_not_linux"
+    return True, "online_linux_instance"
 
 
 def ssm_invocation_lookup_retryable(stderr: str) -> bool:
@@ -334,15 +435,8 @@ def _classify_docker_error(stderr: str, returncode: int) -> str:
 
 
 def _call(argv: list[str], runner=subprocess.run, timeout: int = 5) -> tuple[int, str, str, str | None]:
-    """Execute a fixed argv command and return (rc, stdout, stderr, err_class)."""
     try:
-        completed = runner(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        completed = runner(argv, capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         return 124, "", "", "timeout"
     except PermissionError:
@@ -350,7 +444,12 @@ def _call(argv: list[str], runner=subprocess.run, timeout: int = 5) -> tuple[int
     except OSError:
         return 127, "", "", "daemon_unavailable"
     if completed.returncode != 0:
-        return completed.returncode, completed.stdout or "", completed.stderr or "", _classify_docker_error(completed.stderr or "", completed.returncode)
+        return (
+            completed.returncode,
+            completed.stdout or "",
+            completed.stderr or "",
+            _classify_docker_error(completed.stderr or "", completed.returncode),
+        )
     return 0, completed.stdout or "", completed.stderr or "", None
 
 
@@ -358,9 +457,7 @@ def _safe_timestamp(value: str) -> str | None:
     v = (value or "").strip()
     if not v or v.startswith("0001-01-01"):
         return None
-    if CREATED_AT_RE.fullmatch(v):
-        return v
-    return None
+    return v if CREATED_AT_RE.fullmatch(v) else None
 
 
 def _safe_image_digest(value: str) -> str | None:
@@ -408,7 +505,6 @@ def _inspect_volume_created(volume_name: str, runner) -> str | None:
 
 
 def _scan_container_logs(container: str, runner) -> tuple[str, list[str]]:
-    """Scan container logs strictly in memory to emit fixed enum flags only."""
     rc, out, err, err_cls = _call(
         ["docker", "logs", "--tail", "200", container],
         runner=runner,
@@ -424,6 +520,26 @@ def _scan_container_logs(container: str, runner) -> tuple[str, list[str]]:
     return "ok", flags
 
 
+def _empty_container(status: str, *, scan_logs: bool) -> dict:
+    is_missing = status == "not_found"
+    return {
+        "inspect_status": status,
+        "state": "missing" if is_missing else "unknown",
+        "health": "missing" if is_missing else "unknown",
+        "oom_killed": False if is_missing else None,
+        "exit_code": None,
+        "restart_count": None,
+        "started_at": None,
+        "finished_at": None,
+        "image_id": None,
+        "image_digest": None,
+        "networks": [],
+        "volumes": [],
+        "log_scan_status": status if scan_logs else "skipped",
+        "error_flags": [],
+    }
+
+
 def _inspect_container(name: str, runner, *, scan_logs: bool = False) -> dict:
     rc, out, _, err_cls = _call(
         ["docker", "inspect", "--format", CONTAINER_INSPECT_FORMAT, name],
@@ -432,41 +548,11 @@ def _inspect_container(name: str, runner, *, scan_logs: bool = False) -> dict:
     )
     if rc != 0:
         status = err_cls if err_cls in ALLOWED_INSPECT_STATUSES else "inspect_error"
-        return {
-            "inspect_status": status,
-            "state": "missing" if status == "not_found" else "unknown",
-            "health": "missing" if status == "not_found" else "unknown",
-            "oom_killed": False,
-            "exit_code": 0,
-            "restart_count": 0,
-            "started_at": None,
-            "finished_at": None,
-            "image_id": None,
-            "image_digest": None,
-            "networks": [],
-            "volumes": [],
-            "log_scan_status": status if scan_logs else "skipped",
-            "error_flags": [],
-        }
+        return _empty_container(status, scan_logs=scan_logs)
 
     parts = out.strip().split("|")
     if len(parts) < 11:
-        return {
-            "inspect_status": "inspect_error",
-            "state": "unknown",
-            "health": "unknown",
-            "oom_killed": False,
-            "exit_code": 0,
-            "restart_count": 0,
-            "started_at": None,
-            "finished_at": None,
-            "image_id": None,
-            "image_digest": None,
-            "networks": [],
-            "volumes": [],
-            "log_scan_status": "error" if scan_logs else "skipped",
-            "error_flags": [],
-        }
+        return _empty_container("inspect_error", scan_logs=scan_logs)
 
     raw_state = parts[0].strip().lower()
     raw_health = parts[1].strip().lower()
@@ -478,12 +564,7 @@ def _inspect_container(name: str, runner, *, scan_logs: bool = False) -> dict:
     if image_digest is None and image_id is not None:
         image_digest = _inspect_image_digest(image_id, runner)
 
-    networks = sorted({
-        n.strip()
-        for n in parts[9].split(",")
-        if n.strip() in ALLOWLISTED_NETWORKS
-    })
-
+    networks = sorted({n.strip() for n in parts[9].split(",") if n.strip() in ALLOWLISTED_NETWORKS})
     volumes = []
     for entry in parts[10].split(";"):
         if "=" not in entry:
@@ -491,11 +572,7 @@ def _inspect_container(name: str, runner, *, scan_logs: bool = False) -> dict:
         vname, vdest = entry.split("=", 1)
         vname, vdest = vname.strip(), vdest.strip()
         if SAFE_NAME_RE.fullmatch(vname) and SAFE_PATH_RE.fullmatch(vdest):
-            volumes.append({
-                "name": vname,
-                "destination": vdest,
-                "created_at": _inspect_volume_created(vname, runner),
-            })
+            volumes.append({"name": vname, "destination": vdest, "created_at": _inspect_volume_created(vname, runner)})
         if len(volumes) >= 8:
             break
 
@@ -522,11 +599,11 @@ def _inspect_container(name: str, runner, *, scan_logs: bool = False) -> dict:
     }
 
 
-def _container_has_prod_alias(name: str, runner) -> bool:
+def _container_has_prod_alias(name: str, runner) -> bool | None:
     fmt = '{{with index .NetworkSettings.Networks "supportflow-production-ingress"}}{{range .Aliases}}{{.}},{{end}}{{end}}'
     rc, out, _, _ = _call(["docker", "inspect", "--format", fmt, name], runner=runner, timeout=5)
     if rc != 0:
-        return False
+        return None
     return "production-api" in {item.strip() for item in out.split(",") if item.strip()}
 
 
@@ -536,21 +613,27 @@ def _get_container_ingress_ipv4_internal(name: str, runner) -> str | None:
     rc, out, _, _ = _call(["docker", "inspect", "--format", fmt, name], runner=runner, timeout=5)
     if rc != 0:
         return None
-    candidate = out.strip()
     try:
-        return str(ipaddress.IPv4Address(candidate))
+        return str(ipaddress.IPv4Address(out.strip()))
     except ipaddress.AddressValueError:
         return None
 
 
 def _probe_dns_from_gateway(containers: dict, runner) -> dict:
+    empty = {
+        "status": "container_not_found",
+        "address_count": 0,
+        "matches_api_1": False,
+        "matches_api_2": False,
+        "unexpected_address_count": 0,
+    }
     gw = containers.get(GATEWAY_CONTAINER, {})
     if gw.get("inspect_status") == "not_found":
-        return {"status": "container_not_found", "address_count": 0, "matches_api_1": False, "matches_api_2": False}
-    if gw.get("inspect_status") in ("permission_denied", "daemon_unavailable"):
-        return {"status": gw["inspect_status"], "address_count": 0, "matches_api_1": False, "matches_api_2": False}
+        return empty
+    if gw.get("inspect_status") in INCOMPLETE_INSPECT_STATUSES:
+        return {**empty, "status": "probe_error" if gw["inspect_status"] == "inspect_error" else gw["inspect_status"]}
     if gw.get("state") != "running":
-        return {"status": "container_not_running", "address_count": 0, "matches_api_1": False, "matches_api_2": False}
+        return {**empty, "status": "container_not_running"}
 
     api1_ip = _get_container_ingress_ipv4_internal("supportflow-production-api-1-1", runner)
     api2_ip = _get_container_ingress_ipv4_internal("supportflow-production-api-2-1", runner)
@@ -562,9 +645,9 @@ def _probe_dns_from_gateway(containers: dict, runner) -> dict:
     )
     if rc != 0:
         status = err_cls if err_cls in ("permission_denied", "daemon_unavailable", "timeout") else "probe_error"
-        return {"status": status, "address_count": 0, "matches_api_1": False, "matches_api_2": False}
+        return {**empty, "status": status}
     if "__NO_DNS_TOOL__" in out:
-        return {"status": "probe_unavailable", "address_count": 0, "matches_api_1": False, "matches_api_2": False}
+        return {**empty, "status": "probe_unavailable"}
 
     resolved_ips: set[str] = set()
     for token in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", out):
@@ -576,12 +659,15 @@ def _probe_dns_from_gateway(containers: dict, runner) -> dict:
             resolved_ips.add(ip)
 
     if not resolved_ips:
-        return {"status": "unresolved", "address_count": 0, "matches_api_1": False, "matches_api_2": False}
+        return {**empty, "status": "unresolved"}
+    expected_ips = {ip for ip in (api1_ip, api2_ip) if ip}
+    unexpected = len(resolved_ips - expected_ips) if expected_ips else len(resolved_ips)
     return {
         "status": "resolved",
         "address_count": len(resolved_ips),
         "matches_api_1": bool(api1_ip and api1_ip in resolved_ips),
         "matches_api_2": bool(api2_ip and api2_ip in resolved_ips),
+        "unexpected_address_count": unexpected,
     }
 
 
@@ -596,9 +682,9 @@ def _parse_http_probe_line(line: str) -> dict:
     rc = _safe_int(parts[1] if len(parts) > 1 else "1", default=1)
     code_raw = parts[2] if len(parts) > 2 else ""
     code = int(code_raw) if re.fullmatch(r"[1-5][0-9]{2}", code_raw) else 0
-    if 200 <= code < 300:
+    if code == 200:
         return {"status": "ok", "http_code": code}
-    if code >= 300 or (100 <= code < 200):
+    if code >= 100:
         return {"status": "http_error", "http_code": code}
     if tool == "CURL":
         mapping = {6: "dns_failed", 7: "connection_refused", 28: "timeout", 52: "reset", 56: "reset"}
@@ -614,8 +700,8 @@ def _probe_http_in_container(container: str, containers: dict, url: str, runner,
     info = containers.get(container, {})
     if info.get("inspect_status") == "not_found":
         return {"status": "container_not_found", "http_code": 0}
-    if info.get("inspect_status") in ("permission_denied", "daemon_unavailable"):
-        return {"status": info["inspect_status"], "http_code": 0}
+    if info.get("inspect_status") in INCOMPLETE_INSPECT_STATUSES:
+        return {"status": "probe_error" if info["inspect_status"] in ("timeout", "inspect_error") else info["inspect_status"], "http_code": 0}
     if info.get("state") != "running":
         return {"status": "container_not_running", "http_code": 0}
     script = AI_PROBE_SH if use_python else HTTP_PROBE_SH
@@ -633,16 +719,13 @@ def _probe_http_in_container(container: str, containers: dict, url: str, runner,
 def _check_gateway_nginx(containers: dict, runner) -> dict:
     gw = containers.get(GATEWAY_CONTAINER, {})
     if gw.get("inspect_status") == "not_found":
-        return {"config_test": "container_not_found", "has_production_upstream": False, "has_staging_upstream": False}
-    if gw.get("inspect_status") in ("permission_denied", "daemon_unavailable"):
-        return {"config_test": gw["inspect_status"], "has_production_upstream": False, "has_staging_upstream": False}
+        return {"config_test": "container_not_found", "has_production_upstream": None, "has_staging_upstream": None}
+    if gw.get("inspect_status") in INCOMPLETE_INSPECT_STATUSES:
+        st = "probe_error" if gw["inspect_status"] == "inspect_error" else gw["inspect_status"]
+        return {"config_test": st, "has_production_upstream": None, "has_staging_upstream": None}
     if gw.get("state") != "running":
-        return {"config_test": "container_not_running", "has_production_upstream": False, "has_staging_upstream": False}
-    rc, _, _, err_cls = _call(
-        ["docker", "exec", GATEWAY_CONTAINER, "nginx", "-t"],
-        runner=runner,
-        timeout=5,
-    )
+        return {"config_test": "container_not_running", "has_production_upstream": None, "has_staging_upstream": None}
+    rc, _, _, err_cls = _call(["docker", "exec", GATEWAY_CONTAINER, "nginx", "-t"], runner=runner, timeout=5)
     if rc == 0:
         config_test = "ok"
     elif err_cls in ("permission_denied", "daemon_unavailable", "timeout"):
@@ -658,7 +741,9 @@ def _check_gateway_nginx(containers: dict, runner) -> dict:
         runner=runner,
         timeout=5,
     )
-    tokens = set(out_cfg.split()) if rc_cfg == 0 else set()
+    if rc_cfg != 0:
+        return {"config_test": config_test, "has_production_upstream": None, "has_staging_upstream": None}
+    tokens = set(out_cfg.split())
     return {
         "config_test": config_test,
         "has_production_upstream": "P" in tokens,
@@ -673,12 +758,10 @@ def _file_metadata(path: Path) -> dict:
         return {"exists": False, "is_regular_file": False, "mode_octal": None, "size_bytes": 0}
     is_reg = stat.S_ISREG(st.st_mode)
     mode = f"0{stat.S_IMODE(st.st_mode):03o}"
-    if not MODE_OCTAL_RE.fullmatch(mode):
-        mode = None
     return {
         "exists": True,
         "is_regular_file": is_reg,
-        "mode_octal": mode,
+        "mode_octal": mode if MODE_OCTAL_RE.fullmatch(mode) else None,
         "size_bytes": int(st.st_size) if is_reg else 0,
     }
 
@@ -702,12 +785,53 @@ def _read_state_images_file(path: Path) -> dict:
         if key not in STATE_IMAGE_KEYS:
             continue
         val = val.strip().strip('"').strip("'")
-        images[key] = val if IMAGE_DIGEST_RE.fullmatch(val) else "invalid_digest"
+        images[key] = val if IMAGE_KEY_REGEXES[key].fullmatch(val) else "invalid_digest"
     valid_backend = all(
-        isinstance(images.get(k), str) and bool(IMAGE_DIGEST_RE.fullmatch(images[k]))
+        isinstance(images.get(k), str) and bool(IMAGE_KEY_REGEXES[k].fullmatch(images[k]))
         for k in REQUIRED_BACKEND_IMAGE_KEYS
     )
     return {"exists": True, "valid_backend_digests": valid_backend, "mtime": mtime, "images": images}
+
+
+def _read_compose_postgres_pin(compose_path: Path) -> str | None:
+    """Extract only the pinned postgres server image digest from compose.release.yml."""
+    try:
+        if not compose_path.is_file() or compose_path.stat().st_size > MAX_STATE_BYTES:
+            return None
+        lines = compose_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    in_services = False
+    in_postgres = False
+    for line in lines:
+        if re.match(r"^services:\s*$", line):
+            in_services = True
+            in_postgres = False
+            continue
+        if in_services and re.match(r"^[A-Za-z0-9_-]+:", line):
+            in_services = False
+            in_postgres = False
+            continue
+        if in_services:
+            if re.match(r"^  postgres:\s*$", line):
+                in_postgres = True
+                continue
+            if in_postgres and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                in_postgres = False
+                continue
+            if in_postgres:
+                m = COMPOSE_POSTGRES_IMAGE_RE.match(line)
+                if m:
+                    return m.group(1)
+    return None
+
+
+def _compare_digest(actual_digest: str | None, expected_digest: str | None, inspect_status: str | None, regex) -> str:
+    if inspect_status != "present":
+        return "unknown_missing_evidence"
+    if not actual_digest or not expected_digest or not regex.fullmatch(expected_digest):
+        return "unknown_missing_evidence"
+    return "match" if actual_digest == expected_digest else "mismatch"
 
 
 def _collect_release_state(base: Path, containers: dict, errors: list[str]) -> dict:
@@ -747,15 +871,46 @@ def _collect_release_state(base: Path, containers: dict, errors: list[str]) -> d
     api1 = containers.get("supportflow-production-api-1-1", {})
     api2 = containers.get("supportflow-production-api-2-1", {})
     worker = containers.get("supportflow-production-worker-1", {})
-    current_matches_running: bool | None = None
-    if current["valid_backend_digests"] and all(
-        c.get("inspect_status") == "present" for c in (api1, api2, worker)
-    ):
-        current_matches_running = (
-            api1.get("image_digest") == current["images"].get("API_IMAGE")
-            and api2.get("image_digest") == current["images"].get("API_IMAGE")
-            and worker.get("image_digest") == current["images"].get("WORKER_IMAGE")
-        )
+    migration = containers.get("supportflow-production-migration-1", {})
+    seed_roles = containers.get("supportflow-production-seed-roles-1", {})
+    postgres = containers.get("supportflow-production-postgres-1", {})
+
+    state_pg_img = current["images"].get("POSTGRES_IMAGE")
+    compose_pg_pin = _read_compose_postgres_pin(base / "deploy/compose.release.yml")
+    if isinstance(state_pg_img, str) and IMAGE_KEY_REGEXES["POSTGRES_IMAGE"].fullmatch(state_pg_img):
+        expected_pg_digest = state_pg_img
+        expected_pg_source = "state_postgres_image"
+    elif compose_pg_pin:
+        expected_pg_digest = compose_pg_pin
+        expected_pg_source = "compose_release_pin"
+    else:
+        expected_pg_digest = None
+        expected_pg_source = "missing"
+
+    digest_comparison = {
+        "api_1_vs_api_image": _compare_digest(api1.get("image_digest"), current["images"].get("API_IMAGE"), api1.get("inspect_status"), IMAGE_KEY_REGEXES["API_IMAGE"]),
+        "api_2_vs_api_image": _compare_digest(api2.get("image_digest"), current["images"].get("API_IMAGE"), api2.get("inspect_status"), IMAGE_KEY_REGEXES["API_IMAGE"]),
+        "worker_vs_worker_image": _compare_digest(worker.get("image_digest"), current["images"].get("WORKER_IMAGE"), worker.get("inspect_status"), IMAGE_KEY_REGEXES["WORKER_IMAGE"]),
+        "migration_vs_database_image_migrator": _compare_digest(migration.get("image_digest"), current["images"].get("DATABASE_IMAGE"), migration.get("inspect_status"), IMAGE_KEY_REGEXES["DATABASE_IMAGE"]),
+        "seed_roles_vs_database_image_migrator": _compare_digest(seed_roles.get("image_digest"), current["images"].get("DATABASE_IMAGE"), seed_roles.get("inspect_status"), IMAGE_KEY_REGEXES["DATABASE_IMAGE"]),
+        "postgres_server_vs_postgres_image": _compare_digest(postgres.get("image_digest"), expected_pg_digest, postgres.get("inspect_status"), IMAGE_KEY_REGEXES["POSTGRES_IMAGE"]),
+        "postgres_expected_source": expected_pg_source,
+        "postgres_expected_digest": expected_pg_digest,
+    }
+
+    runtime_and_migrator_keys = (
+        "api_1_vs_api_image",
+        "api_2_vs_api_image",
+        "worker_vs_worker_image",
+        "migration_vs_database_image_migrator",
+    )
+    runtime_statuses = [digest_comparison[k] for k in runtime_and_migrator_keys]
+    if any(s == "mismatch" for s in runtime_statuses):
+        current_matches_running: bool | None = False
+    elif all(s == "match" for s in runtime_statuses):
+        current_matches_running = True
+    else:
+        current_matches_running = None
 
     return {
         "deploy_env_production": _file_metadata(base / "deploy/.env.production"),
@@ -763,6 +918,7 @@ def _collect_release_state(base: Path, containers: dict, errors: list[str]) -> d
         "compose_release_exists": (base / "deploy/compose.release.yml").is_file(),
         "current": current,
         "previous": previous,
+        "digest_comparison": digest_comparison,
         "current_matches_running": current_matches_running,
         "has_pending_release": any(r["pending"] for r in recent_releases),
         "has_verified_lkg_evidence": bool(
@@ -803,9 +959,22 @@ def _collect_volumes(runner, containers: dict, errors: list[str]) -> dict:
         runner=runner,
         timeout=5,
     )
+    pg_container = containers.get("supportflow-production-postgres-1", {})
+    pg_status = pg_container.get("inspect_status")
     if rc != 0:
-        errors.append("volume_list_permission_denied" if err_cls == "permission_denied" else "volume_list_error")
-        return {"status": err_cls or "inspect_error", "volumes": [], "production_postgres_volume": {"present": False, "created_at": None, "mounted_by_postgres": False}}
+        status = err_cls if err_cls in ALLOWED_VOLUME_LIST_STATUSES else "inspect_error"
+        code_map = {
+            "permission_denied": "volume_list_permission_denied",
+            "timeout": "volume_list_timeout",
+            "daemon_unavailable": "volume_list_daemon_unavailable",
+        }
+        errors.append(code_map.get(status, "volume_list_error"))
+        return {
+            "status": status,
+            "volumes": [],
+            "production_postgres_volume": {"present": None, "created_at": None, "mounted_by_postgres": None},
+            "staging_postgres_volume_present": None,
+        }
     names = sorted(n.strip() for n in out.splitlines() if n.strip().startswith("supportflow-") and SAFE_NAME_RE.fullmatch(n.strip()))
     volumes = []
     prod_pg_created = None
@@ -814,11 +983,15 @@ def _collect_volumes(runner, containers: dict, errors: list[str]) -> dict:
         volumes.append({"name": name, "created_at": created})
         if name == "supportflow-production-postgres-data":
             prod_pg_created = created
-    pg_vols = containers.get("supportflow-production-postgres-1", {}).get("volumes", [])
-    mounted_pg = any(
-        v.get("name") == "supportflow-production-postgres-data" and v.get("destination") == "/var/lib/postgresql/data"
-        for v in pg_vols
-    )
+    if pg_status == "present":
+        mounted_pg: bool | None = any(
+            v.get("name") == "supportflow-production-postgres-data" and v.get("destination") == "/var/lib/postgresql/data"
+            for v in pg_container.get("volumes", [])
+        )
+    elif pg_status == "not_found":
+        mounted_pg = False
+    else:
+        mounted_pg = None
     return {
         "status": "ok",
         "volumes": volumes,
@@ -827,6 +1000,7 @@ def _collect_volumes(runner, containers: dict, errors: list[str]) -> dict:
             "created_at": prod_pg_created,
             "mounted_by_postgres": mounted_pg,
         },
+        "staging_postgres_volume_present": "supportflow-staging-postgres-data" in names,
     }
 
 
@@ -882,14 +1056,14 @@ def _collect_host_resources(runner, errors: list[str]) -> dict:
     return {"ram": ram, "disk": disk, "kernel_oom": {"status": oom_status, "event_count": oom_events}}
 
 
-def _count_extra_production_containers(runner) -> int:
+def _count_extra_production_containers(runner) -> int | None:
     rc, out, _, _ = _call(
         ["docker", "ps", "-a", "--filter", "label=com.docker.compose.project=supportflow-production", "--format", "{{.Names}}"],
         runner=runner,
         timeout=5,
     )
     if rc != 0:
-        return 0
+        return None
     allow = set(PRODUCTION_CORE_CONTAINERS + PRODUCTION_JOB_CONTAINERS)
     return len([n.strip() for n in out.splitlines() if n.strip() and n.strip() not in allow])
 
@@ -905,76 +1079,158 @@ def _get_infra_git_sha(base: Path, runner, errors: list[str]) -> str | None:
     return None
 
 
-def _classify_production(containers: dict, release_state: dict, volumes: dict, probes: dict) -> tuple[str, str, str]:
-    """Return (classification, target_evidence_status, readiness_status)."""
+def _has_incomplete_probe(probes: dict) -> bool:
+    dns_st = probes.get("dns_production_api_from_gateway", {}).get("status")
+    ng_st = probes.get("gateway_nginx", {}).get("config_test")
+    if dns_st in INCOMPLETE_PROBE_STATUSES or ng_st in INCOMPLETE_PROBE_STATUSES:
+        return True
+    for key in ("api_1_ready", "api_2_ready", "gateway_to_production_ready"):
+        if probes.get(key, {}).get("status") in INCOMPLETE_PROBE_STATUSES:
+            return True
+    return False
+
+
+def _classify_production(containers: dict, release_state: dict, volumes: dict, probes: dict) -> tuple[str, str, str, str]:
+    """Return (classification, target_evidence_status, readiness_status, host_identity_status)."""
     has_env = bool(release_state.get("deploy_env_production", {}).get("exists"))
     has_cur = bool(release_state.get("current", {}).get("exists"))
     has_prev = bool(release_state.get("previous", {}).get("exists"))
-    has_pg_vol = bool(volumes.get("production_postgres_volume", {}).get("present"))
+    vol_status = volumes.get("status")
+    pg_vol_present = volumes.get("production_postgres_volume", {}).get("present")
+    staging_vol_present = volumes.get("staging_postgres_volume_present")
+    has_staging_container = any(containers.get(n, {}).get("inspect_status") == "present" for n in STAGING_CONTAINERS)
+    has_staging_evidence = has_staging_container or (staging_vol_present is True)
 
-    if has_env and (has_cur or has_prev or has_pg_vol):
+    if has_env and (has_cur or has_prev or pg_vol_present is True):
         evidence = "confirmed_production_artifacts"
-    elif has_env or has_cur or has_prev or has_pg_vol:
+    elif has_env or has_cur or has_prev or pg_vol_present is True:
         evidence = "partial_production_artifacts"
+    elif vol_status != "ok":
+        evidence = "unknown"
     else:
         evidence = "no_production_artifacts"
 
-    core = [containers.get(name, {}) for name in PRODUCTION_CORE_CONTAINERS]
-    statuses = [c.get("inspect_status") for c in core]
+    prod_and_gw = [containers.get(n, {}) for n in PRODUCTION_CRITICAL_CONTAINERS]
+    prod_statuses = [c.get("inspect_status") for c in prod_and_gw]
+    job_statuses = [containers.get(n, {}).get("inspect_status") for n in PRODUCTION_JOB_CONTAINERS]
+    all_relevant_statuses = prod_statuses + job_statuses
 
-    if any(s == "permission_denied" for s in statuses):
-        return "inspect_permission_denied", evidence, "not_ready"
-    if any(s == "daemon_unavailable" for s in statuses):
-        return "docker_unavailable", evidence, "not_ready"
-    if any(s in ("timeout", "inspect_error") for s in statuses):
-        return "audit_incomplete", evidence, "not_ready"
+    has_any_prod_present = any(
+        containers.get(n, {}).get("inspect_status") == "present"
+        for n in (PRODUCTION_CORE_CONTAINERS + PRODUCTION_JOB_CONTAINERS)
+    )
+    has_any_incomplete = any(s in INCOMPLETE_INSPECT_STATUSES for s in all_relevant_statuses) or vol_status != "ok"
 
-    present = [c for c in core if c.get("inspect_status") == "present"]
-    if not present:
+    if has_any_prod_present or evidence in ("confirmed_production_artifacts", "partial_production_artifacts"):
+        host_identity = "production_evidence_present"
+    elif has_any_incomplete:
+        host_identity = "unverified"
+    elif has_staging_evidence:
+        host_identity = "staging_only_detected"
+    else:
+        host_identity = "no_production_or_staging_evidence"
+
+    # Never conflate permission_denied, daemon_unavailable, timeout, or inspect_error with stopped/missing.
+    if any(s == "permission_denied" for s in prod_statuses) or vol_status == "permission_denied":
+        return "inspect_permission_denied", evidence, "unknown", host_identity
+    if any(s == "daemon_unavailable" for s in prod_statuses) or vol_status == "daemon_unavailable":
+        return "docker_unavailable", evidence, "unknown", host_identity
+    if any(s in ("timeout", "inspect_error") for s in prod_statuses) or vol_status in ("timeout", "inspect_error"):
+        return "audit_incomplete", evidence, "unknown", host_identity
+
+    core = [containers.get(n, {}) for n in PRODUCTION_CORE_CONTAINERS]
+    present_core = [c for c in core if c.get("inspect_status") == "present"]
+    if not present_core:
+        if evidence == "unknown":
+            return "audit_incomplete", evidence, "unknown", host_identity
         if evidence == "no_production_artifacts":
-            return "production_ambiguous_or_wrong_target", evidence, "not_ready"
-        return "production_missing", evidence, "not_ready"
+            return "production_ambiguous_or_wrong_target", evidence, "not_ready", host_identity
+        return "production_missing", evidence, "not_ready", host_identity
 
-    running = [c for c in present if c.get("state") == "running"]
-    if not running:
-        return "production_stopped", evidence, "not_ready"
+    running_core = [c for c in present_core if c.get("state") == "running"]
+    if not running_core:
+        return "production_stopped", evidence, "not_ready", host_identity
 
     api1 = containers.get("supportflow-production-api-1-1", {})
     api2 = containers.get("supportflow-production-api-2-1", {})
     worker = containers.get("supportflow-production-worker-1", {})
     pg = containers.get("supportflow-production-postgres-1", {})
-    all_core_running = (
-        api1.get("state") == "running"
-        and api2.get("state") == "running"
-        and worker.get("state") == "running"
-        and pg.get("state") == "running"
+    clamav = containers.get("supportflow-production-clamav-1", {})
+    gw = containers.get(GATEWAY_CONTAINER, {})
+    dns = probes.get("dns_production_api_from_gateway", {})
+    gw_ng = probes.get("gateway_nginx", {})
+    api1_p = probes.get("api_1_ready", {})
+    api2_p = probes.get("api_2_ready", {})
+    gw_p = probes.get("gateway_to_production_ready", {})
+
+    definitive_failure = (
+        api1.get("state") != "running"
+        or api2.get("state") != "running"
+        or worker.get("state") != "running"
+        or pg.get("state") != "running"
+        or clamav.get("state") != "running"
+        or gw.get("state") != "running"
+        or api1.get("health") != "healthy"
+        or api2.get("health") != "healthy"
+        or pg.get("health") != "healthy"
+        or clamav.get("health") != "healthy"
+        or gw.get("health") != "healthy"
+        or api1.get("has_production_api_alias") is False
+        or api2.get("has_production_api_alias") is False
+        or gw_ng.get("config_test") == "failed"
+        or gw_ng.get("has_production_upstream") is False
+        or dns.get("status") == "unresolved"
+        or (
+            dns.get("status") == "resolved"
+            and (
+                dns.get("matches_api_1") is not True
+                or dns.get("matches_api_2") is not True
+                or dns.get("address_count") != 2
+                or dns.get("unexpected_address_count") != 0
+            )
+        )
+        or api1_p.get("status") in ("http_error", "dns_failed", "connection_refused", "reset")
+        or api2_p.get("status") in ("http_error", "dns_failed", "connection_refused", "reset")
+        or gw_p.get("status") in ("http_error", "dns_failed", "connection_refused", "reset")
     )
+    if definitive_failure:
+        return "production_running_not_ready", evidence, "not_ready", host_identity
+
+    if _has_incomplete_probe(probes) or api1.get("has_production_api_alias") is None or api2.get("has_production_api_alias") is None or gw_ng.get("has_production_upstream") is None:
+        return "audit_incomplete", evidence, "unknown", host_identity
+
     ready_ok = (
-        all_core_running
-        and api1.get("health") == "healthy"
-        and api2.get("health") == "healthy"
-        and pg.get("health") == "healthy"
-        and probes.get("dns_production_api_from_gateway", {}).get("status") == "resolved"
-        and probes.get("api_1_ready", {}).get("status") == "ok"
-        and probes.get("api_2_ready", {}).get("status") == "ok"
-        and probes.get("gateway_to_production_ready", {}).get("status") == "ok"
+        gw_ng.get("config_test") == "ok"
+        and gw_ng.get("has_production_upstream") is True
+        and api1.get("has_production_api_alias") is True
+        and api2.get("has_production_api_alias") is True
+        and dns.get("status") == "resolved"
+        and dns.get("matches_api_1") is True
+        and dns.get("matches_api_2") is True
+        and dns.get("address_count") == 2
+        and dns.get("unexpected_address_count") == 0
+        and api1_p.get("status") == "ok" and api1_p.get("http_code") == 200
+        and api2_p.get("status") == "ok" and api2_p.get("http_code") == 200
+        and gw_p.get("status") == "ok" and gw_p.get("http_code") == 200
     )
     if ready_ok:
-        return "production_running_ready", evidence, "ready"
-    return "production_running_not_ready", evidence, "not_ready"
+        return "production_running_ready", evidence, "ready", host_identity
+    return "production_running_not_ready", evidence, "not_ready", host_identity
 
 
 def collect_audit(*, base: Path = BASE, runner=subprocess.run) -> dict:
     errors: list[str] = []
-    containers = {}
-    for name in ALL_ALLOWLISTED_CONTAINERS:
-        containers[name] = _inspect_container(name, runner, scan_logs=(name in LOG_SCAN_CONTAINERS))
-
+    containers = {
+        name: _inspect_container(name, runner, scan_logs=(name in LOG_SCAN_CONTAINERS))
+        for name in ALL_ALLOWLISTED_CONTAINERS
+    }
     for name in ("supportflow-production-api-1-1", "supportflow-production-api-2-1"):
         if containers[name]["inspect_status"] == "present":
             containers[name]["has_production_api_alias"] = _container_has_prod_alias(name, runner)
-        else:
+        elif containers[name]["inspect_status"] == "not_found":
             containers[name]["has_production_api_alias"] = False
+        else:
+            containers[name]["has_production_api_alias"] = None
 
     networks = _collect_networks(runner, errors)
     volumes = _collect_volumes(runner, containers, errors)
@@ -990,17 +1246,18 @@ def collect_audit(*, base: Path = BASE, runner=subprocess.run) -> dict:
         "api_2_ready": _probe_http_in_container("supportflow-production-api-2-1", containers, "http://127.0.0.1:8080/health/ready", runner),
         "gateway_to_production_ready": _probe_http_in_container(GATEWAY_CONTAINER, containers, "http://production-api:8080/health/ready", runner),
         "gateway_to_staging_ready": _probe_http_in_container(GATEWAY_CONTAINER, containers, "http://staging-api:8080/health/ready", runner),
+        "ai": {
+            ai_name: {
+                "ready": _probe_http_in_container(ai_name, containers, "http://127.0.0.1:8000/health/ready", runner, use_python=True),
+                "embedding": _probe_http_in_container(ai_name, containers, "http://127.0.0.1:8000/health/embedding", runner, use_python=True),
+            }
+            for ai_name in AI_CONTAINER_CANDIDATES
+        },
     }
 
-    ai_probes = {}
-    for ai_name in AI_CONTAINER_CANDIDATES:
-        ai_probes[ai_name] = {
-            "ready": _probe_http_in_container(ai_name, containers, "http://127.0.0.1:8000/health/ready", runner, use_python=True),
-            "embedding": _probe_http_in_container(ai_name, containers, "http://127.0.0.1:8000/health/embedding", runner, use_python=True),
-        }
-    probes["ai"] = ai_probes
-
-    classification, evidence, readiness_status = _classify_production(containers, release_state, volumes, probes)
+    classification, evidence, readiness_status, host_identity_status = _classify_production(
+        containers, release_state, volumes, probes
+    )
     for c in containers.values():
         s = c.get("inspect_status")
         if s == "permission_denied":
@@ -1011,11 +1268,14 @@ def collect_audit(*, base: Path = BASE, runner=subprocess.run) -> dict:
             errors.append("docker_timeout")
         elif s == "inspect_error":
             errors.append("docker_inspect_error")
+    if _has_incomplete_probe(probes):
+        errors.append("probe_incomplete")
 
     unique_errors = sorted(e for e in set(errors) if e in ALLOWED_SAFE_ERROR_CODES)
+    partial_error_prefixes = ("docker_", "volume_list_", "network_inspect_")
     evidence_status = "partial" if (
         classification in ("inspect_permission_denied", "docker_unavailable", "audit_incomplete")
-        or any(e.startswith("docker_") for e in unique_errors)
+        or any(e.startswith(partial_error_prefixes) or e == "probe_incomplete" for e in unique_errors)
     ) else "complete"
 
     return {
@@ -1027,6 +1287,8 @@ def collect_audit(*, base: Path = BASE, runner=subprocess.run) -> dict:
         "readiness_status": readiness_status,
         "production_runtime_classification": classification,
         "target_evidence_status": evidence,
+        "host_identity_status": host_identity_status,
+        "destination_identity_status": "unverified",
         "collected_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "infra_git_sha": infra_git_sha,
         "extra_production_container_count": extra_prod_count,
@@ -1080,6 +1342,7 @@ def is_valid_audit_output(payload: str, expected_status: str) -> bool:
     required_top_keys = {
         "schema_version", "target", "readonly", "status", "evidence_status",
         "readiness_status", "production_runtime_classification", "target_evidence_status",
+        "host_identity_status", "destination_identity_status",
         "collected_at", "infra_git_sha", "extra_production_container_count",
         "containers", "networks", "volumes", "release_state", "probes",
         "host_resources", "errors",
@@ -1092,23 +1355,24 @@ def is_valid_audit_output(payload: str, expected_status: str) -> bool:
         or data.get("readonly") is not True
         or data.get("status") != expected_status
         or data.get("evidence_status") != expected_status
-        or data.get("readiness_status") not in ("ready", "not_ready")
+        or data.get("readiness_status") not in ALLOWED_READINESS_STATUSES
         or data.get("production_runtime_classification") not in ALLOWED_CLASSIFICATIONS
         or data.get("target_evidence_status") not in ALLOWED_TARGET_EVIDENCE
+        or data.get("host_identity_status") not in ALLOWED_HOST_IDENTITY_STATUSES
+        or data.get("destination_identity_status") not in ALLOWED_DESTINATION_IDENTITY_STATUSES
     ):
         return False
     if not isinstance(data.get("containers"), dict) or set(data["containers"].keys()) != set(ALL_ALLOWLISTED_CONTAINERS):
         return False
-    for cname, cdata in data["containers"].items():
+    for cdata in data["containers"].values():
         if not isinstance(cdata, dict):
             return False
-        if cdata.get("inspect_status") not in ALLOWED_INSPECT_STATUSES:
-            return False
-        if cdata.get("state") not in ALLOWED_CONTAINER_STATES:
-            return False
-        if cdata.get("health") not in ALLOWED_HEALTH_STATUSES:
-            return False
-        if cdata.get("log_scan_status") not in (ALLOWED_LOG_SCAN_STATUSES | {"skipped"}):
+        if (
+            cdata.get("inspect_status") not in ALLOWED_INSPECT_STATUSES
+            or cdata.get("state") not in ALLOWED_CONTAINER_STATES
+            or cdata.get("health") not in ALLOWED_HEALTH_STATUSES
+            or cdata.get("log_scan_status") not in (ALLOWED_LOG_SCAN_STATUSES | {"skipped"})
+        ):
             return False
         flags = cdata.get("error_flags", [])
         if not isinstance(flags, list) or not all(f in ALLOWED_ERROR_FLAGS for f in flags):
@@ -1117,28 +1381,17 @@ def is_valid_audit_output(payload: str, expected_status: str) -> bool:
         return False
     if not isinstance(data.get("networks"), dict) or not set(data["networks"].keys()).issubset(set(ALLOWLISTED_NETWORKS)):
         return False
-    if not isinstance(data.get("probes"), dict):
+    probes = data.get("probes")
+    if not isinstance(probes, dict):
         return False
-    if data["probes"].get("dns_production_api_from_gateway", {}).get("status") not in ALLOWED_DNS_STATUSES:
+    if probes.get("dns_production_api_from_gateway", {}).get("status") not in ALLOWED_DNS_STATUSES:
         return False
-    if data["probes"].get("gateway_nginx", {}).get("config_test") not in ALLOWED_NGINX_CHECK_STATUSES:
+    if probes.get("gateway_nginx", {}).get("config_test") not in ALLOWED_NGINX_CHECK_STATUSES:
         return False
     for key in ("api_1_ready", "api_2_ready", "gateway_to_production_ready", "gateway_to_staging_ready"):
-        if data["probes"].get(key, {}).get("status") not in ALLOWED_PROBE_STATUSES:
+        if probes.get(key, {}).get("status") not in ALLOWED_PROBE_STATUSES:
             return False
-    if data.get("host_resources", {}).get("kernel_oom", {}).get("status") not in ALLOWED_OOM_SCAN_STATUSES:
-        return False
-    if not isinstance(data.get("extra_production_container_count"), int):
-        return False
-    volumes = data.get("volumes")
-    if not isinstance(volumes, dict) or not isinstance(volumes.get("volumes"), list):
-        return False
-    if not isinstance(volumes.get("production_postgres_volume"), dict):
-        return False
-    release_state = data.get("release_state")
-    if not isinstance(release_state, dict) or not isinstance(release_state.get("recent_releases"), list):
-        return False
-    ai_probes = data["probes"].get("ai")
+    ai_probes = probes.get("ai")
     if not isinstance(ai_probes, dict) or not set(ai_probes.keys()).issubset(set(AI_CONTAINER_CANDIDATES)):
         return False
     for ai_entry in ai_probes.values():
@@ -1147,6 +1400,34 @@ def is_valid_audit_output(payload: str, expected_status: str) -> bool:
         for pkey in ("ready", "embedding"):
             if ai_entry.get(pkey, {}).get("status") not in ALLOWED_PROBE_STATUSES:
                 return False
+    volumes = data.get("volumes")
+    if not isinstance(volumes, dict) or volumes.get("status") not in ALLOWED_VOLUME_LIST_STATUSES:
+        return False
+    if not isinstance(volumes.get("volumes"), list) or not isinstance(volumes.get("production_postgres_volume"), dict):
+        return False
+    release_state = data.get("release_state")
+    if not isinstance(release_state, dict) or not isinstance(release_state.get("recent_releases"), list):
+        return False
+    dc = release_state.get("digest_comparison")
+    if not isinstance(dc, dict):
+        return False
+    for key in (
+        "api_1_vs_api_image",
+        "api_2_vs_api_image",
+        "worker_vs_worker_image",
+        "migration_vs_database_image_migrator",
+        "seed_roles_vs_database_image_migrator",
+        "postgres_server_vs_postgres_image",
+    ):
+        if dc.get(key) not in ALLOWED_DIGEST_MATCH_STATUSES:
+            return False
+    if dc.get("postgres_expected_source") not in ALLOWED_POSTGRES_EXPECTED_SOURCES:
+        return False
+    if data.get("host_resources", {}).get("kernel_oom", {}).get("status") not in ALLOWED_OOM_SCAN_STATUSES:
+        return False
+    extra = data.get("extra_production_container_count")
+    if extra is not None and not isinstance(extra, int):
+        return False
     return _walk_validate(data)
 
 
