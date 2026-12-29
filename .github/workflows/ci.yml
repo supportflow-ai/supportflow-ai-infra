@@ -120,29 +120,49 @@ jobs:
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
-      - name: Regression test R2 backup/restore scripts on disposable PG17
+      - name: Regression test R2 backup/restore scripts with real age on disposable PG17
         run: |
           set -Eeuo pipefail
+          umask 077
           python3 -m unittest tests.unit.test_r2_backup_scripts -v
+
+          # Install real age and age-keygen from trusted Ubuntu apt repository (no fake age shim).
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age >/dev/null
+          command -v age >/dev/null
+          command -v age-keygen >/dev/null
+          echo "Real age version: $(age --version)"
 
           TEST_ID="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-r2"
           PG="supportflow-r2-pg17-${TEST_ID}"
           WORK="$(mktemp -d)"
+          chmod 700 "$WORK"
           SHIM_BIN="$WORK/bin"
           FAKE_R2="$WORK/r2"
-          AGE_KEY="$WORK/fake-age.key"
-          mkdir -p "$SHIM_BIN" "$FAKE_R2"
-          echo "FAKE-AGE-KEY-NOT-SECRET" > "$AGE_KEY"
+          KEY_DIR="$WORK/keys"
+          AGE_KEY="$KEY_DIR/ephemeral-valid.key"
+          WRONG_AGE_KEY="$KEY_DIR/ephemeral-wrong.key"
+          mkdir -p "$SHIM_BIN" "$FAKE_R2" "$KEY_DIR"
           cleanup() {
             docker rm -f "$PG" >/dev/null 2>&1 || true
-            rm -rf "$WORK"
+            rm -rf -- "$WORK"
           }
           trap cleanup EXIT
+
+          # Generate one-time ephemeral keypairs strictly in tmpdir; never print, log, output, cache, or upload.
+          age-keygen -o "$AGE_KEY" >/dev/null 2>&1
+          age-keygen -o "$WRONG_AGE_KEY" >/dev/null 2>&1
+          chmod 600 "$AGE_KEY" "$WRONG_AGE_KEY"
+          AGE_RECIPIENT="$(age-keygen -y "$AGE_KEY" 2>/dev/null)"
+          [[ "$AGE_RECIPIENT" == age1* ]] || {
+            echo "::error::Generated ephemeral age recipient is invalid"
+            exit 1
+          }
 
           ADMIN_PW="$(openssl rand -hex 16)"
           echo "::add-mask::$ADMIN_PW"
 
-          # Isolated fake R2 (local filesystem) + fake age wrapper; docker, pg_dump, pg_restore, psql are REAL.
+          # Isolated fake R2 (local filesystem only); docker, pg_dump, pg_restore, psql, age, age-keygen are REAL.
           cat > "$SHIM_BIN/aws" <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -176,33 +196,7 @@ jobs:
               raise SystemExit(97)
           PY
           EOF
-          cat > "$SHIM_BIN/age" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          mode="encrypt"
-          out=""
-          src=""
-          while [[ $# -gt 0 ]]; do
-            case "$1" in
-              --decrypt) mode="decrypt"; shift ;;
-              --recipient|--identity) shift 2 ;;
-              --output) out="$2"; shift 2 ;;
-              *) src="$1"; shift ;;
-            esac
-          done
-          python3 - "$mode" "$src" "$out" <<'PY'
-          import sys
-          mode, src, out = sys.argv[1:]
-          raw = open(src, "rb").read()
-          tag = b"FAKE-AGE-V1:"
-          if mode == "encrypt":
-              open(out, "wb").write(tag + raw)
-          else:
-              assert raw.startswith(tag), "fake age header missing"
-              open(out, "wb").write(raw[len(tag):])
-          PY
-          EOF
-          chmod +x "$SHIM_BIN/aws" "$SHIM_BIN/age"
+          chmod +x "$SHIM_BIN/aws"
 
           docker run -d --name "$PG" --network none \
             -e POSTGRES_DB=src_fake_db \
@@ -239,45 +233,65 @@ jobs:
           export R2_BACKUP_BUCKET="fake-backup-bucket"
           export AWS_ACCESS_KEY_ID="fake-id"
           export AWS_SECRET_ACCESS_KEY="fake-secret"
-          export AGE_RECIPIENT="age1fake000000000000000000000000000000000000000000000000000000"
+          export AGE_RECIPIENT
           export BACKUP_TMP_DIR="$WORK"
           export VERIFY_TMP_DIR="$WORK"
-          export BACKUP_ID="pg17-rehearsal-001"
+          export BACKUP_ID="pg17-real-age-001"
 
-          # Run actual backup_postgres_r2.sh against real PG17 with real docker CLI.
+          # Run actual backup_postgres_r2.sh using real age + real docker + real PG17.
           bash scripts/backup_postgres_r2.sh
-          MANIFEST_KEY="postgres/src_fake_db/pg17-rehearsal-001.dump.age.manifest.json"
+          ARCHIVE_PATH="$FAKE_R2/fake-backup-bucket/postgres/src_fake_db/pg17-real-age-001.dump.age"
+          MANIFEST_KEY="postgres/src_fake_db/pg17-real-age-001.dump.age.manifest.json"
+          test -s "$ARCHIVE_PATH"
           test -s "$FAKE_R2/fake-backup-bucket/$MANIFEST_KEY"
+
+          # Verify real age ciphertext format and absence of plaintext markers.
+          ARCHIVE_PATH="$ARCHIVE_PATH" python3 - <<'PY'
+          import os
+          data = open(os.environ["ARCHIVE_PATH"], "rb").read()
+          assert data.startswith(b"age-encryption.org/v1"), "missing real age header"
+          assert b"FAKE-AGE-V1:" not in data, "unexpected shim header"
+          assert b"PGDMP" not in data, "plaintext pg_dump magic found in archive"
+          assert "Bản ghi giả UTF-8".encode("utf-8") not in data, "plaintext fixture marker found in archive"
+          PY
 
           export RESTORE_DOCKER_CONTEXT="$(docker context show)"
           export RESTORE_POSTGRES_CONTAINER="$PG"
           export RESTORE_POSTGRES_USER="postgres"
           export BACKUP_MANIFEST_KEY="$MANIFEST_KEY"
-          export AGE_IDENTITY_FILE="$AGE_KEY"
 
-          # Refuse source DB overwrite.
-          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=src_fake_db bash scripts/restore_postgres_r2_disposable.sh; then
+          # 1. Refuse source DB overwrite.
+          if AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=src_fake_db bash scripts/restore_postgres_r2_disposable.sh; then
             echo "::error::Expected restore to refuse source DB name"
             exit 1
           fi
-          # Refuse non-empty target DB.
-          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_nonempty_ci bash scripts/restore_postgres_r2_disposable.sh; then
+          # 2. Refuse non-empty target DB.
+          if AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_nonempty_ci bash scripts/restore_postgres_r2_disposable.sh; then
             echo "::error::Expected restore to refuse non-empty target DB"
             exit 1
           fi
-          # Refuse corrupted archive.
-          if FAKE_R2_CORRUPT=1 RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh; then
+          # 3. Refuse wrong age identity key and confirm ZERO tables written to target DB.
+          if AGE_IDENTITY_FILE="$WRONG_AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to fail with wrong age identity"
+            exit 1
+          fi
+          AFTER_WRONG_KEY_TABLES="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_fake_ci -Atc "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema');")"
+          test "$AFTER_WRONG_KEY_TABLES" = "0"
+          # 4. Refuse corrupted ciphertext and confirm ZERO tables written to target DB.
+          if FAKE_R2_CORRUPT=1 AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh; then
             echo "::error::Expected restore to refuse corrupted archive"
             exit 1
           fi
+          AFTER_CORRUPT_TABLES="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_fake_ci -Atc "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema');")"
+          test "$AFTER_CORRUPT_TABLES" = "0"
 
-          # Succeed into empty disposable DB and verify exact UTF-8 + binary bytea round-trip.
-          RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh
+          # 5. Succeed with valid one-time age key into empty disposable DB and verify exact UTF-8 + bytea parity.
+          AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh
           DST_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_fake_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
           test "$DST_HASH" = "$SRC_HASH"
           SRC_AFTER="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
           test "$SRC_AFTER" = "$SRC_HASH"
-          echo "R2_SCRIPTS_PG17_CHECK: {\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_db_refused\":true,\"nonempty_refused\":true,\"corrupt_refused\":true,\"source_untouched\":true}"
+          echo "R2_REAL_AGE_PG17_CHECK: {\"real_age\":true,\"ciphertext_verified\":true,\"wrong_key_refused\":true,\"wrong_key_target_tables\":0,\"corrupt_refused\":true,\"corrupt_target_tables\":0,\"source_db_refused\":true,\"nonempty_refused\":true,\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_untouched\":true}"
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
