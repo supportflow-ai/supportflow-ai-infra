@@ -49,15 +49,19 @@ def main():
     if ready.get("id") != args.release_id or ready.get("sha256") != args.bundle_sha256:
         raise SystemExit("Backend ready receipt does not match this workflow run")
 
-    ai_project = "supportflow-staging-ai-runtime" if args.project == "staging" else "supportflow-production-ai-runtime"
-    ai_network = "supportflow-staging-ai-network" if args.project == "staging" else "supportflow-production-ai-network"
-    ai_container = ai_project + "-ai-service-1"
-    container = json.loads(run("docker", "inspect", ai_container))[0]
-    if (container["Config"]["Image"] != ready["ai"]
-            or container["State"]["Health"]["Status"] != "healthy"
-            or set(container["NetworkSettings"]["Networks"]) != {ai_network}
-            or container["HostConfig"].get("PortBindings")):
-        raise SystemExit("Independent AI runtime is not healthy or its immutable image/network changed")
+    container = None
+    ai_container = None
+    ai_network = None
+    if args.project == "staging" or ready.get("ai") is not None:
+        ai_project = "supportflow-staging-ai-runtime" if args.project == "staging" else "supportflow-production-ai-runtime"
+        ai_network = "supportflow-staging-ai-network" if args.project == "staging" else "supportflow-production-ai-network"
+        ai_container = ai_project + "-ai-service-1"
+        container = json.loads(run("docker", "inspect", ai_container))[0]
+        if (container["Config"]["Image"] != ready["ai"]
+                or container["State"]["Health"]["Status"] != "healthy"
+                or set(container["NetworkSettings"]["Networks"]) != {ai_network}
+                or container["HostConfig"].get("PortBindings")):
+            raise SystemExit("Independent AI runtime is not healthy or its immutable image/network changed")
 
     request = urllib.request.Request(args.health_url, headers={"Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=15) as response:
@@ -73,9 +77,10 @@ def main():
         name = item["Name"].lstrip("/")
         health = item["State"].get("Health", {}).get("Status", item["State"].get("Status"))
         print(f"{name}: image={item['Config']['Image']} image_id={item['Image']} state={item['State']['Status']} health={health}")
-    print(f"{ai_container}: image={container['Config']['Image']} image_id={container['Image']} network={ai_network}")
+    if container is not None:
+        print(f"{ai_container}: image={container['Config']['Image']} image_id={container['Image']} network={ai_network}")
     deliver(job, proof)
-    print("Backend health, active Web metadata and isolated AI runtime verified; ACK written.")
+    print("Backend health and active Web metadata verified; AI runtime checked when enabled; ACK written.")
 
 
 if __name__ == "__main__":
