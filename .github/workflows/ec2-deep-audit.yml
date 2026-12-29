@@ -80,31 +80,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export LC_ALL=C
-          AUDIT_B64="$(base64 -w0 scripts/audit_staging_backend_readonly.py)"
-          REMOTE_SCRIPT="$(cat <<'REMOTE'
-          bash -c 'set -euo pipefail
-          printf "%s" "__AUDIT_B64__" | base64 -d | python3 -E -s -
-          '
-          REMOTE
-          )"
-          REMOTE_SCRIPT="${REMOTE_SCRIPT/__AUDIT_B64__/$AUDIT_B64}"
-          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
+          umask 077
+          PARAMS_FILE="$(mktemp)"
+          SEND_ERROR_FILE="$(mktemp)"
+          ERROR_FILE="$(mktemp)"
+          trap 'rm -f "$PARAMS_FILE" "$SEND_ERROR_FILE" "$ERROR_FILE"' EXIT
+
+          if ! METRICS_JSON="$(python3 -c '
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from audit_staging_backend_readonly import build_ssm_audit_parameters
+          raw = Path("scripts/audit_staging_backend_readonly.py").read_bytes()
+          payload, metrics = build_ssm_audit_parameters(raw)
+          Path(sys.argv[1]).write_text(payload, encoding="utf-8")
+          print(json.dumps(metrics, sort_keys=True))
+          ' "$PARAMS_FILE")"; then
+            echo "::error::The Staging SSM audit payload could not be packaged within the safe size limit."
+            exit 1
+          fi
+          echo "SSM payload metrics: $METRICS_JSON"
+
           if ! COMMAND_ID="$(aws ssm send-command \
             --region "$AWS_REGION" \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
             --comment 'SupportFlow Staging read-only Backend audit' \
             --timeout-seconds 60 \
-            --parameters "$PARAMETERS" \
+            --parameters "file://$PARAMS_FILE" \
             --query 'Command.CommandId' \
-            --output text 2>/dev/null)"; then
-            echo "::error::The configured Staging SSM audit command could not be sent."
+            --output text 2>"$SEND_ERROR_FILE")"; then
+            SEND_ERR_CLASS="$(python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); from audit_staging_backend_readonly import classify_ssm_send_error; print(classify_ssm_send_error(Path(sys.argv[1]).read_text(errors="replace")))' "$SEND_ERROR_FILE" 2>/dev/null || echo unknown_send_error)"
+            echo "::error::The configured Staging SSM audit command could not be sent (class=$SEND_ERR_CLASS, metrics=$METRICS_JSON)."
             exit 1
           fi
 
-          ERROR_FILE="$(mktemp)"
-          trap 'rm -f "$ERROR_FILE"' EXIT
           for attempt in $(seq 1 60); do
             if RESULT="$(aws ssm get-command-invocation \
               --region "$AWS_REGION" \

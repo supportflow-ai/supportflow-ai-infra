@@ -1083,8 +1083,9 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertIn("describe-instance-information", workflow)
         self.assertIn("11d5960a326750d5838078e36cf38b85af677262", workflow)
         self.assertIn("7474bc4690e29a8392af63c5b98e7449536d5c3a", workflow)
-        self.assertIn("bash -c", workflow)
-        self.assertIn("python3 -E -s -", workflow)
+        self.assertIn("build_ssm_audit_parameters", workflow)
+        self.assertIn('--parameters "file://$PARAMS_FILE"', workflow)
+        self.assertIn("classify_ssm_send_error", workflow)
         self.assertIn("is_valid_audit_output", workflow)
         self.assertNotIn("SOURCE_REPO_READ_TOKEN", workflow)
         self.assertNotRegex(workflow, r"(?im)^\s*packages\s*:")
@@ -1857,6 +1858,62 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         unavail_res = audit.collect(self.base, cand_runner, pool_file=self.pool_file)
         self.assertEqual(unavail_res["ingress_network"]["app_db_conn_shared_match"]["status"], "unavailable")
         self.assertFalse(unavail_res["ingress_network"]["app_db_conn_shared_match"]["all_three_containers_checked"])
+
+    def test_ssm_audit_parameters_compressed_verified_and_error_classification_safe(self):
+        script_bytes = (ROOT / "scripts" / "audit_staging_backend_readonly.py").read_bytes()
+        params_json, metrics = audit.build_ssm_audit_parameters(script_bytes)
+        self.assertEqual(metrics["raw_bytes"], len(script_bytes))
+        self.assertLess(metrics["parameters_json_bytes"], audit.MAX_SSM_PARAMETERS_BYTES)
+        self.assertLess(metrics["parameters_json_bytes"], 102400)
+        parsed = json.loads(params_json)
+        self.assertEqual(list(parsed.keys()), ["commands"])
+        self.assertEqual(len(parsed["commands"]), 1)
+        cmd = parsed["commands"][0]
+        self.assertTrue(cmd.startswith("python3 -E -s -c '"))
+
+        # Extract the Python snippet passed to -c and run it against a tiny benign payload to verify SHA-256 + exec.
+        marker = "OK_PAYLOAD_42"
+        mini_payload = f"if __name__ == '__main__':\n    print('{marker}')\n".encode("utf-8")
+        mini_json, _ = audit.build_ssm_audit_parameters(mini_payload)
+        mini_cmd = json.loads(mini_json)["commands"][0]
+        py_code = mini_cmd.split("python3 -E -s -c '", 1)[1][:-1]
+        ok_proc = subprocess.run([sys.executable, "-E", "-s", "-c", py_code], capture_output=True, text=True, check=False)
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+        self.assertEqual(ok_proc.stdout.strip(), marker)
+
+        # Tampered digest MUST abort without executing payload.
+        import hashlib
+        tampered = py_code.replace(hashlib.sha256(mini_payload).hexdigest(), "0" * 64)
+        bad_proc = subprocess.run([sys.executable, "-E", "-s", "-c", tampered], capture_output=True, text=True, check=False)
+        self.assertNotEqual(bad_proc.returncode, 0)
+        self.assertNotIn(marker, bad_proc.stdout)
+
+        # Oversized payload fails closed before calling aws ssm send-command.
+        with self.assertRaisesRegex(ValueError, "ssm_parameters_exceed_safe_limit"):
+            audit.build_ssm_audit_parameters(script_bytes, max_parameters_bytes=1024)
+
+        # Error classification returns fixed safe enums only, never raw stderr/ARNs/IDs/IPs.
+        for raw_err, expected_class in (
+            ("An error occurred (MaxDocumentSizeExceeded): exceeds the 100KB limit i-0123456789abcdef0", "max_document_size_exceeded"),
+            ("ValidationException: Parameter validation failed arn:aws:ssm:ap-southeast-2:123456789012", "parameter_validation_error"),
+            ("InvalidParameters: bad input 192.0.2.1", "invalid_parameters"),
+            ("AccessDeniedException: secret-marker", "access_denied"),
+            ("ThrottlingException: Rate exceeded", "throttled"),
+            ("InvalidInstanceId: i-0123456789abcdef0", "invalid_instance"),
+            ("aws: command not found", "cli_unavailable"),
+            ("weird unknown detail secret-marker", "unknown_send_error"),
+        ):
+            classified = audit.classify_ssm_send_error(raw_err)
+            self.assertEqual(classified, expected_class)
+            for forbidden in ("i-0123456789abcdef0", "arn:aws:", "192.0.2.", "secret-marker"):
+                self.assertNotIn(forbidden, classified)
+
+        workflow = (ROOT / ".github" / "workflows" / "ec2-deep-audit.yml").read_text(encoding="utf-8")
+        self.assertIn('--parameters "file://$PARAMS_FILE"', workflow)
+        self.assertIn("build_ssm_audit_parameters", workflow)
+        self.assertIn("classify_ssm_send_error", workflow)
+        self.assertIn('2>"$SEND_ERROR_FILE"', workflow)
+        self.assertNotIn('--output text 2>/dev/null', workflow.split("send-command", 1)[1])
 
 
 if __name__ == "__main__":
