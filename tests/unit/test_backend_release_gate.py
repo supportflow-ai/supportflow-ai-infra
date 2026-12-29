@@ -7,6 +7,7 @@ from scripts.backend_release_gate import (
     infra_ci_runs_for_sha,
     require_latest_backend_ci_run,
     require_latest_infra_ci_run,
+    require_backend_release_attempt,
     require_staging_branch_head,
     wait_for_latest_backend_ci_run,
 )
@@ -137,6 +138,51 @@ class BackendReleaseGateTests(unittest.TestCase):
         self.assertEqual(selected, new_success)
         self.assertEqual(sleeps, [10, 10])
 
+    def test_wait_accepts_equivalent_utc_timestamp_formats_across_snapshots(self):
+        source_sha = "a" * 40
+        first = run(source_sha, created_at="2026-12-29T00:00:00Z")
+        confirmation = dict(first, created_at="2026-12-29T00:00:00+00:00")
+        snapshots = iter([[first], [confirmation]])
+        self.assertEqual(
+            wait_for_latest_backend_ci_run(
+                lambda: next(snapshots), source_sha, max_attempts=1
+            ),
+            confirmation,
+        )
+
+    def test_ci_wait_timeout_is_a_total_budget(self):
+        source_sha = "a" * 40
+        pending = run(source_sha, status="in_progress", conclusion=None)
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with self.assertRaises(TimeoutError):
+            wait_for_latest_backend_ci_run(
+                lambda: [pending],
+                source_sha,
+                timeout_seconds=25,
+                interval_seconds=10,
+                sleep_fn=sleep,
+                monotonic_fn=lambda: now[0],
+            )
+        self.assertEqual(sleeps, [10, 10, 5])
+        self.assertEqual(now[0], 25)
+
+    def test_partial_rerun_is_rejected_and_full_rerun_attempt_is_consistent(self):
+        source_sha = "a" * 40
+        attempt_one = f"stg-be-{source_sha[:12]}-12345-a1"
+        attempt_two = f"stg-be-{source_sha[:12]}-12345-a2"
+        with self.assertRaisesRegex(ValueError, "Re-run all jobs"):
+            require_backend_release_attempt(attempt_one, source_sha, 12345, 2)
+        self.assertEqual(
+            require_backend_release_attempt(attempt_two, source_sha, 12345, 2),
+            attempt_two,
+        )
+
     def test_wait_times_out_for_latest_pending_run_and_fails_missing_registration(self):
         source_sha = "a" * 40
         pending = run(source_sha, status="in_progress", conclusion=None)
@@ -184,6 +230,13 @@ class BackendReleaseGateTests(unittest.TestCase):
         self.assertEqual(require_latest_infra_ci_run([passed], infra_sha), passed)
         with self.assertRaisesRegex(ValueError, "latest Infra Staging CI run"):
             require_latest_infra_ci_run([pending], infra_sha)
+        for conclusion in ("failure", "skipped", "cancelled"):
+            with self.subTest(conclusion=conclusion), self.assertRaisesRegex(
+                ValueError, "Infra CI failed"
+            ):
+                completed_infra_ci_run(
+                    [run(infra_sha, run_id=202, conclusion=conclusion)], infra_sha
+                )
 
     def test_staging_branch_head_rejects_stale_dispatch(self):
         source_sha = "a" * 40

@@ -17,55 +17,54 @@ RUNS_URL = (
 )
 
 
-def request_json(url, tokens):
-    permission_errors = []
-    for token in tokens:
-        if not token:
-            continue
-        request = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": "Bearer " + token,
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            if error.code in (401, 403):
-                permission_errors.append(error.code)
-                continue
-            raise SystemExit(f"GitHub API request failed with HTTP {error.code}") from None
-        except urllib.error.URLError:
-            raise SystemExit("GitHub API request failed") from None
-    if permission_errors:
-        raise SystemExit("No configured read token can verify Infra Staging CI")
-    raise SystemExit("A read token is required to verify Infra Staging CI")
+def request_json(url, token):
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f"GitHub API request failed with HTTP {error.code}") from None
+    except urllib.error.URLError:
+        raise SystemExit("GitHub API request failed") from None
 
 
 def main():
     infra_sha = os.environ.get("INFRA_SHA", "")
-    tokens = (
-        os.environ.get("INFRA_REPO_TOKEN", ""),
-        os.environ.get("SOURCE_REPO_READ_TOKEN", ""),
-    )
+    token = os.environ.get("INFRA_REPO_TOKEN", "")
     if not re.fullmatch(r"[a-f0-9]{40}", infra_sha):
         raise SystemExit("INFRA_SHA must be a full lowercase commit SHA")
-    if not any(tokens):
-        raise SystemExit("A read token is required")
+    if not token:
+        raise SystemExit("INFRA_REPO_TOKEN is required")
+    try:
+        timeout_seconds = int(os.environ.get("CI_WAIT_TIMEOUT_SECONDS", "60"))
+    except ValueError:
+        raise SystemExit("CI_WAIT_TIMEOUT_SECONDS must be a positive integer") from None
+    if timeout_seconds <= 0:
+        raise SystemExit("CI_WAIT_TIMEOUT_SECONDS must be a positive integer")
 
     def current_branch_sha():
-        return request_json(BRANCH_URL, tokens).get("commit", {}).get("sha")
+        return request_json(BRANCH_URL, token).get("commit", {}).get("sha")
 
     try:
         require_staging_branch_head(infra_sha, current_branch_sha())
 
         def fetch_runs():
-            return request_json(RUNS_URL, tokens).get("workflow_runs", [])
+            payload = request_json(RUNS_URL, token)
+            runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+            if not isinstance(runs, list):
+                raise SystemExit("GitHub workflow-runs API returned an invalid payload")
+            return runs
 
-        selected = wait_for_latest_infra_ci_run(fetch_runs, infra_sha)
+        selected = wait_for_latest_infra_ci_run(
+            fetch_runs, infra_sha, timeout_seconds=timeout_seconds
+        )
         require_staging_branch_head(infra_sha, current_branch_sha())
     except (TimeoutError, ValueError) as error:
         raise SystemExit(str(error)) from None

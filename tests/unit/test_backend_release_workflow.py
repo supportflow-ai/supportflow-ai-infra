@@ -31,8 +31,17 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/wait_staging_ci.py", staging)
         self.assertEqual(staging.count("scripts/wait_staging_ci.py"), 2)
         self.assertIn("actions: read", staging)
+        deploy_job = staging.split("  deploy-backend-staging:", 1)[1]
+        deploy_permissions = deploy_job.split("    permissions:\n", 1)[1].split("\n    env:", 1)[0]
+        self.assertIn("actions: read", deploy_permissions)
+        self.assertIn("contents: read", deploy_permissions)
+        self.assertIn("id-token: write", deploy_permissions)
+        self.assertIn('CI_WAIT_TIMEOUT_SECONDS: "480"', staging)
+        self.assertIn('CI_WAIT_TIMEOUT_SECONDS: "30"', staging)
+        self.assertIn("scripts/check_backend_release_attempt.py", staging)
         self.assertEqual(staging.count("scripts/check_backend_staging_ref.py"), 3)
         self.assertEqual(staging.count("scripts/check_infra_staging_ref.py"), 2)
+        self.assertNotIn("SOURCE_REPO_READ_TOKEN", (ROOT / "scripts/check_infra_staging_ref.py").read_text())
         self.assertLess(
             staging.index("Recheck current Infra Staging source before OIDC"),
             staging.index("Configure AWS credentials with OIDC"),
@@ -40,6 +49,14 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(
             staging.index("Recheck current Backend Staging source before OIDC"),
             staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Reject unsafe partial rerun before requesting credentials"),
+            staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Reject unsafe partial rerun before requesting credentials"),
+            staging.index("Verify and publish immutable Backend bundle"),
         )
         self.assertLess(
             staging.index("Recheck Backend Staging source immediately before SSM"),
@@ -53,7 +70,7 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         infra_ref_check = (ROOT / "scripts/check_infra_staging_ref.py").read_text()
         self.assertIn("wait_for_latest_backend_ci_run", backend_ref_check)
         self.assertIn("wait_for_latest_infra_ci_run", infra_ref_check)
-        self.assertIn("SOURCE_REPO_READ_TOKEN", infra_ref_check)
+        self.assertNotIn("SOURCE_REPO_READ_TOKEN", infra_ref_check)
 
     def test_backend_release_id_includes_run_attempt_across_bundle_and_receipt(self):
         staging = (ROOT / ".github/workflows/staging-backend-deploy.yml").read_text()
@@ -138,6 +155,12 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("--run-attempt 2", ack_command)
         payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-backend-ssm-bootstrap>", "exec")
+        self.assertIn('current.json', command)
+        self.assertIn('previous_web', command)
+        self.assertIn('workflow', command)
+        self.assertIn('ARCHIVE="$WORK/payload.tar.gz"', command)
+        self.assertIn('aws s3api get-object', command)
+        self.assertIn('if not current.is_file():', payload)
 
     def test_backend_ack_checks_active_ai_runtime_and_web_health(self):
         ack = (ROOT / "scripts/ack_backend_release.py").read_text()

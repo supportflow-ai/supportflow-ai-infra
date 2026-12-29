@@ -116,6 +116,25 @@ class TransactionTests(unittest.TestCase):
         self.new.compose.assert_not_called()
         self.assertFalse((self.state/'pending.json').exists())
 
+    def test_migration_failure_preserves_pending_evidence_and_blocks_retry(self):
+        self.new.migrate.side_effect = RuntimeError('synthetic migration failure')
+        with self.assertRaisesRegex(RuntimeError, 'synthetic migration failure'):
+            self.execute()
+
+        pending = self.state/'pending.json'
+        self.assertEqual(h.read(pending)['phase'], 'preparing')
+        self.assertEqual(h.read(self.current), self.prior)
+        self.assertEqual(h.read(self.ai_state), self.ai_pointer)
+        self.assertEqual(self.new.compose.call_args_list[0].args[-1], 'pull')
+        self.assertEqual(len(self.new.compose.call_args_list), 1)
+        self.old.compose.assert_not_called()
+        self.new.migrate.assert_called_once()
+
+        with self.assertRaisesRegex(ValueError, 'lượt trước'):
+            self.execute()
+        self.assertTrue(pending.is_file())
+        self.new.migrate.assert_called_once()
+
     def test_drain_failure_does_not_recreate(self):
         self.gateway.route.side_effect = [ValueError('drain'),None]
         with self.assertRaises(ValueError):

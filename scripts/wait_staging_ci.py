@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -24,8 +25,16 @@ def main():
     wait_for_latest = REPOSITORIES.get(repo)
     if wait_for_latest is None:
         raise SystemExit("Unsupported Staging CI repository")
+    if not re.fullmatch(r"[a-f0-9]{40}", source_sha):
+        raise SystemExit("CI_SOURCE_SHA must be a full lowercase commit SHA")
     if not token:
         raise SystemExit("CI_TOKEN is required")
+    try:
+        timeout_seconds = int(os.environ.get("CI_WAIT_TIMEOUT_SECONDS", "480"))
+    except ValueError:
+        raise SystemExit("CI_WAIT_TIMEOUT_SECONDS must be a positive integer") from None
+    if timeout_seconds <= 0:
+        raise SystemExit("CI_WAIT_TIMEOUT_SECONDS must be a positive integer")
 
     url = (
         f"https://api.github.com/repos/{repo}/actions/workflows/ci.yml/runs"
@@ -42,13 +51,21 @@ def main():
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response).get("workflow_runs", [])
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = json.load(response)
         except urllib.error.HTTPError as error:
             raise SystemExit(f"GitHub workflow-runs API returned HTTP {error.code}") from None
+        except urllib.error.URLError:
+            raise SystemExit("GitHub workflow-runs API request failed") from None
+        runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            raise SystemExit("GitHub workflow-runs API returned an invalid payload")
+        return runs
 
     try:
-        selected = wait_for_latest(fetch_runs, source_sha)
+        selected = wait_for_latest(
+            fetch_runs, source_sha, timeout_seconds=timeout_seconds
+        )
     except (TimeoutError, ValueError) as error:
         raise SystemExit(str(error)) from None
     print(

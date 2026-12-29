@@ -59,6 +59,7 @@ jobs:
           CI_REPOSITORY: supportflow-ai/supportflow-ai-infra
           CI_SOURCE_SHA: ${{ github.sha }}
           CI_TOKEN: ${{ github.token }}
+          CI_WAIT_TIMEOUT_SECONDS: "480"
         run: python3 scripts/wait_staging_ci.py
 
       - name: Wait for latest successful Backend CI on exact Staging SHA
@@ -66,12 +67,14 @@ jobs:
           CI_REPOSITORY: supportflow-ai/ai-it-service-desk
           CI_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           CI_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "480"
         run: python3 scripts/wait_staging_ci.py
 
       - name: Recheck current Backend Staging branch head and CI freshness
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_backend_staging_ref.py
 
       - name: Set up Docker Buildx
@@ -189,6 +192,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
@@ -210,17 +214,25 @@ jobs:
           test -n "${{ vars.RELEASE_BUCKET }}" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
           test -n "${{ vars.RELEASE_ACCOUNT_ID }}" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
           [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
+      - name: Reject unsafe partial rerun before requesting credentials
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_ID: ${{ needs.validate-backend.outputs.release_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 scripts/check_backend_release_attempt.py
       - name: Recheck current Backend Staging source before OIDC
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_backend_staging_ref.py
 
       - name: Recheck current Infra Staging source before OIDC
         env:
           INFRA_SHA: ${{ github.sha }}
           INFRA_REPO_TOKEN: ${{ github.token }}
-          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_infra_staging_ref.py
 
       - name: Configure AWS credentials with OIDC
@@ -261,13 +273,14 @@ jobs:
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
           SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_backend_staging_ref.py
 
       - name: Recheck current Infra Staging source immediately before SSM
         env:
           INFRA_SHA: ${{ github.sha }}
           INFRA_REPO_TOKEN: ${{ github.token }}
-          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_infra_staging_ref.py
 
       - name: Deploy Backend through verified SSM transaction
