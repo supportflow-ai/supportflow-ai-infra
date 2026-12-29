@@ -4,7 +4,7 @@
 
 `deploy/compose.release.yml` nhận hai chuỗi kết nối riêng: `MIGRATOR_DATABASE_CONNECTION_STRING` cho migrate/seed roles và `APP_DATABASE_CONNECTION_STRING` cho API/Worker. `POSTGRES_USER` cùng `POSTGRES_PASSWORD` chỉ dùng để khởi tạo tài khoản quản trị của container PostgreSQL. Tạo trước hai role riêng bằng quy trình quản trị database đã duyệt; role ứng dụng không được sở hữu schema hoặc có quyền DDL. Cấp quyền mặc định để migration tạo bảng/sequence mới mà ứng dụng vẫn dùng được. Đặt các chuỗi kết nối và mật khẩu trong secret manager hoặc env file được bảo vệ, không dùng placeholder trong môi trường triển khai.
 
-Backend và AI Service cùng chạy trên Backend EC2. AI Service là một container dùng chung Staging/Production, chỉ nối vào Docker network internal `supportflow-ai-network`; không publish port 8000, không tham gia ingress, không nối PostgreSQL và không nhận DB credential. API/Worker của từng môi trường được nối thêm vào network này và gọi `http://ai-service:8000`. AI xác thực hai token S2S độc lập: `AI_STAGING_S2S_TOKEN` và `AI_PRODUCTION_S2S_TOKEN`; mỗi Backend env file chỉ giữ token tương ứng. Giữ `AI_ENABLED=false` cho đến khi kiểm tra readiness, embedding, Bearer và luồng Backend hoàn tất.
+Backend Staging, Backend Production, AI Staging và AI Production chạy trên cùng một EC2 nhưng là **bốn khối runtime độc lập**. Mỗi khối có Compose project/container namespace riêng; hai Backend có database/volume/env/ingress riêng; hai AI có image state/env/network riêng. AI Staging chỉ nối với Backend Staging qua `supportflow-ai-staging-network`; AI Production chỉ nối với Backend Production qua `supportflow-ai-production-network`. Không có network dùng chung giữa Staging và Production. AI không publish port, không tham gia public ingress, không nối PostgreSQL và không nhận DB credentials. Giữ `AI_ENABLED=false` cho đến khi từng cặp Backend/AI được kiểm tra readiness, embedding, Bearer và luồng nghiệp vụ.
 
 ## Cấu hình danh tính và hàng đợi OTP
 
@@ -50,7 +50,7 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
-Không deploy AI Service khi Backend Staging CI chạy. AI runtime là shared dependency nên thay đổi AI có hiệu lực đồng thời với Backend Staging và Production sau khi được duyệt.
+Không deploy AI Service khi Backend Staging CI chạy. AI Staging và AI Production là hai runtime riêng; deploy một môi trường không recreate, restart hoặc đổi digest của môi trường còn lại.
 
 ## Staging và production theo digest
 
@@ -160,7 +160,7 @@ R2 không phải service trong Compose và phải được provision sẵn ngoà
 
 ## Triển khai AI Service cùng Backend trên EC2
 
-AI runtime dùng chung chạy trên Backend EC2 `i-0c0162dcfdec31470` trong Compose project riêng `supportflow-ai-runtime`. Backend Staging và Production vẫn dùng hai Compose project, database, volumes, credentials và ingress độc lập. Chỉ API/Worker được tham gia thêm Docker network internal `supportflow-ai-network`; AI container chỉ tham gia network này, không có `ports:`, không tham gia public ingress, không kết nối PostgreSQL và không có DB credentials.
+AI Staging và AI Production chạy trên cùng Backend EC2 nhưng trong hai Compose project độc lập: `supportflow-ai-staging` và `supportflow-ai-production`. Mỗi runtime có container, release state, env file và Docker network internal riêng (`supportflow-ai-staging-network`, `supportflow-ai-production-network`). Backend Compose chỉ nối vào network theo `DEPLOY_ENV`; endpoint vẫn là `http://ai-service:8000` trong network riêng của môi trường. AI không có `ports:`, không tham gia public ingress, không kết nối PostgreSQL và không có DB credentials.
 
 ### 1. Provision secret trên EC2
 
@@ -191,7 +191,7 @@ Không bật `AI_ENABLED=true` hoặc Knowledge indexing chỉ vì container hea
 Các lệnh kiểm tra trên EC2:
 
 ```bash
-docker network inspect supportflow-ai-network
+docker network inspect supportflow-ai-staging-network\ndocker network inspect supportflow-ai-production-network
 docker compose --project-name supportflow-ai-runtime \
   --env-file deploy/.env.ai-runtime \
   --env-file .deploy-state/ai-runtime/current-images.env \
