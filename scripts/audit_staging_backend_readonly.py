@@ -42,8 +42,158 @@ POSTGRES_VOLUME = "supportflow-staging-postgres-data"
 POSTGRES_DESTINATION = "/var/lib/postgresql/data"
 CLAMAV_CONFIG_DESTINATION = "/etc/clamav/clamd.conf"
 MAX_STATE_BYTES = 64 * 1024
+MAX_DEPLOY_LOG_BYTES = 256 * 1024
+MAX_PROC_BYTES = 64 * 1024
 MAX_SSM_OUTPUT_BYTES = 24000
 MAX_SSM_PARAMETERS_BYTES = 96000
+DEPLOY_PROJECTS = (
+    "staging",
+    "production",
+    "production-ai-runtime",
+    "staging-ai-runtime",
+)
+AI_FAILED_RUN_ID = "52339991634-1"
+AI_FAILED_DEPLOY_LOG_REL = (
+    Path(".deploy-state/staging-ai-runtime/incoming") / AI_FAILED_RUN_ID / "deploy.log"
+)
+DOCKER_STATE_DIR = Path("/var/lib/docker")
+PROC_MEMINFO = Path("/proc/meminfo")
+PROC_VMSTAT = Path("/proc/vmstat")
+RAM_OK_MIB = 4096
+RAM_WARN_MIB = 2048
+DISK_OK_MIB = 10240
+DISK_WARN_MIB = 5120
+PENDING_STATE_VALUES = frozenset({"present", "absent", "unknown"})
+PENDING_SUMMARY_VALUES = frozenset({"clear", "blocked", "unknown"})
+RESOURCE_LEVEL_VALUES = frozenset({"ok", "warn", "low", "unknown"})
+OOM_SUMMARY_VALUES = frozenset({"clear", "detected", "unknown"})
+PREFLIGHT_STATUS_VALUES = frozenset({"ready", "blocked", "needs_review"})
+AI_HEALTH_DIGEST_VALUES = frozenset({"ok", "incomplete"})
+# Finite classification rules evaluated locally on the host; raw log lines are never returned.
+DEPLOY_LOG_CLASSES = (
+    (re.compile(r"CRITICAL:\s*ROLLBACK\s+FAILED", re.IGNORECASE), "rollback_failed"),
+    (re.compile(r"ROLLBACK\s+SUCCEEDED", re.IGNORECASE), "rollback_succeeded"),
+    (
+        re.compile(
+            r"Cần đối soát project dùng chung|Cần đối soát lượt trước",
+            re.IGNORECASE,
+        ),
+        "pending_state_conflict",
+    ),
+    (re.compile(r"Deployment lock wait exceeded", re.IGNORECASE), "lock_timeout"),
+    (
+        re.compile(r"no space left on device|disk quota exceeded", re.IGNORECASE),
+        "disk_space_exhausted",
+    ),
+    (
+        re.compile(r"out of memory|oom[-_\s]?kill|exit(?:\s+code|\s+status)?\s+137\b", re.IGNORECASE),
+        "oom_killed",
+    ),
+    (
+        re.compile(
+            r"unauthorized|authentication required|no basic auth credentials|"
+            r"insufficient_scope|access\s+denied|forbidden|\bhttp\s*40[13]\b",
+            re.IGNORECASE,
+        ),
+        "registry_auth_failed",
+    ),
+    (
+        re.compile(
+            r"manifest unknown|toomanyrequests|failed to resolve reference|"
+            r"error pulling image|tls handshake timeout|pull access denied",
+            re.IGNORECASE,
+        ),
+        "registry_pull_failed",
+    ),
+    (
+        re.compile(r"AI network phải là internal bridge network", re.IGNORECASE),
+        "network_isolation_failed",
+    ),
+    (
+        re.compile(
+            r"Compose config failed|Compose project name does not match|"
+            r"Sai nội suy image|Sai cấu hình hoặc ranh giới AI Staging độc lập|"
+            r"Staging AI Compose network mismatch|AI Runtime Staging dùng sai network",
+            re.IGNORECASE,
+        ),
+        "compose_config_failed",
+    ),
+    (
+        re.compile(
+            r"Sai phiên bản cấu hình ngoài Git|Cấu hình đã đổi",
+            re.IGNORECASE,
+        ),
+        "config_hash_mismatch",
+    ),
+    (
+        re.compile(
+            r"Thiếu căn cứ tương thích hoặc sai baseline|Thiếu bản A|"
+            r"Đích chưa trống|Sai tham chiếu A",
+            re.IGNORECASE,
+        ),
+        "baseline_mismatch",
+    ),
+    (re.compile(r"Stack chưa đồng nhất", re.IGNORECASE), "stack_unhealthy"),
+    (
+        re.compile(
+            r"Thiếu tệp gói|Gói lưu trữ đã đổi|Sai SHA Infra|"
+            r"Sai release ID|Sai định danh lượt triển khai|Sai project",
+            re.IGNORECASE,
+        ),
+        "bundle_integrity_failed",
+    ),
+    (
+        re.compile(
+            r"Lỗi sau smoke|Sai embedding cache mount Staging|"
+            r"Sai AI Runtime Staging độc lập|AI runtime không được publish port ra host",
+            re.IGNORECASE,
+        ),
+        "container_unhealthy",
+    ),
+    (
+        re.compile(
+            r"Staging AI Runtime smoke|Smoke chỉ áp dụng|liveness timeout|"
+            r"AssertionError|HTTPError|URLError",
+            re.IGNORECASE,
+        ),
+        "smoke_failed",
+    ),
+    (
+        re.compile(r"Sai ACK|Hết thời gian kiểm tra|TimeoutError", re.IGNORECASE),
+        "ack_failed",
+    ),
+)
+VALID_DEPLOY_LOG_CLASSES = frozenset(name for _, name in DEPLOY_LOG_CLASSES) | frozenset(
+    {"missing", "unavailable", "empty_log", "unclassified", "unclassified_truncated"}
+)
+PREFLIGHT_KEYS = frozenset(
+    {
+        "pending_states",
+        "pending_status",
+        "failed_run_52339991634_class",
+        "resources",
+        "ai_health_digest_status",
+        "preflight_status",
+    }
+)
+RESOURCE_KEYS = frozenset(
+    {
+        "mem_total_mib",
+        "mem_available_mib",
+        "swap_total_mib",
+        "swap_free_mib",
+        "ram_status",
+        "infra_disk_free_mib",
+        "infra_disk_total_mib",
+        "docker_disk_free_mib",
+        "docker_disk_total_mib",
+        "disk_status",
+        "host_oom_kill_count",
+        "ai_container_oom_killed",
+        "ai_container_restart_count",
+        "oom_status",
+    }
+)
 AI_IMAGE = re.compile(r"^ghcr\.io/supportflow-ai/ai-service@(sha256:[0-9a-f]{64})$")
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 MIGRATION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
@@ -580,6 +730,55 @@ def build_ssm_audit_parameters(raw_bytes, *, max_parameters_bytes=MAX_SSM_PARAME
     return parameters_json, metrics
 
 
+def _is_non_negative_int_or_none(value):
+    return value is None or (type(value) is int and value >= 0)
+
+
+def _is_valid_staging_ai_preflight(preflight):
+    if not isinstance(preflight, dict) or set(preflight) != PREFLIGHT_KEYS:
+        return False
+    pending = preflight.get("pending_states")
+    if not isinstance(pending, dict) or set(pending) != set(DEPLOY_PROJECTS):
+        return False
+    if any(pending[project] not in PENDING_STATE_VALUES for project in DEPLOY_PROJECTS):
+        return False
+    if preflight.get("pending_status") not in PENDING_SUMMARY_VALUES:
+        return False
+    if preflight.get("failed_run_52339991634_class") not in VALID_DEPLOY_LOG_CLASSES:
+        return False
+    if preflight.get("ai_health_digest_status") not in AI_HEALTH_DIGEST_VALUES:
+        return False
+    if preflight.get("preflight_status") not in PREFLIGHT_STATUS_VALUES:
+        return False
+    resources = preflight.get("resources")
+    if not isinstance(resources, dict) or set(resources) != RESOURCE_KEYS:
+        return False
+    if resources.get("ram_status") not in RESOURCE_LEVEL_VALUES:
+        return False
+    if resources.get("disk_status") not in RESOURCE_LEVEL_VALUES:
+        return False
+    if resources.get("oom_status") not in OOM_SUMMARY_VALUES:
+        return False
+    oom_killed = resources.get("ai_container_oom_killed")
+    if not (oom_killed is True or oom_killed is False or oom_killed == "unknown"):
+        return False
+    for key in (
+        "mem_total_mib",
+        "mem_available_mib",
+        "swap_total_mib",
+        "swap_free_mib",
+        "infra_disk_free_mib",
+        "infra_disk_total_mib",
+        "docker_disk_free_mib",
+        "docker_disk_total_mib",
+        "host_oom_kill_count",
+        "ai_container_restart_count",
+    ):
+        if not _is_non_negative_int_or_none(resources.get(key)):
+            return False
+    return True
+
+
 def is_valid_audit_output(payload, expected_status):
     if not isinstance(payload, str):
         return False
@@ -589,13 +788,19 @@ def is_valid_audit_output(payload, expected_status):
         result = json.loads(payload)
     except (UnicodeDecodeError, json.JSONDecodeError):
         return False
-    return (
+    if not (
         isinstance(result, dict)
         and result.get("target") == "staging"
         and result.get("status") == expected_status
         and result.get("evidence_status") == expected_status
         and result.get("readiness_status") in {"ready", "not_ready"}
-    )
+    ):
+        return False
+    if "staging_ai_preflight" in result and not _is_valid_staging_ai_preflight(
+        result["staging_ai_preflight"]
+    ):
+        return False
+    return True
 
 
 def _call(argv, runner, *, input_text=None, timeout=5):
@@ -2638,8 +2843,297 @@ def _verify_migrator_candidates(
     return summary, evidence
 
 
+def _audit_pending_states(base):
+    """Inspect existence only for pending.json across all four deploy projects.
+
+    Never opens, reads, parses, or writes any pending.json file (especially production).
+    """
+    state_root = Path(base) / ".deploy-state"
+    try:
+        root_meta = os.lstat(state_root)
+    except OSError:
+        states = {project: "unknown" for project in DEPLOY_PROJECTS}
+        return states, "unknown"
+    if not stat.S_ISDIR(root_meta.st_mode):
+        states = {project: "unknown" for project in DEPLOY_PROJECTS}
+        return states, "unknown"
+
+    states = {}
+    for project in DEPLOY_PROJECTS:
+        project_dir = state_root / project
+        try:
+            dir_meta = os.lstat(project_dir)
+        except FileNotFoundError:
+            states[project] = "absent"
+            continue
+        except OSError:
+            states[project] = "unknown"
+            continue
+        if not stat.S_ISDIR(dir_meta.st_mode):
+            states[project] = "unknown"
+            continue
+        try:
+            os.lstat(project_dir / "pending.json")
+        except FileNotFoundError:
+            states[project] = "absent"
+        except OSError:
+            states[project] = "unknown"
+        else:
+            states[project] = "present"
+
+    if any(value == "present" for value in states.values()):
+        summary = "blocked"
+    elif any(value == "unknown" for value in states.values()):
+        summary = "unknown"
+    else:
+        summary = "clear"
+    return states, summary
+
+
+def _classify_failed_ai_deploy_log(base):
+    """Classify the retained deploy.log for run 52339991634 into a finite enum on host."""
+    base_path = Path(base)
+    current = base_path
+    for part in AI_FAILED_DEPLOY_LOG_REL.parts[:-1]:
+        current = current / part
+        try:
+            meta = os.lstat(current)
+        except FileNotFoundError:
+            return "missing"
+        except OSError:
+            return "unavailable"
+        if not stat.S_ISDIR(meta.st_mode):
+            return "unavailable"
+
+    log_path = current / AI_FAILED_DEPLOY_LOG_REL.name
+    descriptor = None
+    truncated = False
+    try:
+        meta = os.lstat(log_path)
+        if not stat.S_ISREG(meta.st_mode):
+            return "unavailable"
+        descriptor = os.open(log_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb", closefd=True) as stream:
+            descriptor = None
+            fmeta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(fmeta.st_mode):
+                return "unavailable"
+            if fmeta.st_size > MAX_DEPLOY_LOG_BYTES:
+                stream.seek(fmeta.st_size - MAX_DEPLOY_LOG_BYTES)
+                raw = stream.read(MAX_DEPLOY_LOG_BYTES)
+                truncated = True
+            else:
+                raw = stream.read(MAX_DEPLOY_LOG_BYTES + 1)
+                if len(raw) > MAX_DEPLOY_LOG_BYTES:
+                    raw = raw[-MAX_DEPLOY_LOG_BYTES:]
+                    truncated = True
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unavailable"
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+    text = raw.decode("utf-8", errors="replace")
+    if not text.strip():
+        return "empty_log"
+    for pattern, label in DEPLOY_LOG_CLASSES:
+        if pattern.search(text):
+            return label
+    return "unclassified_truncated" if truncated else "unclassified"
+
+
+def _read_bounded_proc_file(path, max_bytes=MAX_PROC_BYTES):
+    descriptor = None
+    try:
+        meta = os.lstat(path)
+        if not stat.S_ISREG(meta.st_mode):
+            return None
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb", closefd=True) as stream:
+            descriptor = None
+            raw = stream.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                return None
+            return raw.decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def _parse_meminfo_mib(text):
+    values = {}
+    mapping = {
+        "MemTotal": "mem_total_mib",
+        "MemAvailable": "mem_available_mib",
+        "SwapTotal": "swap_total_mib",
+        "SwapFree": "swap_free_mib",
+    }
+    if text:
+        for line in text.splitlines():
+            match = re.match(r"^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)\s+kB$", line.strip())
+            if match:
+                values[mapping[match.group(1)]] = int(match.group(2)) // 1024
+    return {target: values.get(target) for target in mapping.values()}
+
+
+def _parse_vmstat_oom_kill(text):
+    if not text:
+        return None
+    for line in text.splitlines():
+        match = re.match(r"^oom_kill\s+(\d+)$", line.strip())
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _classify_level(available_mib, ok_mib, warn_mib):
+    if available_mib is None:
+        return "unknown"
+    if available_mib >= ok_mib:
+        return "ok"
+    if available_mib >= warn_mib:
+        return "warn"
+    return "low"
+
+
+def _stat_disk_mib(path, statvfs_fn):
+    if statvfs_fn is None:
+        return None, None
+    try:
+        info = statvfs_fn(path)
+        free_mib = (int(info.f_bavail) * int(info.f_frsize)) // (1024 * 1024)
+        total_mib = (int(info.f_blocks) * int(info.f_frsize)) // (1024 * 1024)
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None, None
+    if free_mib < 0 or total_mib < 0:
+        return None, None
+    return free_mib, total_mib
+
+
+def _audit_host_resources(
+    base,
+    runner,
+    *,
+    proc_meminfo=PROC_MEMINFO,
+    proc_vmstat=PROC_VMSTAT,
+    docker_dir=DOCKER_STATE_DIR,
+    statvfs_fn=None,
+):
+    mem = _parse_meminfo_mib(_read_bounded_proc_file(proc_meminfo))
+    ram_status = _classify_level(mem["mem_available_mib"], RAM_OK_MIB, RAM_WARN_MIB)
+
+    if statvfs_fn is None:
+        statvfs_fn = getattr(os, "statvfs", None)
+    infra_free_mib, infra_total_mib = _stat_disk_mib(base, statvfs_fn)
+    docker_free_mib, docker_total_mib = _stat_disk_mib(docker_dir, statvfs_fn)
+    if infra_free_mib is not None and docker_free_mib is not None:
+        disk_status = _classify_level(min(infra_free_mib, docker_free_mib), DISK_OK_MIB, DISK_WARN_MIB)
+    else:
+        known = [value for value in (infra_free_mib, docker_free_mib) if value is not None]
+        if known and min(known) < DISK_WARN_MIB:
+            disk_status = "low"
+        else:
+            disk_status = "unknown"
+
+    host_oom_kill_count = _parse_vmstat_oom_kill(_read_bounded_proc_file(proc_vmstat))
+    oom_out, oom_err = _call(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.OOMKilled}}|{{.RestartCount}}",
+            AI_CONTAINER,
+        ],
+        runner,
+    )
+    ai_container_oom_killed = "unknown"
+    ai_container_restart_count = None
+    if not oom_err and oom_out:
+        parts = oom_out.split("|")
+        if len(parts) == 2 and parts[0] in {"true", "false"} and parts[1].isdigit():
+            ai_container_oom_killed = parts[0] == "true"
+            ai_container_restart_count = int(parts[1])
+
+    if ai_container_oom_killed is True or (
+        host_oom_kill_count is not None and host_oom_kill_count > 0
+    ):
+        oom_status = "detected"
+    elif ai_container_oom_killed is False and host_oom_kill_count == 0:
+        oom_status = "clear"
+    else:
+        oom_status = "unknown"
+
+    return {
+        **mem,
+        "ram_status": ram_status,
+        "infra_disk_free_mib": infra_free_mib,
+        "infra_disk_total_mib": infra_total_mib,
+        "docker_disk_free_mib": docker_free_mib,
+        "docker_disk_total_mib": docker_total_mib,
+        "disk_status": disk_status,
+        "host_oom_kill_count": host_oom_kill_count,
+        "ai_container_oom_killed": ai_container_oom_killed,
+        "ai_container_restart_count": ai_container_restart_count,
+        "oom_status": oom_status,
+    }
+
+
+def _audit_staging_ai_preflight(
+    base,
+    runner,
+    ai_result,
+    *,
+    proc_meminfo=PROC_MEMINFO,
+    proc_vmstat=PROC_VMSTAT,
+    docker_dir=DOCKER_STATE_DIR,
+    statvfs_fn=None,
+):
+    pending_states, pending_status = _audit_pending_states(base)
+    failed_run_class = _classify_failed_ai_deploy_log(base)
+    resources = _audit_host_resources(
+        base,
+        runner,
+        proc_meminfo=proc_meminfo,
+        proc_vmstat=proc_vmstat,
+        docker_dir=docker_dir,
+        statvfs_fn=statvfs_fn,
+    )
+    ai_health_digest_status = "ok" if ai_result.get("status") == "ok" else "incomplete"
+    if (
+        pending_status == "blocked"
+        or resources["ram_status"] == "low"
+        or resources["disk_status"] == "low"
+        or resources["ai_container_oom_killed"] is True
+        or ai_health_digest_status != "ok"
+    ):
+        preflight_status = "blocked"
+    elif (
+        pending_status == "unknown"
+        or resources["ram_status"] == "unknown"
+        or resources["disk_status"] == "unknown"
+        or resources["ai_container_oom_killed"] == "unknown"
+        or failed_run_class not in {"missing", "empty_log"}
+    ):
+        preflight_status = "needs_review"
+    else:
+        preflight_status = "ready"
+    return {
+        "pending_states": pending_states,
+        "pending_status": pending_status,
+        "failed_run_52339991634_class": failed_run_class,
+        "resources": resources,
+        "ai_health_digest_status": ai_health_digest_status,
+        "preflight_status": preflight_status,
+    }
+
+
 def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
     ai = _audit_ai(base, runner)
+    staging_ai_preflight = _audit_staging_ai_preflight(base, runner, ai)
     postgres_volume = _audit_postgres_volume(runner)
     database, audit_db_name = _audit_database_with_context(runner)
     deploy_env, env_values, env_context = _audit_deploy_env_with_context(base)
@@ -2702,6 +3196,7 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
         "evidence_status": collection_status,
         "readiness_status": "ready" if readiness else "not_ready",
         "ai_runtime": ai,
+        "staging_ai_preflight": staging_ai_preflight,
         "postgres_volume": postgres_volume,
         "database": database,
         "migrator_connection": migrator_connection,
