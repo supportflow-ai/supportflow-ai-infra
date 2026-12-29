@@ -48,7 +48,7 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 |---|---|---|
 | Backend Staging | Tự động sau khi CI/publish của ứng viên Staging thành công; Infra xác minh digest rồi deploy qua SSM. | Không cần phê duyệt thủ công. |
 | Backend Production | Workflow `.github/workflows/production-backend-deploy.yml`; xác minh CI và digest theo đúng Backend SHA, dispatch riêng với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` có Required reviewers. |
-| AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
+| AI Staging / AI Production | Hai workflow độc lập: `staging-ai-runtime-deploy.yml` và `ai-service-deploy.yml`; mỗi workflow xác minh CI + digest theo đúng SHA và chỉ deploy môi trường của nó. | Staging dùng Environment `staging`; Production dùng Environment `production` với Required reviewers. |
 
 Không deploy AI Service khi Backend Staging CI chạy. AI Staging và AI Production là hai runtime riêng; deploy một môi trường không recreate, restart hoặc đổi digest của môi trường còn lại.
 
@@ -84,13 +84,13 @@ Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không �
 
 ### 3. Chuẩn bị từng release
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; `AI_IMAGE` được triển khai riêng trên AI VM, không nằm trong Compose Backend EC2. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên Backend. Manifest có thể lưu metadata image AI để truy vết, nhưng Backend deploy chỉ sử dụng API/Worker/Database; AI được deploy bằng workflow độc lập và không bị Backend deploy recreate.
 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
 - `ASPNETCORE_ENVIRONMENT=Staging` / `Production`; `DOTNET_ENVIRONMENT` tương ứng.
 - `REVERSE_PROXY_GATEWAY_IPV4`: đặt `172.29.240.2` cho Production (`supportflow-production-ingress`) và `172.29.241.2` cho Staging (`supportflow-staging-ingress`), trùng địa chỉ gateway cố định của từng mạng.
-- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_SERVICE_BASE_URL` phải là IP/DNS riêng tư của AI VM qua WireGuard; không dùng hostname public hoặc loopback.
+- Database connection strings, R2 bucket/token, JWT/OTP/AI/SMTP secrets riêng theo môi trường. `AI_S2S_BEARER_TOKEN` phải khớp token của AI runtime cùng môi trường; không dùng IP/endpoint public.
 - `R2_BUCKET` và toàn bộ credentials phải là giá trị riêng cho môi trường; không dùng chung token production với staging.
 
 Compose release không khai báo gateway hoặc frontend. Mỗi API instance gắn alias chung `${DEPLOY_ENV}-api` trên external ingress network; do đó NGINX phân phối request qua Docker DNS. API chỉ tin IPv4 của gateway qua `KnownProxies`. NGINX gửi một hop `X-Forwarded-For` dựa trên địa chỉ peer. Mặc định hãy để DNS record API ở chế độ DNS only khi kiểm tra trực tiếp. Nếu bật Cloudflare proxy, cần cấu hình và duy trì danh sách Cloudflare IP ranges trong NGINX real-IP trust chain trước; không tin tùy tiện `X-Forwarded-For` do client gửi.
@@ -123,7 +123,7 @@ docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.
 # Xác minh bằng scripts/sql/verify_postgres_roles.sql (servicedesk_migrator) và verify_app_runtime_boundaries.sql (servicedesk_app)
 ```
 
-Đợi cả migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên production, chạy `check-production` theo hướng dẫn bên dưới trước khi mở lưu lượng. Sau đó khởi động API/Worker trên Backend EC2. Triển khai `AI_IMAGE` trên AI VM bằng quy trình riêng; hiện tại release workflow chưa tự động deploy AI VM:
+Đợi migration và seed job kết thúc, đối chiếu exit code 0 và mốc schema trên đúng database. Trên Production, chạy `check-production` và các gate dữ liệu trước khi mở lưu lượng. Sau đó khởi động API/Worker; AI runtime được quản lý bởi workflow AI riêng, không nằm trong Backend Compose.
 
 ```bash
 docker compose --env-file deploy/ENV_FILE --env-file releases/RELEASE_ID/images.env -f deploy/compose.release.yml up -d api-1 api-2 worker
@@ -164,18 +164,18 @@ AI Staging và AI Production chạy trên cùng Backend EC2 nhưng trong hai Com
 
 ### 1. Provision secret trên EC2
 
-Tạo `deploy/.env.ai-runtime` trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example). Đặt quyền file `0600`. Hai token phải là hai secret ngẫu nhiên khác nhau, tối thiểu 32 ký tự, và phải khớp chính xác với `AI_S2S_BEARER_TOKEN` trong từng Backend env file:
+Tạo hai env file riêng trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example): `deploy/.env.ai-staging` và `deploy/.env.ai-production`, quyền `0600`. Mỗi file chỉ chứa một `AI_S2S_BEARER_TOKEN` riêng, tối thiểu 32 ký tự, khớp chính xác với `AI_S2S_BEARER_TOKEN` trong Backend env cùng môi trường.
+Không dùng chung token, không commit hoặc in secret vào log/chat. Backend gọi `http://ai-service:8000` qua network riêng theo `DEPLOY_ENV`, không qua public ingress.
 
-- `AI_STAGING_S2S_TOKEN` khớp `deploy/.env.staging:AI_S2S_BEARER_TOKEN`.
 - `AI_PRODUCTION_S2S_TOKEN` khớp `deploy/.env.production:AI_S2S_BEARER_TOKEN`.
 
 Không dùng lại cùng một token cho hai môi trường. Không commit hoặc in giá trị token vào log/chat. Backend Compose dùng endpoint nội bộ cố định `http://ai-service:8000`; `AI_SERVICE_BASE_URL` cũ (nếu còn trong env file) không còn được sử dụng.
 
 ### 2. Triển khai image đã được duyệt
 
-AI image phải là digest bất biến trong `releases/RELEASE_ID/release.json`. CI chỉ build/publish candidate; deploy shared runtime bằng workflow thủ công [AI Service Shared Deploy](../.github/workflows/ai-service-deploy.yml) trên nhánh `main`, cung cấp `release_id` và nhập `confirm_ai_deploy=DEPLOY-SHARED-AI`. GitHub Environment `production` phải bật Required reviewers. Workflow dùng OIDC + SSM tới Backend EC2 và script `scripts/deploy_ai_runtime_ec2.sh`; script kiểm tra network isolation, pull digest, health check và rollback về digest trước đó khi thất bại.
+AI image được resolve thành digest bất biến theo đúng AI source SHA. AI Staging deploy bằng workflow [Staging AI Runtime Deploy](../.github/workflows/staging-ai-runtime-deploy.yml) trên Infra `staging`, cung cấp source SHA và nhập `DEPLOY-STAGING-AI`. AI Production deploy bằng workflow [Production AI Runtime Deploy](../.github/workflows/ai-service-deploy.yml) trên Infra `main`, cung cấp source SHA và nhập `DEPLOY-PRODUCTION-AI`. Cả hai workflow dùng OIDC + SSM và script `scripts/deploy_ai_runtime_ec2.sh`; script chỉ thay đổi project/network/state của môi trường được chỉ định, health-check và rollback cục bộ môi trường đó.
 
-Backend Staging CI không cập nhật AI runtime dùng chung. Vì runtime phục vụ đồng thời Staging và Production, thay đổi AI chỉ được triển khai qua approval gate; sau đó cả hai Backend environment sử dụng runtime đã được duyệt. Điều này tránh Staging release vô tình thay đổi AI đang phục vụ Production.
+Deploy AI Staging không tác động AI Production, Backend Staging hoặc Backend Production. Deploy AI Production cũng không tác động ba khối còn lại. Backend deploy chỉ kết nối vào AI network của cùng môi trường và không pull/restart AI image.
 
 ### 3. Resource và health gate
 
