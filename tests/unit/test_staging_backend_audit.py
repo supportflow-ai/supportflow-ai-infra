@@ -2331,5 +2331,339 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.assertEqual(bad["evidence_status"], "failed")
 
 
+class StagingAiPreflightAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        (self.base / ".deploy-state").mkdir()
+        self.meminfo = self.base / "proc_meminfo"
+        self.vmstat = self.base / "proc_vmstat"
+        self.docker_dir = self.base / "docker_dir"
+        self.docker_dir.mkdir()
+        self.meminfo.write_text(
+            "MemTotal:        16384000 kB\n"
+            "MemAvailable:     8192000 kB\n"
+            "SwapTotal:        2048000 kB\n"
+            "SwapFree:         2048000 kB\n",
+            encoding="utf-8",
+        )
+        self.vmstat.write_text("nr_free_pages 123\noom_kill 0\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _statvfs(free_mib, total_mib=50000):
+        return SimpleNamespace(
+            f_frsize=4096,
+            f_bavail=(free_mib * 1024 * 1024) // 4096,
+            f_blocks=(total_mib * 1024 * 1024) // 4096,
+        )
+
+    @staticmethod
+    def _oom_runner(stdout="false|0\n", returncode=0, stderr="", raise_exc=None):
+        def _run(argv, **kwargs):
+            if raise_exc is not None:
+                raise raise_exc
+            return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+        return _run
+
+    def _preflight(self, *, ai_status="ok", runner=None, free_mib=20000, docker_free_mib=20000):
+        def _stat(path):
+            if Path(path) == self.docker_dir:
+                return self._statvfs(docker_free_mib)
+            return self._statvfs(free_mib)
+
+        return audit._audit_staging_ai_preflight(
+            self.base,
+            runner or self._oom_runner(),
+            {"status": ai_status},
+            proc_meminfo=self.meminfo,
+            proc_vmstat=self.vmstat,
+            docker_dir=self.docker_dir,
+            statvfs_fn=_stat,
+        )
+
+    def test_pending_states_check_four_projects_without_reading_contents(self):
+        prod_dir = self.base / ".deploy-state" / "production"
+        prod_dir.mkdir()
+        prod_pending = prod_dir / "pending.json"
+        prod_pending.write_text("TOP_SECRET_PRODUCTION_PENDING", encoding="utf-8")
+        (self.base / ".deploy-state" / "staging").mkdir()
+        (self.base / ".deploy-state" / "staging-ai-runtime").mkdir()
+
+        real_open = open
+        real_os_open = audit.os.open
+        opened = []
+
+        def guarded_open(file, *args, **kwargs):
+            opened.append(str(file))
+            if "pending.json" in str(file):
+                raise AssertionError("pending.json must never be opened")
+            return real_open(file, *args, **kwargs)
+
+        def guarded_os_open(path, *args, **kwargs):
+            opened.append(str(path))
+            if "pending.json" in str(path):
+                raise AssertionError("pending.json must never be opened")
+            return real_os_open(path, *args, **kwargs)
+
+        with unittest.mock.patch("builtins.open", side_effect=guarded_open), unittest.mock.patch.object(
+            audit.os, "open", side_effect=guarded_os_open
+        ):
+            states, summary = audit._audit_pending_states(self.base)
+
+        self.assertEqual(
+            states,
+            {
+                "staging": "absent",
+                "production": "present",
+                "production-ai-runtime": "absent",
+                "staging-ai-runtime": "absent",
+            },
+        )
+        self.assertEqual(summary, "blocked")
+        self.assertFalse(any("pending.json" in item for item in opened))
+        result = self._preflight()
+        self.assertEqual(result["preflight_status"], "blocked")
+        self.assertNotIn("TOP_SECRET_PRODUCTION_PENDING", json.dumps(result))
+
+    def test_pending_states_permission_error_and_missing_root_and_symlink_are_safe(self):
+        # Missing .deploy-state fails closed as unknown for all four projects.
+        empty_base = self.base / "no-state-base"
+        empty_base.mkdir()
+        states, summary = audit._audit_pending_states(empty_base)
+        self.assertEqual(states, {p: "unknown" for p in audit.DEPLOY_PROJECTS})
+        self.assertEqual(summary, "unknown")
+
+        # PermissionError on production/pending.json yields unknown (not absent).
+        prod_dir = self.base / ".deploy-state" / "production"
+        prod_dir.mkdir()
+        real_lstat = audit.os.lstat
+
+        def deny_prod_pending(path):
+            if Path(path) == prod_dir / "pending.json":
+                raise PermissionError("denied")
+            return real_lstat(path)
+
+        with unittest.mock.patch.object(audit.os, "lstat", side_effect=deny_prod_pending):
+            states, summary = audit._audit_pending_states(self.base)
+        self.assertEqual(states["production"], "unknown")
+        self.assertEqual(summary, "unknown")
+
+        # Symlink pending.json is reported present without following it.
+        ai_dir = self.base / ".deploy-state" / "staging-ai-runtime"
+        ai_dir.mkdir()
+        target = self.base / "outside.txt"
+        target.write_text("DO_NOT_READ_OUTSIDE", encoding="utf-8")
+        try:
+            (ai_dir / "pending.json").symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is unavailable on this platform")
+        states, summary = audit._audit_pending_states(self.base)
+        self.assertEqual(states["staging-ai-runtime"], "present")
+        self.assertEqual(summary, "blocked")
+
+    def test_pending_states_symlink_project_dir_is_unknown(self):
+        real_dir = self.base / "real-prod"
+        real_dir.mkdir()
+        (real_dir / "pending.json").write_text("{}", encoding="utf-8")
+        try:
+            (self.base / ".deploy-state" / "production").symlink_to(real_dir)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is unavailable on this platform")
+        states, summary = audit._audit_pending_states(self.base)
+        self.assertEqual(states["production"], "unknown")
+        self.assertEqual(summary, "unknown")
+
+    def test_deploy_log_classification_enums_and_strict_redaction(self):
+        log_path = self.base / audit.AI_FAILED_DEPLOY_LOG_REL
+        self.assertEqual(audit._classify_failed_ai_deploy_log(self.base), "missing")
+        log_path.parent.mkdir(parents=True)
+
+        cases = [
+            ("", "empty_log"),
+            ("   \n\t ", "empty_log"),
+            ("Cần đối soát project dùng chung", "pending_state_conflict"),
+            ("Deployment lock wait exceeded 15 minutes", "lock_timeout"),
+            ("write /var/lib/docker: no space left on device", "disk_space_exhausted"),
+            ("container killed: out of memory (exit code 137)", "oom_killed"),
+            ("error from registry: unauthorized: authentication required", "registry_auth_failed"),
+            ("manifest unknown: manifest unknown", "registry_pull_failed"),
+            ("AI network phải là internal bridge network", "network_isolation_failed"),
+            ("Compose config failed (exit 1): required variable AI_IMAGE", "compose_config_failed"),
+            ("Sai phiên bản cấu hình ngoài Git", "config_hash_mismatch"),
+            ("Thiếu căn cứ tương thích hoặc sai baseline", "baseline_mismatch"),
+            ("Stack chưa đồng nhất", "stack_unhealthy"),
+            ("Gói lưu trữ đã đổi", "bundle_integrity_failed"),
+            ("Sai embedding cache mount Staging", "container_unhealthy"),
+            ("Staging AI Runtime smoke failed: AssertionError", "smoke_failed"),
+            ("Sai ACK", "ack_failed"),
+            ("CRITICAL: ROLLBACK FAILED", "rollback_failed"),
+            ("ROLLBACK SUCCEEDED", "rollback_succeeded"),
+            ("unrelated diagnostic line without known token", "unclassified"),
+        ]
+        secret = "SUPER_SECRET_TOKEN_1234567890"
+        fake_ip = "203.0.113.42"
+        fake_path = "/opt/supportflow-ai-infra/deploy/.env.staging"
+        fake_email = "user@example.invalid"
+
+        for content, expected in cases:
+            with self.subTest(expected=expected):
+                payload_text = (
+                    content
+                    if expected == "empty_log"
+                    else f"token={secret} ip={fake_ip} path={fake_path} mail={fake_email}\n{content}\n"
+                )
+                log_path.write_text(payload_text, encoding="utf-8")
+                label = audit._classify_failed_ai_deploy_log(self.base)
+                self.assertEqual(label, expected)
+                self.assertIn(label, audit.VALID_DEPLOY_LOG_CLASSES)
+                serialized = json.dumps(self._preflight())
+                for forbidden in (secret, fake_ip, fake_path, fake_email):
+                    self.assertNotIn(forbidden, serialized)
+                if content.strip():
+                    self.assertNotIn(content.strip(), serialized)
+
+    def test_deploy_log_oversized_and_symlink_handling(self):
+        log_path = self.base / audit.AI_FAILED_DEPLOY_LOG_REL
+        log_path.parent.mkdir(parents=True)
+
+        # Oversized without known marker -> unclassified_truncated.
+        log_path.write_bytes(b"x" * (audit.MAX_DEPLOY_LOG_BYTES + 2048))
+        self.assertEqual(audit._classify_failed_ai_deploy_log(self.base), "unclassified_truncated")
+
+        # Oversized with marker in tail -> classified accurately from tail.
+        log_path.write_bytes(
+            b"x" * (audit.MAX_DEPLOY_LOG_BYTES + 1024) + b"\nStack ch\xc6\xb0a \xc4\x91\xe1\xbb\x93ng nh\xe1\xba\xa5t\n"
+        )
+        self.assertEqual(audit._classify_failed_ai_deploy_log(self.base), "stack_unhealthy")
+
+        # Symlink deploy.log -> unavailable (never followed).
+        log_path.unlink()
+        outside = self.base / "outside.log"
+        outside.write_text("ROLLBACK SUCCEEDED", encoding="utf-8")
+        try:
+            log_path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is unavailable on this platform")
+        self.assertEqual(audit._classify_failed_ai_deploy_log(self.base), "unavailable")
+
+    def test_host_resources_ram_disk_oom_and_preflight_status(self):
+        ready = self._preflight()
+        self.assertEqual(ready["preflight_status"], "ready")
+        self.assertEqual(ready["resources"]["ram_status"], "ok")
+        self.assertEqual(ready["resources"]["disk_status"], "ok")
+        self.assertEqual(ready["resources"]["oom_status"], "clear")
+        self.assertIs(ready["resources"]["ai_container_oom_killed"], False)
+        self.assertEqual(ready["resources"]["host_oom_kill_count"], 0)
+        self.assertNotIn(str(self.docker_dir), json.dumps(ready))
+        self.assertNotIn(str(self.base), json.dumps(ready))
+
+        # Low RAM blocks.
+        self.meminfo.write_text(
+            "MemTotal: 4096000 kB\nMemAvailable: 1024000 kB\n", encoding="utf-8"
+        )
+        low_ram = self._preflight()
+        self.assertEqual(low_ram["resources"]["ram_status"], "low")
+        self.assertEqual(low_ram["preflight_status"], "blocked")
+
+        # Warn RAM still allows ready (if everything else clear).
+        self.meminfo.write_text(
+            "MemTotal: 8192000 kB\nMemAvailable: 3072000 kB\n", encoding="utf-8"
+        )
+        warn_ram = self._preflight()
+        self.assertEqual(warn_ram["resources"]["ram_status"], "warn")
+        self.assertEqual(warn_ram["preflight_status"], "ready")
+
+        # Low disk blocks.
+        low_disk = self._preflight(free_mib=2000, docker_free_mib=20000)
+        self.assertEqual(low_disk["resources"]["disk_status"], "low")
+        self.assertEqual(low_disk["preflight_status"], "blocked")
+
+        # Partial statvfs OSError fails closed to low when known disk is low, else unknown.
+        def fail_docker_stat(path):
+            if Path(path) == self.docker_dir:
+                raise OSError("unavailable")
+            return self._statvfs(1000)
+
+        partial_low = audit._audit_host_resources(
+            self.base,
+            self._oom_runner(),
+            proc_meminfo=self.meminfo,
+            proc_vmstat=self.vmstat,
+            docker_dir=self.docker_dir,
+            statvfs_fn=fail_docker_stat,
+        )
+        self.assertEqual(partial_low["disk_status"], "low")
+
+        # AI container OOMKilled true blocks.
+        oom_true = self._preflight(runner=self._oom_runner("true|3\n"))
+        self.assertIs(oom_true["resources"]["ai_container_oom_killed"], True)
+        self.assertEqual(oom_true["resources"]["ai_container_restart_count"], 3)
+        self.assertEqual(oom_true["resources"]["oom_status"], "detected")
+        self.assertEqual(oom_true["preflight_status"], "blocked")
+
+        # Host vmstat oom_kill > 0 marks oom_status detected.
+        self.vmstat.write_text("oom_kill 2\n", encoding="utf-8")
+        host_oom = self._preflight()
+        self.assertEqual(host_oom["resources"]["host_oom_kill_count"], 2)
+        self.assertEqual(host_oom["resources"]["oom_status"], "detected")
+
+        # Malformed or timeout docker inspect yields unknown -> needs_review.
+        bad_oom = self._preflight(runner=self._oom_runner("running|healthy|extra|fields\n"))
+        self.assertEqual(bad_oom["resources"]["ai_container_oom_killed"], "unknown")
+        self.assertEqual(bad_oom["preflight_status"], "needs_review")
+        timeout_oom = self._preflight(
+            runner=self._oom_runner(raise_exc=subprocess.TimeoutExpired(["docker"], 5))
+        )
+        self.assertEqual(timeout_oom["resources"]["ai_container_oom_killed"], "unknown")
+        self.assertEqual(timeout_oom["preflight_status"], "needs_review")
+
+    def test_is_valid_audit_output_enforces_preflight_schema_and_ssm_limits(self):
+        preflight = self._preflight()
+        payload = {
+            "target": "staging",
+            "status": "complete",
+            "evidence_status": "complete",
+            "readiness_status": "not_ready",
+            "staging_ai_preflight": preflight,
+        }
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        self.assertTrue(audit.is_valid_audit_output(serialized, "complete"))
+
+        # Reject invalid pending state enum.
+        bad = json.loads(serialized)
+        bad["staging_ai_preflight"]["pending_states"]["production"] = "raw_content"
+        self.assertFalse(audit.is_valid_audit_output(json.dumps(bad), "complete"))
+
+        # Reject unexpected extra key in preflight.
+        bad = json.loads(serialized)
+        bad["staging_ai_preflight"]["raw_log"] = "leaked"
+        self.assertFalse(audit.is_valid_audit_output(json.dumps(bad), "complete"))
+
+        # Reject unknown deploy log class.
+        bad = json.loads(serialized)
+        bad["staging_ai_preflight"]["failed_run_52339991634_class"] = "arbitrary_text"
+        self.assertFalse(audit.is_valid_audit_output(json.dumps(bad), "complete"))
+
+        # Reject missing project key.
+        bad = json.loads(serialized)
+        del bad["staging_ai_preflight"]["pending_states"]["production-ai-runtime"]
+        self.assertFalse(audit.is_valid_audit_output(json.dumps(bad), "complete"))
+
+        # Reject non-bool / non-unknown ai_container_oom_killed.
+        bad = json.loads(serialized)
+        bad["staging_ai_preflight"]["resources"]["ai_container_oom_killed"] = "yes"
+        self.assertFalse(audit.is_valid_audit_output(json.dumps(bad), "complete"))
+
+        # SSM compressed parameters payload must stay strictly under 96 KB limit.
+        script_bytes = (ROOT / "scripts" / "audit_staging_backend_readonly.py").read_bytes()
+        _, metrics = audit.build_ssm_audit_parameters(script_bytes)
+        self.assertLess(metrics["parameters_json_bytes"], audit.MAX_SSM_PARAMETERS_BYTES)
+        self.assertLess(len(serialized.encode("utf-8")), audit.MAX_SSM_OUTPUT_BYTES)
+
+
 if __name__ == "__main__":
     unittest.main()
