@@ -593,13 +593,14 @@ jobs:
             -v "$VOL:/var/lib/postgresql/data" \
             "$PG_IMAGE" >/dev/null
 
-          for i in $(seq 1 30); do
-            if docker exec "$PG" pg_isready -U servicedesk -d servicedesk >/dev/null 2>&1; then
+          for i in $(seq 1 60); do
+            if docker exec "$PG" pg_isready -h 127.0.0.1 -U servicedesk -d servicedesk >/dev/null 2>&1 \
+              && docker exec "$PG" psql -h 127.0.0.1 -U servicedesk -d servicedesk -tAc 'SELECT 1' >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          docker exec "$PG" pg_isready -U servicedesk -d servicedesk
+          docker exec "$PG" psql -h 127.0.0.1 -U servicedesk -d servicedesk -tAc 'SELECT 1'
 
           docker exec -i "$PG" psql -v ON_ERROR_STOP=1 \
             -v migrator_password="$MIG_PW" \
