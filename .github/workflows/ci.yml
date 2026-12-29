@@ -113,6 +113,9 @@ jobs:
           python3 -m py_compile scripts/check_infra_staging_ref.py
           python3 -m py_compile scripts/check_backend_release_attempt.py
           python3 -m py_compile scripts/audit_staging_backend_readonly.py
+          python3 -m py_compile scripts/release_host.py
+          python3 -m py_compile scripts/adopt_backend_baseline.py
+          python3 -m py_compile scripts/adopt_backend_baseline_ssm.py
           python3 -m py_compile scripts/bootstrap_production_ai_runtime_env.py
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
@@ -518,3 +521,198 @@ jobs:
           run_s3 DeleteObject delete-object \
             --bucket "$R2_BUCKET" \
             --key "$key"
+
+  legacy-schema-upgrade-check:
+    name: Legacy Staging Schema Upgrade (22 -> 31 on Disposable PG17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Infra repository
+        uses: actions/checkout@v4
+
+      - name: Checkout legacy Backend commit (22 migrations)
+        uses: actions/checkout@v4
+        with:
+          repository: supportflow-ai/ai-it-service-desk
+          ref: 8f4627ba86619ff716fcc2e6878b0ce1e425bbee
+          path: _sources/backend-legacy
+
+      - name: Checkout target Staging Backend commit (31 migrations)
+        uses: actions/checkout@v4
+        with:
+          repository: supportflow-ai/ai-it-service-desk
+          ref: 7d942217a7774584bfeeb5ba601d98bef203cf08
+          path: _sources/backend-target
+
+      - name: Build legacy and target ServiceDesk.Migrator images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f _sources/backend-legacy/src/backend/Hosts/Migrator/Dockerfile \
+            -t supportflow-ci-migrator:legacy _sources/backend-legacy
+          docker build -f _sources/backend-target/src/backend/Hosts/Migrator/Dockerfile \
+            -t supportflow-ci-migrator:target _sources/backend-target
+
+      - name: Upgrade legacy PG17 schema (22 -> 31), verify unaccent bootstrap fix, roles and data preservation
+        shell: bash
+        run: |
+          set -euo pipefail
+          NET="sf-ci-upgrade-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          VOL="sf-ci-upgrade-pgdata-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PG="sf-ci-upgrade-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PG_IMAGE="pgvector/pgvector:0.8.1-pg17-bookworm@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21"
+
+          AI_STATE_DIR="$(mktemp -d)"
+          AI_STATE_FILE="$AI_STATE_DIR/current.json"
+          printf '{"ai":"ghcr.io/supportflow-ai/ai-service@sha256:%064d"}\n' 0 > "$AI_STATE_FILE"
+          AI_STATE_SHA_BEFORE="$(sha256sum "$AI_STATE_FILE" | awk '{print $1}')"
+
+          cleanup() {
+            docker rm -f "$PG" >/dev/null 2>&1 || true
+            docker volume rm "$VOL" >/dev/null 2>&1 || true
+            docker network rm "$NET" >/dev/null 2>&1 || true
+            rm -rf "$AI_STATE_DIR"
+          }
+          trap cleanup EXIT
+
+          ADMIN_PW="$(openssl rand -hex 24)"
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          for secret in "$ADMIN_PW" "$MIG_PW" "$APP_PW"; do
+            echo "::add-mask::$secret"
+          done
+
+          docker network create --internal "$NET" >/dev/null
+          docker volume create "$VOL" >/dev/null
+          docker run -d --name "$PG" --network "$NET" --network-alias postgres \
+            -e POSTGRES_DB=servicedesk \
+            -e POSTGRES_USER=servicedesk \
+            -e POSTGRES_PASSWORD="$ADMIN_PW" \
+            -v "$VOL:/var/lib/postgresql/data" \
+            "$PG_IMAGE" >/dev/null
+
+          for i in $(seq 1 30); do
+            if docker exec "$PG" pg_isready -U servicedesk -d servicedesk >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$PG" pg_isready -U servicedesk -d servicedesk
+
+          docker exec -i "$PG" psql -v ON_ERROR_STOP=1 \
+            -v migrator_password="$MIG_PW" \
+            -v app_password="$APP_PW" \
+            -U servicedesk -d servicedesk \
+            < _sources/backend-target/scripts/sql/provision_postgres_roles.sql
+
+          MIG_CONN="Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=$MIG_PW"
+          APP_CONN="Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=$APP_PW"
+
+          # 1. Migrate legacy baseline (22 migrations) and seed roles.
+          docker run --rm --network "$NET" -e "Database__ConnectionString=$MIG_CONN" supportflow-ci-migrator:legacy migrate
+          docker run --rm --network "$NET" -e "Database__ConnectionString=$MIG_CONN" supportflow-ci-migrator:legacy seed-roles
+          docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d servicedesk \
+            < _sources/backend-target/scripts/sql/lockdown_post_migrate.sql
+
+          LEGACY_COUNT="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc 'SELECT count(*) FROM public."__EFMigrationsHistory";')"
+          echo "Legacy migration count: $LEGACY_COUNT"
+          test "$LEGACY_COUNT" = "22"
+
+          # 2. Seed synthetic data at schema #22 using restricted runtime role servicedesk_app.
+          docker exec -i -e PGPASSWORD="$APP_PW" "$PG" psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U servicedesk_app -d servicedesk <<'SQL'
+          INSERT INTO public."AspNetUsers" (
+            "Id", "UserName", "NormalizedUserName", "Email", "NormalizedEmail",
+            "EmailConfirmed", "PhoneNumberConfirmed", "TwoFactorEnabled",
+            "LockoutEnabled", "AccessFailedCount", "SecurityStamp", "ConcurrencyStamp"
+          ) VALUES (
+            '11111111-1111-1111-1111-111111111111', 'legacy@example.invalid', 'LEGACY@EXAMPLE.INVALID',
+            'legacy@example.invalid', 'LEGACY@EXAMPLE.INVALID',
+            true, false, false, false, 0, 'stamp-1', 'conc-1'
+          );
+          INSERT INTO public.articles (
+            "Id", title, content, status, author_id, version, created_at, updated_at
+          ) VALUES (
+            '22222222-2222-2222-2222-222222222222', 'Huong dan VPN',
+            'Noi dung kiem thu giu du lieu khi nang cap schema.', 1,
+            '11111111-1111-1111-1111-111111111111', 1, now(), now()
+          );
+          INSERT INTO public.article_versions (
+            "Id", article_id, version_number, title, content, published_by_id, published_at
+          ) VALUES (
+            '33333333-3333-3333-3333-333333333333', '22222222-2222-2222-2222-222222222222', 1,
+            'Huong dan VPN', 'Noi dung kiem thu giu du lieu khi nang cap schema.',
+            '11111111-1111-1111-1111-111111111111', now()
+          );
+          INSERT INTO public.knowledge_index_jobs (
+            id, article_id, article_version_id, version_number, profile_id, source_hash,
+            status, attempts, next_attempt_at, created_at, updated_at
+          ) VALUES (
+            '44444444-4444-4444-4444-444444444444', '22222222-2222-2222-2222-222222222222',
+            '33333333-3333-3333-3333-333333333333', 1, 'local-e5', 'abc123',
+            'pending', 0, now(), now(), now()
+          );
+          SQL
+
+          # 3. Simulate Staging without unaccent: verify restricted migrator fails safely at #24.
+          docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d servicedesk -c 'DROP EXTENSION IF EXISTS unaccent;'
+          if docker run --rm --network "$NET" -e "Database__ConnectionString=$MIG_CONN" supportflow-ci-migrator:target migrate; then
+            echo "::error::Expected target migrator to fail without unaccent extension"
+            exit 1
+          fi
+          AFTER_FAIL_COUNT="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc 'SELECT count(*) FROM public."__EFMigrationsHistory";')"
+          echo "Migration count after unaccent failure: $AFTER_FAIL_COUNT"
+          test "$AFTER_FAIL_COUNT" = "23"
+
+          # 4. Provision vector and unaccent as bootstrap role (mirrors release_host.provision_required_extensions).
+          for ext in vector unaccent; do
+            docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d servicedesk \
+              -c "CREATE EXTENSION IF NOT EXISTS $ext WITH SCHEMA public;"
+          done
+
+          # 5. Apply remaining migrations (23 -> 31) as restricted servicedesk_migrator.
+          docker run --rm --network "$NET" -e "Database__ConnectionString=$MIG_CONN" supportflow-ci-migrator:target migrate
+          docker run --rm --network "$NET" -e "Database__ConnectionString=$MIG_CONN" supportflow-ci-migrator:target seed-roles
+          docker exec -i "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d servicedesk \
+            < _sources/backend-target/scripts/sql/lockdown_post_migrate.sql
+
+          # 6. Verify roles, runtime boundaries, full 31 migrations via audit script, and data preservation.
+          docker exec -i -e PGPASSWORD="$MIG_PW" "$PG" psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U servicedesk_migrator -d servicedesk \
+            < _sources/backend-target/scripts/sql/verify_postgres_roles.sql
+          docker exec -i -e PGPASSWORD="$APP_PW" "$PG" psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U servicedesk_app -d servicedesk \
+            < _sources/backend-target/scripts/sql/verify_app_runtime_boundaries.sql
+
+          PG_CONTAINER="$PG" python3 - <<'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "scripts")
+          import audit_staging_backend_readonly as audit
+          db = audit._audit_database(subprocess.run, container=os.environ["PG_CONTAINER"])
+          print(json.dumps(db, sort_keys=True))
+          assert db["status"] == "ok", db
+          assert db["readiness_status"] == "ready", db
+          assert db["migration_count"] == 31, db
+          assert db["migration_history_status"] == "complete", db
+          assert db["missing_expected_migrations"] == [], db
+          assert db["unexpected_migrations"] == [], db
+          assert db["vector_status"] == "installed", db
+          assert db["vector_schema"] == "public", db
+          assert db["vector_schema_ok"] is True, db
+          assert db["unaccent_status"] == "installed", db
+          assert db["unaccent_schema"] == "public", db
+          assert db["unaccent_schema_ok"] is True, db
+          assert db["migrator_ready"] is True, db
+          assert db["bootstrap_prerequisites_ready"] is True, db
+          assert db["schema_migrated"] is True, db
+          PY
+
+          DATA_CHECK="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc "SELECT (SELECT visibility FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT visibility FROM public.article_versions WHERE \"Id\"='33333333-3333-3333-3333-333333333333') || '|' || (SELECT (search_vector IS NOT NULL)::text FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT (profile_hash IS NULL)::text FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444') || '|' || (SELECT count(*)::text FROM public.\"AspNetUsers\" WHERE \"Id\"='11111111-1111-1111-1111-111111111111');")"
+          echo "Data preservation check: $DATA_CHECK"
+          test "$DATA_CHECK" = "0|0|true|true|1"
+
+          # 7. Confirm Postgres volume mount and AI state file were preserved intact.
+          MOUNT_NAME="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}|{{.RW}}{{end}}{{end}}' "$PG")"
+          test "$MOUNT_NAME" = "${VOL}|true"
+          AI_STATE_SHA_AFTER="$(sha256sum "$AI_STATE_FILE" | awk '{print $1}')"
+          test "$AI_STATE_SHA_BEFORE" = "$AI_STATE_SHA_AFTER"
+          echo "Legacy upgrade 22 -> 31, unaccent bootstrap fix, role boundaries, data and volume preservation: PASS"

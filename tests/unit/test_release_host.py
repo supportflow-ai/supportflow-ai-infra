@@ -109,6 +109,198 @@ class HostTests(unittest.TestCase):
         extra = version.run.call_args.kwargs["extra"]
         self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-staging-ai-network")
 
+    def test_compose_config_failure_reports_all_missing_variable_names_sorted(self):
+        command = h.Commands()
+        command.end = h.time.monotonic() + 30
+        error = h.subprocess.CalledProcessError(
+            1,
+            ('docker', 'compose', 'config', '--format', 'json'),
+            stderr=(
+                b'error while interpolating services.api-1.networks.proxy-ingress.ipv4_address: '
+                b'required variable API_1_IPV4 is missing a value: fixture-secret-1\n'
+                b'error while interpolating services.clamav.volumes.[].source: '
+                b'required variable CLAMAV_CONFIG_PATH is missing a value: fixture-secret-2\n'
+                b'error while interpolating services.api-2.networks.proxy-ingress.ipv4_address: '
+                b'required variable API_2_IPV4 is missing a value: fixture-secret-3\n'
+                b'error while interpolating services.api-1.networks.proxy-ingress.ipv4_address: '
+                b'required variable API_1_IPV4 is missing a value: fixture-secret-dup\n'
+            ),
+        )
+        with patch('scripts.release_host.subprocess.run', side_effect=error):
+            with self.assertRaises(RuntimeError) as raised:
+                command('docker', 'compose', 'config', '--format', 'json')
+        message = str(raised.exception)
+        self.assertIn('required variables API_1_IPV4, API_2_IPV4, CLAMAV_CONFIG_PATH are unset or empty', message)
+        self.assertNotIn('fixture-secret', message)
+
+    def test_compose_config_failure_lists_all_missing_vars_when_compose_fails_fast(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / 'deploy'
+            proj.mkdir()
+            (proj / '.env').write_text('API_1_IPV4=192.0.2.3\n', encoding='utf-8')
+            compose_file = root / 'compose.yml'
+            compose_file.write_text(
+                '# ${IGNORED_COMMENT_VAR:?ignored}\n'
+                'services:\n'
+                '  app:\n'
+                '    environment:\n'
+                '      A: ${API_1_IPV4:?missing}\n'
+                '      B: ${API_2_IPV4:?missing}\n'
+                '      C: ${CLAMAV_CONFIG_PATH:?missing}\n'
+                '      D: ${POSTGRES_PASSWORD:?missing}\n'
+                '      E: ${SET_BY_EXTRA:?missing}\n'
+                '      F: ${PRESENT_VALUE:?missing}\n'
+                '      G: $${ESCAPED_LITERAL:?not-a-var}\n',
+                encoding='utf-8',
+            )
+            env_file = root / 'protected.env'
+            env_file.write_text(
+                'POSTGRES_PASSWORD=""\n'
+                'PRESENT_VALUE=placeholder-0000\n',
+                encoding='utf-8',
+            )
+            command = h.Commands()
+            command.end = h.time.monotonic() + 30
+            error = h.subprocess.CalledProcessError(
+                1,
+                ('docker', 'compose', '--env-file', str(env_file), '-f', str(compose_file), 'config'),
+                stderr=b'error while interpolating services.app.environment.C: required variable CLAMAV_CONFIG_PATH is missing a value: placeholder-0000',
+            )
+            with patch('scripts.release_host.subprocess.run', side_effect=error):
+                with self.assertRaises(RuntimeError) as raised:
+                    command(
+                        'docker', 'compose', '--project-directory', str(proj),
+                        '--env-file', str(env_file), '-f', str(compose_file),
+                        'config', '--format', 'json',
+                        extra={'SET_BY_EXTRA': 'ok'},
+                    )
+        message = str(raised.exception)
+        self.assertIn(
+            'required variables API_1_IPV4, API_2_IPV4, CLAMAV_CONFIG_PATH, POSTGRES_PASSWORD are unset or empty',
+            message,
+        )
+        self.assertNotIn('IGNORED_COMMENT_VAR', message)
+        self.assertNotIn('SET_BY_EXTRA', message)
+        self.assertNotIn('PRESENT_VALUE', message)
+        self.assertNotIn('ESCAPED_LITERAL', message)
+        self.assertNotIn('placeholder-0000', message)
+
+    def test_required_extensions_are_provisioned_with_bootstrap_role(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {
+            'POSTGRES_USER': 'bootstrap', 'POSTGRES_DB': 'servicedesk'
+        }}}}
+        version.compose = Mock()
+        version.provision_required_extensions()
+        self.assertEqual(version.compose.call_args_list, [
+            unittest.mock.call(
+                'exec', '-T', 'postgres', 'psql', '-U', 'bootstrap', '-d', 'servicedesk',
+                '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;'
+            ),
+            unittest.mock.call(
+                'exec', '-T', 'postgres', 'psql', '-U', 'bootstrap', '-d', 'servicedesk',
+                '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;'
+            ),
+        ])
+
+    def test_required_extensions_rejects_missing_bootstrap_identity(self):
+        version = object.__new__(h.Version)
+        version.config = {'services': {'postgres': {'environment': {}}}}
+        version.compose = Mock()
+        with self.assertRaises(ValueError):
+            version.provision_required_extensions()
+        version.compose.assert_not_called()
+
+    def test_isolated_release_compose_config_fixture_without_daemon(self):
+        import base64, shutil, tempfile
+        from pathlib import Path
+        if not shutil.which('docker'):
+            self.skipTest('docker CLI unavailable')
+        compose_file = Path(__file__).resolve().parents[2] / 'deploy' / 'compose.release.yml'
+        env_map = {
+            'CLAMAV_CONFIG_PATH': '/etc/supportflow/clamav/clamd.conf',
+            'POSTGRES_PASSWORD': 'fixture-not-a-secret',
+            'MIGRATOR_DATABASE_CONNECTION_STRING': 'Host=postgres;Port=5432;Database=servicedesk;Username=fixture_mig;Password=fixture',
+            'APP_DATABASE_CONNECTION_STRING': 'Host=postgres;Port=5432;Database=servicedesk;Username=fixture_app;Password=fixture',
+            'API_1_IPV4': '192.0.2.3',
+            'API_2_IPV4': '192.0.2.4',
+            'REVERSE_PROXY_GATEWAY_IPV4': '192.0.2.2',
+            'JWT_SECRET_KEY': 'fixture-jwt-not-a-real-secret-key-0123456789',
+            'OTP_KEY': base64.b64encode(b'0' * 32).decode('ascii'),
+            'SMTP_HOST': 'smtp.example.invalid',
+            'SMTP_FROM_ADDRESS': 'noreply@example.invalid',
+            'ALLOWED_ORIGIN': 'https://staging.example.invalid',
+            'R2_ENDPOINT': 'https://example.invalid',
+            'R2_ACCESS_KEY_ID': 'fixture-id',
+            'R2_SECRET_ACCESS_KEY': 'fixture-key',
+            'R2_BUCKET': 'fixture-bucket',
+            'AI_S2S_BEARER_TOKEN': 'fixture-token-not-a-real-secret',
+            'AI_ENABLED': 'true',
+            'KNOWLEDGE_INDEX_ENABLED': 'true',
+            'ASPNETCORE_ENVIRONMENT': 'Staging',
+            'DOTNET_ENVIRONMENT': 'Staging',
+        }
+        images = [
+            'API_IMAGE=ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'a' * 64,
+            'WORKER_IMAGE=ghcr.io/supportflow-ai/servicedesk-worker@sha256:' + 'b' * 64,
+            'DATABASE_IMAGE=ghcr.io/supportflow-ai/servicedesk-database@sha256:' + 'c' * 64,
+        ]
+        extra = {'DEPLOY_ENV': 'staging', 'AI_RUNTIME_NETWORK_NAME': 'supportflow-staging-ai-network'}
+
+        def invoke(lines, dot_env=None):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                proj = root / 'deploy'
+                proj.mkdir()
+                if dot_env is not None:
+                    (proj / '.env').write_text('\n'.join(dot_env) + '\n', encoding='utf-8')
+                env_file = root / 'protected.env'
+                img_file = root / 'images.env'
+                env_file.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                img_file.write_text('\n'.join(images) + '\n', encoding='utf-8')
+                command = h.Commands()
+                command.end = h.time.monotonic() + 30
+                return command(
+                    'docker', 'compose', '--project-name', 'supportflow-staging',
+                    '--project-directory', str(proj),
+                    '--env-file', str(env_file), '--env-file', str(img_file),
+                    '-f', str(compose_file), 'config', '--format', 'json',
+                    extra=extra,
+                )
+
+        rendered = h.json.loads(invoke([f'{k}={v}' for k, v in env_map.items()]))
+        self.assertEqual(rendered['name'], 'supportflow-staging')
+        self.assertEqual(rendered['networks']['ai-runtime']['name'], 'supportflow-staging-ai-network')
+        self.assertEqual(rendered['services']['api-1']['networks']['proxy-ingress']['ipv4_address'], '192.0.2.3')
+        self.assertEqual(rendered['services']['api-2']['networks']['proxy-ingress']['ipv4_address'], '192.0.2.4')
+        self.assertEqual(rendered['services']['api-1']['environment']['ReverseProxy__KnownProxies__0'], '192.0.2.2')
+        self.assertEqual(rendered['services']['api-1']['environment']['Ai__Enabled'], 'true')
+        self.assertEqual(rendered['services']['api-1']['environment']['KnowledgeIndex__Enabled'], 'true')
+
+        missing_api1 = [f'{k}={v}' for k, v in env_map.items() if k != 'API_1_IPV4']
+        with self.assertRaisesRegex(RuntimeError, 'required variable API_1_IPV4 is unset or empty'):
+            invoke(missing_api1)
+
+        with self.assertRaisesRegex(RuntimeError, 'required variable API_1_IPV4 is unset or empty'):
+            invoke(missing_api1, dot_env=['API_1_IPV4=192.0.2.3'])
+
+        empty_api1 = [f'{k}={"" if k == "API_1_IPV4" else v}' for k, v in env_map.items()]
+        with self.assertRaisesRegex(RuntimeError, 'required variable API_1_IPV4 is unset or empty'):
+            invoke(empty_api1)
+
+        missing_multi = [
+            f'{k}={v}' for k, v in env_map.items()
+            if k not in ('API_1_IPV4', 'API_2_IPV4', 'CLAMAV_CONFIG_PATH', 'POSTGRES_PASSWORD')
+        ]
+        with self.assertRaisesRegex(
+            RuntimeError,
+            'required variables API_1_IPV4, API_2_IPV4, CLAMAV_CONFIG_PATH, POSTGRES_PASSWORD are unset or empty',
+        ):
+            invoke(missing_multi)
+
     def test_pgvector_extension_is_provisioned_with_bootstrap_role(self):
         version = object.__new__(h.Version)
         version.config = {'services': {'postgres': {'environment': {
