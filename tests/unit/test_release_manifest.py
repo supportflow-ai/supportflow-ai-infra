@@ -233,7 +233,7 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("staging")
         services = config["services"]
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], f"supportflow-ai-{'staging' if config['name'] == 'supportflow-staging' else 'production'}-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
         for name in ("postgres", "migration", "seed-roles", "clamav"):
@@ -242,6 +242,8 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_ai_runtime_compose_is_internal_and_has_no_database_or_published_ports(self):
         env = dict(os.environ)
         env["AI_IMAGE"] = "ghcr.io/supportflow-ai/ai-service@sha256:" + "b" * 64
+        env["AI_ENVIRONMENT"] = "staging"
+        env["AI_S2S_BEARER_TOKEN"] = "synthetic-staging-ai-token-at-least-32-chars"
         result = subprocess.run(
             ["docker", "compose", "--env-file", "deploy/ai-runtime.env.example",
              "-f", "deploy/compose.ai-ec2.yml", "config", "--format", "json"],
@@ -254,7 +256,7 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertEqual(ai["mem_limit"], str(4 * 1024**3))
         self.assertEqual(ai["cpus"], 1.5)
         self.assertNotIn("Database__ConnectionString", ai["environment"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-staging-network")
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
