@@ -1,6 +1,8 @@
 """Bộ điều phối Linux. Chỉ nhận gói và biên bản đã được kiểm duyệt bên ngoài."""
 from contextlib import ExitStack
 from datetime import datetime
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import time
 
 if __package__:
@@ -56,6 +59,25 @@ def roll(previous, candidate, services, change, finish, recover):
         raise
 
 
+def _compose_config_failure(error):
+    stderr = error.stderr or b""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    missing = re.search(
+        r"required variable ([A-Z][A-Z0-9_]*) is missing a value", stderr, re.IGNORECASE
+    )
+    if missing:
+        summary = f"required variable {missing.group(1)} is unset or empty"
+    elif re.search(r"invalid interpolation format", stderr, re.IGNORECASE):
+        summary = "invalid Compose interpolation"
+    elif re.search(r"no such file or directory|cannot open .*file", stderr, re.IGNORECASE):
+        summary = "Compose input file is unavailable"
+    else:
+        summary = "Compose rejected the configuration; stderr withheld"
+    fingerprint = hashlib.sha256(stderr.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"Compose config failed (exit {error.returncode}; stderr sha256 {fingerprint}): {summary}"
+
+
 class Commands:
     def __init__(self):
         self.end = time.monotonic()+600
@@ -64,9 +86,36 @@ class Commands:
         left = self.end-time.monotonic()
         if left <= 0:
             raise TimeoutError()
-        result = subprocess.run(args,env={**environment(),**(extra or {})},
-                                capture_output=True,timeout=left,check=True)
+        try:
+            result = subprocess.run(args,env={**environment(),**(extra or {})},
+                                    capture_output=True,timeout=left,check=True)
+        except subprocess.CalledProcessError as error:
+            if args[:2] == ("docker", "compose") and "config" in args:
+                raise RuntimeError(_compose_config_failure(error)) from None
+            raise
         return result.stdout.decode()
+
+
+def _manifest_from_archive(data):
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+        manifest = archive.extractfile('release.json')
+        require(manifest is not None, 'Thiếu release manifest')
+        return json.loads(manifest.read())
+
+
+def require_new_backend_source(target, previous, candidate):
+    if target != 'staging':
+        return
+    source = candidate.get('sources', {}).get('ai-it-service-desk')
+    require(isinstance(source, str) and re.fullmatch('[a-f0-9]{40}', source),
+            'Backend release is missing its exact source SHA')
+    if not previous:
+        return
+    previous_source = previous.get('sources', {}).get('ai-it-service-desk')
+    if source == previous_source:
+        require(previous.get('images') == candidate.get('images'),
+                'Backend source SHA resolved to different immutable images')
+        raise ValueError('Backend source SHA is already active; duplicate Staging dispatch refused')
 
 
 def verify_storage(config, svc, container):
@@ -412,6 +461,8 @@ def deploy(target, archive, approval):
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
+    candidate_manifest = _manifest_from_archive(data)
+    require_new_backend_source(target, previous.manifest if previous else None, candidate_manifest)
     expected_workflows = {
         'staging': ('staging-backend-deploy.yml',),
         'production': ('production-backend-deploy.yml',),

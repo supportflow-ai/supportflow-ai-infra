@@ -21,7 +21,7 @@ class TransactionTests(unittest.TestCase):
         (self.base/'deploy/.env.staging').write_bytes(b'CONFIG=B')
         self.prior = dict(id='A',sha256='a'*64,config_sha256=h.b.sha(b'CONFIG=A'),web={'id':'old'})
         self.current.write_text(h.json.dumps(self.prior))
-        manifest = dict(releaseId='B',sources={'ai-it-service-desk-web':'c'*40},
+        manifest = dict(releaseId='B',sources={'ai-it-service-desk':'d'*40,'ai-it-service-desk-web':'c'*40},
                         images={key:f'ghcr.io/supportflow-ai/{key}@sha256:'+'b'*64 for key in h.b.IMAGES})
         data = h.b.package(manifest,'staging','b'*40)
         self.archive = self.base/'payload'

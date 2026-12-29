@@ -25,6 +25,33 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("deploy_backend_release_ssm.py", production)
         self.assertIn("release_transport.py publish production", production)
         self.assertNotIn("RELEASE_ARCHIVE: null", staging + production)
+        self.assertIn("completed_backend_ci_run", staging)
+        self.assertIn("require_latest_backend_ci_run", staging)
+        self.assertIn("completed_infra_ci_run", staging)
+        self.assertIn("require_latest_infra_ci_run", staging)
+        self.assertIn("actions: read", staging)
+        self.assertLess(
+            staging.index("Wait for successful Infra CI on exact Staging SHA"),
+            staging.index("Wait for successful Backend CI on exact Staging SHA"),
+        )
+        self.assertEqual(staging.count("scripts/check_backend_staging_ref.py"), 3)
+        self.assertEqual(staging.count("scripts/check_infra_staging_ref.py"), 2)
+        self.assertLess(
+            staging.index("Recheck current Infra Staging source before OIDC"),
+            staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Recheck current Infra Staging source immediately before SSM"),
+            staging.index("Deploy Backend through verified SSM transaction"),
+        )
+        self.assertLess(
+            staging.index("Recheck current Backend Staging source before OIDC"),
+            staging.index("Configure AWS credentials with OIDC"),
+        )
+        self.assertLess(
+            staging.index("Recheck Backend Staging source immediately before SSM"),
+            staging.index("Deploy Backend through verified SSM transaction"),
+        )
 
     def test_backend_bundle_only_contains_backend_images(self):
         manifest = {
@@ -65,8 +92,23 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('current.json', command)
         self.assertIn('previous_web', command)
         self.assertIn('workflow', command)
+        self.assertIn('ARCHIVE="$WORK/payload.tar.gz"', command)
+        self.assertIn('aws s3api get-object', command)
+        self.assertIn(
+            'DEPLOY_ENV=staging RELEASE_ARCHIVE="$ARCHIVE" '
+            'RELEASE_APPROVAL="$WORK/approval.json" '
+            'bash "$WORK/verified/scripts/deploy_release_ec2.sh"',
+            command,
+        )
         payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-backend-ssm-bootstrap>", "exec")
+        self.assertIn('if not current.is_file():', payload)
+        self.assertLess(
+            payload.index('if not current.is_file():'),
+            payload.index('temp = approval_path.with_suffix(".tmp")'),
+        )
+        deploy_script = (ROOT / "scripts/deploy_release_ec2.sh").read_text()
+        self.assertIn('"${RELEASE_ARCHIVE:?}"', deploy_script)
 
     def test_backend_ack_checks_active_ai_runtime_and_web_health(self):
         ack = (ROOT / "scripts/ack_backend_release.py").read_text()
