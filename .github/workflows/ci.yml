@@ -120,6 +120,189 @@ jobs:
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
+      - name: Regression test R2 backup/restore scripts on disposable PG17
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest tests.unit.test_r2_backup_scripts -v
+
+          TEST_ID="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-r2"
+          PG="supportflow-r2-pg17-${TEST_ID}"
+          WORK="$(mktemp -d)"
+          SHIM_BIN="$WORK/bin"
+          FAKE_R2="$WORK/r2"
+          AGE_KEY="$WORK/fake-age.key"
+          mkdir -p "$SHIM_BIN" "$FAKE_R2"
+          echo "FAKE-AGE-KEY-NOT-SECRET" > "$AGE_KEY"
+          cleanup() {
+            # Remove only this disposable CI container and its own anonymous volume(s).
+            docker rm -fv "$PG" >/dev/null 2>&1 || true
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT
+
+          ADMIN_PW="$(openssl rand -hex 16)"
+          echo "::add-mask::$ADMIN_PW"
+
+          # Isolated fake R2 (local filesystem) + fake age wrapper; docker, pg_dump, pg_restore, psql are REAL.
+          cat > "$SHIM_BIN/aws" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          python3 - "$@" <<'PY'
+          import os, shutil, sys
+          store = os.environ["FAKE_R2_DIR"]
+          args = sys.argv[1:]
+          def path_for(uri):
+              assert uri.startswith("s3://"), uri
+              return os.path.join(store, uri[5:].replace("/", os.sep))
+          if args[:2] == ["s3", "cp"]:
+              dst = path_for(args[3])
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copyfile(args[2], dst)
+          elif args[:2] == ["s3api", "get-object"]:
+              bucket = args[args.index("--bucket") + 1]
+              key = args[args.index("--key") + 1]
+              out = args[-1]
+              src = os.path.join(store, bucket, key.replace("/", os.sep))
+              if not os.path.exists(src):
+                  sys.stderr.write("NoSuchKey\n")
+                  raise SystemExit(254)
+              if os.environ.get("FAKE_R2_CORRUPT") == "1" and key.endswith(".dump.age"):
+                  buf = bytearray(open(src, "rb").read())
+                  buf[-1] ^= 0xFF
+                  open(out, "wb").write(buf)
+              else:
+                  shutil.copyfile(src, out)
+          else:
+              sys.stderr.write(f"unexpected aws args: {args}\n")
+              raise SystemExit(97)
+          PY
+          EOF
+          cat > "$SHIM_BIN/age" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mode="encrypt"
+          out=""
+          src=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --decrypt) mode="decrypt"; shift ;;
+              --recipient|--identity) shift 2 ;;
+              --output) out="$2"; shift 2 ;;
+              *) src="$1"; shift ;;
+            esac
+          done
+          python3 - "$mode" "$src" "$out" <<'PY'
+          import sys
+          mode, src, out = sys.argv[1:]
+          raw = open(src, "rb").read()
+          tag = b"FAKE-AGE-V1:"
+          if mode == "encrypt":
+              open(out, "wb").write(tag + raw)
+          else:
+              assert raw.startswith(tag), "fake age header missing"
+              open(out, "wb").write(raw[len(tag):])
+          PY
+          EOF
+          chmod +x "$SHIM_BIN/aws" "$SHIM_BIN/age"
+
+          docker run -d --name "$PG" --network none \
+            -e POSTGRES_DB=src_fake_db \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD="$ADMIN_PW" \
+            postgres:17-alpine >/dev/null
+
+          for i in $(seq 1 40); do
+            if docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d src_fake_db >/dev/null 2>&1 \
+              && docker exec "$PG" psql -h 127.0.0.1 -U postgres -d src_fake_db -tAc 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$PG" psql -h 127.0.0.1 -U postgres -d src_fake_db -tAc 'SELECT 1' >/dev/null
+          docker exec -i "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db <<'SQL'
+          CREATE TABLE public.fake_items (id int PRIMARY KEY, note text NOT NULL, payload bytea NOT NULL);
+          INSERT INTO public.fake_items (id, note, payload) VALUES
+            (1, 'Bản ghi giả UTF-8', E'\\x0001ff0a0d');
+          SQL
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_fake_ci;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_nonempty_ci;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_nonempty_ci -c "CREATE TABLE public.existing (id int);"
+
+          SRC_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC_HASH" = "1|Bản ghi giả UTF-8|0001ff0a0d"
+
+          export PATH="$SHIM_BIN:$PATH"
+          export FAKE_R2_DIR="$FAKE_R2"
+          export POSTGRES_CONTAINER="$PG"
+          export POSTGRES_USER="postgres"
+          export POSTGRES_DB="src_fake_db"
+          export R2_ENDPOINT="https://fake-r2.invalid"
+          export R2_BACKUP_BUCKET="fake-backup-bucket"
+          export AWS_ACCESS_KEY_ID="fake-id"
+          export AWS_SECRET_ACCESS_KEY="fake-secret"
+          export AGE_RECIPIENT="age1fake000000000000000000000000000000000000000000000000000000"
+          export BACKUP_TMP_DIR="$WORK"
+          export VERIFY_TMP_DIR="$WORK"
+          export BACKUP_ID="pg17-rehearsal-001"
+
+          # Run actual backup_postgres_r2.sh against real PG17 with real docker CLI.
+          bash scripts/backup_postgres_r2.sh
+          MANIFEST_KEY="postgres/src_fake_db/pg17-rehearsal-001.dump.age.manifest.json"
+          test -s "$FAKE_R2/fake-backup-bucket/$MANIFEST_KEY"
+
+          export RESTORE_DOCKER_CONTEXT="$(docker context show)"
+          export RESTORE_POSTGRES_CONTAINER="$PG"
+          export RESTORE_POSTGRES_USER="postgres"
+          export BACKUP_MANIFEST_KEY="$MANIFEST_KEY"
+          export AGE_IDENTITY_FILE="$AGE_KEY"
+
+          # Refuse source DB overwrite.
+          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=src_fake_db bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse source DB name"
+            exit 1
+          fi
+          # Refuse non-empty target DB.
+          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_nonempty_ci bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse non-empty target DB"
+            exit 1
+          fi
+          # Refuse corrupted archive.
+          if FAKE_R2_CORRUPT=1 RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse corrupted archive"
+            exit 1
+          fi
+
+          # Succeed into empty disposable DB and verify exact UTF-8 + binary bytea round-trip.
+          RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh
+          DST_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_fake_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$DST_HASH" = "$SRC_HASH"
+          SRC_AFTER="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC_AFTER" = "$SRC_HASH"
+
+          # Also test valid restore_ prefix matching manifest SOURCE_DATABASE (bypassing regex guard).
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_source;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_from_source_ci;"
+          docker exec -i "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source <<'SQL'
+          CREATE TABLE public.fake_items (id int PRIMARY KEY, note text NOT NULL, payload bytea NOT NULL);
+          INSERT INTO public.fake_items (id, note, payload) VALUES
+            (7, 'Nguồn restore_source', E'\\xdeadbeef00');
+          SQL
+          SRC2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          POSTGRES_DB="restore_source" BACKUP_ID="pg17-src-prefix-001" bash scripts/backup_postgres_r2.sh
+          SRC2_MANIFEST="postgres/restore_source/pg17-src-prefix-001.dump.age.manifest.json"
+          if ! SAME_SRC_ERR="$(RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_source BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh 2>&1)"; then
+            echo "$SAME_SRC_ERR" | grep -q "matches source database from manifest"
+          else
+            echo "::error::Expected restore to refuse restore_source matching manifest database"
+            exit 1
+          fi
+          SRC2_STILL="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC2_STILL" = "$SRC2_HASH"
+          RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_from_source_ci BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh
+          DST2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_from_source_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$DST2_HASH" = "$SRC2_HASH"
+          echo "R2_SCRIPTS_PG17_CHECK: {\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_db_refused\":true,\"same_source_prefixed_refused\":true,\"nonempty_refused\":true,\"corrupt_refused\":true,\"source_untouched\":true}"
+
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
     runs-on: ubuntu-24.04
