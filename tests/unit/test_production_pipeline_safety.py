@@ -50,6 +50,7 @@ class ProductionPipelineSafetyTests(unittest.TestCase):
             "AI_STAGING_S2S_TOKEN": "staging-token-aaaaaaaaaaaaaaaaaaaaaaaa",
             "AI_PRODUCTION_S2S_TOKEN": "production-token-bbbbbbbbbbbbbbbbbbbbbbbb",
             "AI_EMBEDDING_CACHE_REVISION": "test-model-cache-v1",
+            "CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf",
         })
         result = subprocess.run(
             ["docker", "compose", "--env-file", "deploy/ai-staging-runtime.env.example" if "staging" in path else "deploy/.env.production-ai-runtime.example",
