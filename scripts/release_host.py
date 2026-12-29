@@ -304,11 +304,13 @@ class Version:
         if target == 'production':
             for service in ('api-1','api-2','worker'):
                 env = self.config['services'][service]['environment']
-                require(env['Ai__Enabled']=='false' and env['KnowledgeIndex__Enabled']=='false' and
-                        env['Ai__Endpoint']=='http://ai-service:8000' and
+                token = env['Ai__BearerToken']
+                require(env['Ai__Endpoint']=='http://ai-service:8000' and
                         env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
-                        env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken']=='',
-                        'Backend Production bootstrap requires AI and Knowledge Index disabled until AI Production is deployed')
+                        token == env['KnowledgeIndex__BearerToken'] and
+                        ((env['Ai__Enabled']=='false' and env['KnowledgeIndex__Enabled']=='false') or
+                         (env['Ai__Enabled']=='true' and env['KnowledgeIndex__Enabled']=='true' and len(token)>=32)),
+                        'Backend Production requires both AI features disabled or both enabled with a dedicated S2S token')
 
     def compose(self,*args):
         extra = {'DEPLOY_ENV': self.target}
