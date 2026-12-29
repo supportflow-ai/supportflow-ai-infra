@@ -38,6 +38,7 @@ jobs:
 
       - name: Validate co-located AI runtime Compose syntax
         env:
+          AI_ENVIRONMENT: staging
           AI_IMAGE: ghcr.io/supportflow-ai/ai-service@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         run: docker compose --env-file deploy/ai-runtime.env.example -f deploy/compose.ai-ec2.yml config --quiet
 
