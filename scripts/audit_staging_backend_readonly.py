@@ -1872,13 +1872,59 @@ def _migrator_contract_sql(marker):
         " || '|' || has_database_privilege(current_user, current_database(), 'CONNECT')::text"
         " || '|' || has_database_privilege(current_user, current_database(), 'TEMP')::text"
         " || '|' || has_database_privilege(current_user, current_database(), 'CREATE')::text"
-        " || '|' || has_schema_privilege(current_user, 'public', 'CREATE')::text;\n"
+        " || '|' || has_schema_privilege(current_user, 'public', 'CREATE')::text"
+        " || '|' || has_schema_privilege(current_user, 'public', 'USAGE')::text"
+        " || '|' || (SELECT count(*)::text FROM pg_database d"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl, ARRAY[]::aclitem[])) a"
+        " WHERE d.datname = current_database() AND a.grantee = 0)"
+        " || '|' || (SELECT count(*)::text FROM pg_namespace n"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, ARRAY[]::aclitem[])) a"
+        " WHERE n.nspname = 'public' AND a.grantee = 0)"
+        " || '|' || (SELECT count(*)::text FROM pg_default_acl d"
+        " JOIN pg_namespace n ON n.oid = d.defaclnamespace"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, ARRAY[]::aclitem[])) a"
+        " WHERE n.nspname = 'public'"
+        " AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+        " AND a.grantee = 0)"
+        " || '|' || (SELECT count(DISTINCT a.privilege_type)::text FROM pg_default_acl d"
+        " JOIN pg_namespace n ON n.oid = d.defaclnamespace"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, ARRAY[]::aclitem[])) a"
+        " JOIN pg_roles gr ON gr.oid = a.grantee"
+        " WHERE n.nspname = 'public'"
+        " AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+        " AND d.defaclobjtype = 'r'"
+        " AND gr.rolname = 'servicedesk_app'"
+        " AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))"
+        " || '|' || (SELECT count(DISTINCT a.privilege_type)::text FROM pg_default_acl d"
+        " JOIN pg_namespace n ON n.oid = d.defaclnamespace"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, ARRAY[]::aclitem[])) a"
+        " JOIN pg_roles gr ON gr.oid = a.grantee"
+        " WHERE n.nspname = 'public'"
+        " AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+        " AND d.defaclobjtype = 'S'"
+        " AND gr.rolname = 'servicedesk_app'"
+        " AND a.privilege_type IN ('USAGE', 'SELECT'))"
+        " || '|' || (SELECT count(DISTINCT a.privilege_type)::text FROM pg_default_acl d"
+        " JOIN pg_namespace n ON n.oid = d.defaclnamespace"
+        " CROSS JOIN LATERAL aclexplode(COALESCE(d.defaclacl, ARRAY[]::aclitem[])) a"
+        " JOIN pg_roles gr ON gr.oid = a.grantee"
+        " WHERE n.nspname = 'public'"
+        " AND d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+        " AND d.defaclobjtype = 'f'"
+        " AND gr.rolname = 'servicedesk_app'"
+        " AND a.privilege_type = 'EXECUTE');\n"
         "ROLLBACK;\n"
     )
 
 
 def _evaluate_migrator_contract_parts(parts):
-    if len(parts) != 17:
+    if len(parts) != 24:
+        return None, None
+    bool_indices = (4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17)
+    int_indices = (11, 18, 19, 20, 21, 22, 23)
+    if any(parts[i] not in ("true", "false") for i in bool_indices):
+        return None, None
+    if any(not re.fullmatch(r"[0-9]+", parts[i]) for i in int_indices):
         return None, None
     attrs = {
         "login_ok": parts[4] == "true",
@@ -1888,12 +1934,19 @@ def _evaluate_migrator_contract_parts(parts):
         "no_inherit": parts[8] == "false",
         "no_replication": parts[9] == "false",
         "no_bypassrls": parts[10] == "false",
-        "no_memberships": parts[11] == "0",
+        "no_memberships": int(parts[11]) == 0,
         "public_owner": parts[12] == "true",
         "db_connect": parts[13] == "true",
         "db_temp": parts[14] == "true",
         "no_db_create": parts[15] == "false",
         "public_schema_create": parts[16] == "true",
+        "public_schema_usage": parts[17] == "true",
+        "no_public_db_acl": int(parts[18]) == 0,
+        "no_public_schema_acl": int(parts[19]) == 0,
+        "default_acl_no_public": int(parts[20]) == 0,
+        "default_acl_tables_app_ok": int(parts[21]) == 4,
+        "default_acl_sequences_app_ok": int(parts[22]) == 2,
+        "default_acl_functions_app_ok": int(parts[23]) == 1,
     }
     return all(attrs.values()), attrs
 
