@@ -1,0 +1,59 @@
+# Staging-only AI runtime. The image is CI-built and digest-pinned; it contains
+# the SHA-256-verified ML artifact (/opt/ml-model) and preloaded local-e5 cache.
+name: supportflow-staging-ai-runtime
+services:
+  ai-service:
+    image: ${AI_IMAGE:?Set immutable AI_IMAGE digest produced by AI Service CI}
+    pull_policy: missing
+    restart: unless-stopped
+    mem_limit: 4g
+    cpus: "1.5"
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      SUPPORTFLOW_AI_ENVIRONMENT: staging
+      SUPPORTFLOW_AI_AUTH_ENABLED: "true"
+      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_STAGING_S2S_TOKEN:?Set Staging-only S2S token}
+      SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER: ${AI_STAGING_CLASSIFIER_PROVIDER:-ml}
+      SUPPORTFLOW_AI_CLASSIFIER_MODEL_DIR: /opt/ml-model
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_CONCURRENCY: ${AI_CLASSIFIER_MAX_CONCURRENCY:-2}
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_QUEUE: ${AI_CLASSIFIER_MAX_QUEUE:-16}
+      SUPPORTFLOW_AI_CLASSIFIER_QUEUE_TIMEOUT_S: ${AI_CLASSIFIER_QUEUE_TIMEOUT_S:-3}
+      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: local-e5
+      SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
+    volumes:
+      # Docker seeds a new named volume from the image's verified /opt/models.
+      # Version the volume when the CI embedding model/cache changes.
+      - type: volume
+        source: embedding-model-cache
+        target: /opt/models
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; [urllib.request.urlopen('http://127.0.0.1:8000' + p, timeout=5) for p in ('/health/ready', '/health/embedding')]"
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+    networks:
+      - staging-ai
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  staging-ai:
+    external: true
+    name: supportflow-staging-ai-network
+
+volumes:
+  embedding-model-cache:
+    name: supportflow-staging-ai-embedding-cache-${AI_EMBEDDING_CACHE_REVISION:?Set cache revision from the AI image/model release}

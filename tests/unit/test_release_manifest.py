@@ -85,6 +85,11 @@ class ReleaseComposeTests(unittest.TestCase):
         for variable in ("BACKEND_API_DOCKERFILE", "BACKEND_WORKER_DOCKERFILE", "BACKEND_MIGRATOR_DOCKERFILE"):
             env.pop(variable, None)
         env.update({"CLAMAV_CONFIG_PATH": "/candidate/config/clamav/clamd.conf"})
+        if environment == "staging":
+            env["AI_RUNTIME_NETWORK_NAME"] = "supportflow-staging-ai-network"
+        else:
+            env["AI_ENABLED"] = "false"
+            env["KNOWLEDGE_INDEX_ENABLED"] = "false"
         env.update(overrides)
         compose_args = [arg for filename in (compose_files or ("deploy/compose.release.yml",))
                         for arg in ("-f", filename)]
@@ -184,6 +189,8 @@ class ReleaseComposeTests(unittest.TestCase):
                                  for key in api["environment"]))
             self.assertNotIn("ports", api)
             self.assertEqual(api["networks"]["proxy-ingress"]["aliases"], ["staging-api"])
+            self.assertEqual(api["networks"]["proxy-ingress"]["ipv4_address"],
+                             "172.29.241.3" if name=="api-1" else "172.29.241.4")
 
     def test_shared_gateway_has_fixed_ingress_ip_and_publishes_tls(self):
         config = self.config("production", "deploy/compose.gateway.yml",
@@ -204,8 +211,11 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertIn("api-staging.vonguyenanhkiet.id.vn", config)
         self.assertIn("return 301 https://$host$request_uri;", config)
         self.assertIn("ssl_certificate_key /etc/nginx/tls/privkey.pem;", config)
-        self.assertIn("production-api:8080", config)
-        self.assertIn("staging-api:8080", config)
+        for target in ("production", "staging"):
+            self.assertIn(f"include /etc/nginx/pools/{target}.inc;", config)
+            self.assertIn(f"if (!-f /etc/nginx/availability/{target}.ready) {{ return 503; }}", config)
+            self.assertIn(f"proxy_pass http://{target}_api;", config)
+        self.assertEqual(config.count("proxy_next_upstream off;"), 2)
         self.assertIn("listen 80 default_server;", config)
         self.assertIn("listen 443 ssl default_server;", config)
         self.assertIn("location ^~ /internal {", config)
@@ -233,7 +243,7 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("staging")
         services = config["services"]
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-staging-ai-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
         for name in ("postgres", "migration", "seed-roles", "clamav"):
@@ -250,12 +260,12 @@ class ReleaseComposeTests(unittest.TestCase):
         config = json.loads(result.stdout)
         ai = config["services"]["ai-service"]
         self.assertNotIn("ports", ai)
-        self.assertEqual(set(ai["networks"]), {"ai-runtime"})
+        self.assertEqual(set(ai["networks"]), {"production-ai"})
         self.assertEqual(ai["mem_limit"], str(4 * 1024**3))
         self.assertEqual(ai["cpus"], 1.5)
         self.assertNotIn("Database__ConnectionString", ai["environment"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-network")
-        self.assertTrue(config["networks"]["ai-runtime"]["external"])
+        self.assertEqual(config["networks"]["production-ai"]["name"], "supportflow-production-ai-network")
+        self.assertTrue(config["networks"]["production-ai"]["external"])
 
     def test_release_uses_separate_migration_and_runtime_database_credentials(self):
         services = self.config(
@@ -314,8 +324,8 @@ class ReleaseComposeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLAMAV_CONFIG_PATH", result.stderr)
 
-    def test_release_keeps_ai_capabilities_disabled(self):
-        services = self.config("staging")["services"]
+    def test_production_keeps_ai_capabilities_disabled(self):
+        services = self.config("production")["services"]
         for name in ("api-1", "api-2", "worker"):
             environment = services[name]["environment"]
             self.assertEqual(environment["Ai__Enabled"], "false")
@@ -349,9 +359,9 @@ class ReleaseComposeTests(unittest.TestCase):
         for name in ("api-1", "api-2", "worker"):
             config = services[name]["environment"]
             self.assertEqual(config["Ai__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["KnowledgeIndex__Enabled"], "false")
+            self.assertEqual(config["KnowledgeIndex__Enabled"], "true")
             self.assertEqual(config["KnowledgeIndex__Endpoint"], "http://ai-service:8000")
-            self.assertEqual(config["Ai__Enabled"], "false")
+            self.assertEqual(config["Ai__Enabled"], "true")
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 

@@ -8,6 +8,7 @@
 deploy/.env
 deploy/.env.*
 !deploy/.env.example
+!deploy/.env.staging-ai-runtime.example
 
 # Logs & temp files
 *.log

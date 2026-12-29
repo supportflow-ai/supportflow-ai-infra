@@ -113,6 +113,25 @@ Cấu hình NGINX chỉ nhận Web/API trên listener ứng dụng. Trình duy�
 
 Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hướng HTTP, origin thật và quyền truy cập từ mạng đã định. Kiểm chuỗi proxy để Backend nhận đúng scheme/host trong phạm vi proxy tin cậy. Kiểm trình duyệt tải tệp thật bằng URL ký trên HTTPS, gồm CORS, xác nhận và tải xuống. Kiểm khả năng truy cập cổng trong phạm vi cấu hình được duyệt. Smoke HTTP nội bộ và kiểm cú pháp Compose chỉ là bằng chứng riêng.
 
+## AI Runtime tách biệt theo môi trường trên Backend EC2
+
+Production tiếp tục dùng runtime hiện tại trên Docker network internal `supportflow-ai-network`; đợt thay đổi này không recreate Production runtime, API hoặc Worker. Staging có Compose project `supportflow-staging-ai-runtime`, external internal network `supportflow-staging-ai-network` và token S2S riêng. Staging API #1, API #2 và Worker chỉ kết nối AI Staging network; Production API/Worker giữ network hiện hữu. Cả hai gọi DNS nội bộ `http://ai-service:8000`, không publish port và AI runtime không được nối database.
+
+Staging AI image phải là immutable GHCR digest từ AI Service CI run đã qua quality/docker smoke. Docker build CI tải ML model theo `ml-artifact.lock.json`, kiểm SHA-256 archive, manifest và từng model file; image target `embeddings` đóng gói model classifier ở `/opt/ml-model` cùng local-e5 ở `/opt/models`. Không copy model ZIP thủ công lên EC2, không mount thư mục model host. Cache volume `supportflow-staging-ai-embedding-cache-<revision>` được Docker seed từ image tại lần tạo đầu, mount read-only và đổi revision khi embedding model cache thay đổi.
+
+Staging runtime env là `deploy/.env.ai-staging-runtime`, permission `600`, chỉ chứa Staging token. Không đưa Production token vào file này. `.env.staging` của Backend phải đặt `AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network`; Production không đặt biến và giữ mặc định `supportflow-ai-network`. Kiểm tra image digest và runtime identity trước mọi thay đổi; không dùng tag mutable.
+
+Sau khi P0 gate được mở và release candidate được xác minh, chạy preflight và runtime smoke theo [runbook Staging AI Runtime](../../deploy/README.md#ai-runtime-staging-riêng-biệt). Smoke phải chứng minh:
+- `/health/ready` liệt kê đúng cả `ml` và `rule`.
+- Classification request xác thực bằng Staging Bearer, lần lượt có header `X-SupportFlow-Classifier: rule` và `ml`, cả hai trả kết quả hợp lệ.
+- `/health/embedding` ready và `/v1/knowledge-indexes:prepare` sinh vector local-e5 thật 384 chiều, chuẩn hóa, kết quả ổn định.
+- API/Worker Staging resolve `ai-service` trên network Staging mới; không expose port AI ra host.
+- Production API/Worker image digest, cấu hình và network membership không thay đổi; Production không tham gia `supportflow-staging-ai-network`, và Production runtime không bị recreate.
+
+Backend adapter hiện chưa gửi `X-SupportFlow-Classifier`; request classification từ Backend mặc định dùng provider Staging đã cấu hình (ML). Rule được xác minh trực tiếp qua selector header; tích hợp lựa chọn profile theo từng use case cần thay đổi riêng ở repo Backend.
+
+Không triển khai khi candidate, runtime state, biên bản staging hoặc ACK còn thiếu. P0 gate hiện khóa deploy; không bypass bằng lệnh Compose thủ công. Giữ nguyên `.deploy-state/ai-runtime/current-images.env` và các state/backup liên quan; không xóa volume, chạy `down -v`, hoặc sửa Production trong đợt này.
+
 ## 4. Chẩn đoán theo lớp
 
 | Triệu chứng | Kiểm tra tại đúng cấu hình |
@@ -120,7 +139,7 @@ Trước nghiệm thu, ghi kết quả DNS, chuỗi chứng chỉ, chuyển hư�
 | Gateway trả `502` | Xem `ps --all` và nhật ký `migration`, `seed-roles`, rồi `api-1`, `api-2` và `gateway`. Xử lý lỗi job hoặc cấu hình ứng dụng trước khi tiếp tục. Readiness ở gateway có thể chỉ phản ánh API được chọn, cần kiểm từng instance |
 | Trùng cổng ở máy host | Kiểm nhà cung cấp dịch vụ đang chiếm cổng. Với local, đổi cổng công bố qua env của đúng stack và cập nhật cấu hình client trên host. Với system/release, kiểm `GATEWAY_PORT` và bind address. Port mặc định trong mạng Compose giữ nguyên |
 | Backend ready nhưng luồng tệp lỗi | Kiểm trạng thái storage/init, origin mà trình duyệt thật truy cập, quyền cấp URL và policy/CORS. Readiness Backend chỉ kiểm PostgreSQL |
-| AI Service trả `401` | Xác nhận Bearer dịch vụ qua tham chiếu bí mật. System/release lấy `Ai__BearerToken` và `SUPPORTFLOW_AI_SERVICE_TOKEN` từ `AI_S2S_BEARER_TOKEN`. Kiểm dịch vụ đã nạp đúng cấu hình. Log chỉ giữ mã lỗi hoặc định danh cần đối chiếu |
+| AI Service trả `401` | Xác nhận Bearer qua tham chiếu secret, không in token. Với system profile, Backend `Ai__BearerToken` và AI `SUPPORTFLOW_AI_SERVICE_TOKEN` cùng lấy từ `AI_S2S_BEARER_TOKEN`. Với shared AI runtime trên Backend EC2, env Staging `AI_S2S_BEARER_TOKEN` phải khớp `AI_STAGING_S2S_TOKEN` → `SUPPORTFLOW_AI_SERVICE_TOKEN`; env Production phải khớp `AI_PRODUCTION_S2S_TOKEN` → `SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN`. Kiểm runtime đã nạp đủ hai token và Backend gọi `http://ai-service:8000` qua `supportflow-ai-network`. |
 | AI Service trả `400` hoặc `413` | Kiểm schema v1, kiểu số nguyên của `ticketRevision` và `inputHash` với 64 ký tự hex thường. Kiểm kích thước request khi `413`. Backend tính `inputHash` từ nội dung và AI trả lại giá trị đã nhận |
 | Backend loại phản hồi phân loại | Kiểm phiên bản hợp đồng và tương quan `requestId`, `ticketId`, `ticketRevision`, `inputHash`. AI Service kiểm định dạng hash. Adapter Backend kiểm giá trị trả về và schema phản hồi trước khi sử dụng |
 | AI trả `503` hoặc quá hạn | Kiểm `/health/live` để xác nhận tiến trình, `/health/ready` cho classifier và `/health/embedding` nếu thử prepare Knowledge. `noop` trả `503` ở readiness phân loại. Kiểm provider, timeout và kết quả tương quan theo môi trường. Phân loại đang dùng `rule` ở Compose system/release |

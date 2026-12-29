@@ -32,3 +32,29 @@ class CIWorkflowSecurityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InfraCiGateTests(unittest.TestCase):
+    def test_production_backend_dispatch_waits_for_exact_main_ci_sha(self):
+        flow = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf8")
+        step = flow.split("- name: Wait for successful Backend CI on exact Production SHA", 1)[1].split(
+            "\n      - name:", 1
+        )[0]
+        self.assertIn("branch=main", step)
+        self.assertIn("event=push", step)
+        self.assertIn("head_sha={sha}", step)
+        self.assertIn('r.get("head_branch") == "main"', step)
+        self.assertIn('r.get("head_sha") == sha', step)
+        self.assertIn('completed[0].get("conclusion") != "success"', step)
+
+
+class StagingReleaseWorkflowTests(unittest.TestCase):
+    def test_legacy_integrated_workflows_are_disabled(self):
+        staging = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
+        self.assertIn("Disabled", staging)
+        self.assertIn("exit 1", staging)
+        self.assertIn("staging-backend-deploy.yml", staging)
+        self.assertIn("staging-ai-runtime-deploy.yml", staging)
+        self.assertFalse((ROOT / ".github/workflows/production-deploy.yml").exists())
+        self.assertTrue((ROOT / ".github/workflows/production-backend-deploy.yml").is_file())
+        self.assertTrue((ROOT / ".github/workflows/production-ai-runtime-deploy.yml").is_file())
