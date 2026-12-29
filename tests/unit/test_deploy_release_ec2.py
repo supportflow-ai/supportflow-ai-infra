@@ -44,7 +44,7 @@ class DeployReleaseEc2Tests(unittest.TestCase):
 
     def test_workflows_enforce_least_privilege_and_production_approval(self):
         self.assertIn("permissions: {}", self.staging_wf)
-        self.assertIn("permissions: {}", self.staging_wf)
+        self.assertIn("permissions: {}", self.independent_prod_wf)
         self.assertIn("environment: production", self.independent_prod_wf)
         self.assertIn("role-session-name: SupportFlowProductionBackendDeploy", self.independent_prod_wf)
         production_ai = (ROOT / ".github/workflows/production-ai-runtime-deploy.yml").read_text(encoding="utf-8")
