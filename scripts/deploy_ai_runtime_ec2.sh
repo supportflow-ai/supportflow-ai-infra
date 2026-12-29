@@ -12,7 +12,7 @@ case "${AI_ENVIRONMENT}" in
   staging|production) ;;
   *) echo "ERROR: AI_ENVIRONMENT must be staging or production." >&2; exit 1 ;;
 esac
-if [[ ! "${AI_IMAGE}" =~ ^ghcr\\.io/supportflow-ai/ai-service@sha256:[a-f0-9]{64}$ ]]; then
+if [[ ! "${AI_IMAGE}" =~ ^ghcr\.io/supportflow-ai/ai-service@sha256:[a-f0-9]{64}$ ]]; then
   echo "ERROR: AI_IMAGE must be an immutable ai-service digest." >&2
   exit 1
 fi
