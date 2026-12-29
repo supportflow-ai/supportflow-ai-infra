@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import time
 
@@ -18,6 +19,7 @@ GATEWAY = 'supportflow-gateway-gateway-1'
 APIS = ('api-1', 'api-2')
 STAGING_INGRESS_NETWORK = 'supportflow-staging-ingress'
 STAGING_POOL_FILE = ROOT / 'pools' / 'staging.inc'
+STAGING_READY_FILE = ROOT / 'availability' / 'staging.ready'
 STAGING_INGRESS_TARGETS = (
     ('REVERSE_PROXY_GATEWAY_IPV4', 0, GATEWAY, None, None),
     ('API_1_IPV4', 1, 'supportflow-staging-api-1-1', 'supportflow-staging', 'api-1'),
@@ -234,6 +236,212 @@ def resolve_staging_ingress_env(
         'Staging ingress configuration conflict for ' + ', '.join(sorted(conflicts)),
     )
     return overrides, expected_map
+
+
+def _strip_nginx_comments(text):
+    out = []
+    in_single = False
+    in_double = False
+    in_comment = False
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if in_comment:
+            if ch == '\n':
+                in_comment = False
+                out.append(ch)
+            i += 1
+            continue
+        if in_single:
+            out.append(ch)
+            if ch == '\\' and i + 1 < length:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            out.append(ch)
+            if ch == '\\' and i + 1 < length:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == '#':
+            in_comment = True
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _iter_nginx_blocks(config_text, target_keywords):
+    cleaned = _strip_nginx_comments(config_text)
+    stack = []
+    header_start = 0
+    in_single = False
+    in_double = False
+    i = 0
+    length = len(cleaned)
+    while i < length:
+        ch = cleaned[i]
+        if in_single:
+            if ch == '\\' and i + 1 < length:
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == '\\' and i + 1 < length:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == ';':
+            header_start = i + 1
+            i += 1
+            continue
+        if ch == '{':
+            header = ' '.join(cleaned[header_start:i].split())
+            first = header.split(' ', 1)[0] if header else ''
+            stack.append((header, i + 1, first in target_keywords))
+            header_start = i + 1
+            i += 1
+            continue
+        if ch == '}':
+            if stack:
+                header, body_start, is_match = stack.pop()
+                if is_match:
+                    yield header, cleaned[body_start:i]
+            header_start = i + 1
+            i += 1
+            continue
+        i += 1
+
+
+def verify_staging_gateway_contract(
+    run,
+    expected_api_ips,
+    *,
+    pool_path=None,
+    ready_path=None,
+):
+    """Verify read-only that the shared gateway meets the Staging release contract before adoption.
+
+    Does not require 31 migrations or unaccent, performs no mutations, and never leaks IPs,
+    CIDRs, raw NGINX configuration, or stderr in error messages.
+    """
+    ready_target = Path(ready_path) if ready_path is not None else STAGING_READY_FILE
+    try:
+        ready_stat = os.lstat(ready_target)
+    except OSError:
+        raise ValueError('Staging availability ready flag is missing or unsafe') from None
+    if not stat.S_ISREG(ready_stat.st_mode):
+        raise ValueError('Staging availability ready flag is missing or unsafe')
+
+    pool_target = Path(pool_path) if pool_path is not None else STAGING_POOL_FILE
+    try:
+        pool_ips = parse_pool_servers(_read_bounded_regular_file(pool_target))
+    except (FileNotFoundError, OSError):
+        raise ValueError('Staging pool file is missing or unsafe') from None
+    require(pool_ips == list(expected_api_ips), 'Staging pool file does not match release contract')
+
+    try:
+        inspected_raw = run('docker', 'inspect', GATEWAY)
+        inspected = json.loads(inspected_raw)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, OSError):
+        raise ValueError('Unable to inspect staging gateway container') from None
+    require(isinstance(inspected, list) and len(inspected) == 1, 'Ambiguous staging gateway metadata')
+    container = inspected[0]
+    require(
+        ((container.get('State') or {}).get('Status')) == 'running',
+        'Staging gateway container is not running',
+    )
+    mounts = container.get('Mounts') or []
+    for dest, expected_source in (
+        ('/etc/nginx/pools', (ROOT / 'pools').as_posix()),
+        ('/etc/nginx/availability', (ROOT / 'availability').as_posix()),
+    ):
+        matches = [m for m in mounts if m.get('Destination') == dest]
+        require(
+            len(matches) == 1
+            and matches[0].get('Source') == expected_source
+            and matches[0].get('RW') is False,
+            'Staging gateway mounts do not match release contract',
+        )
+
+    try:
+        run('docker', 'exec', GATEWAY, 'nginx', '-t')
+        nginx_dump = run('docker', 'exec', GATEWAY, 'nginx', '-T')
+    except (subprocess.CalledProcessError, OSError):
+        raise ValueError('Staging gateway NGINX configuration check failed') from None
+
+    upstream_blocks = []
+    staging_servers = []
+    for header, body in _iter_nginx_blocks(nginx_dump, {'upstream', 'server'}):
+        parts = header.split()
+        if len(parts) >= 2 and parts[0] == 'upstream' and parts[1] == 'staging_api':
+            upstream_blocks.append(body)
+        elif parts and parts[0] == 'server':
+            for match in re.finditer(r'(?:^|[;\s])server_name\s+([^;]+);', body):
+                tokens = match.group(1).split()
+                if any(tok.startswith('api-staging.') for tok in tokens):
+                    staging_servers.append(body)
+                    break
+
+    require(len(upstream_blocks) == 1, 'Staging gateway upstream staging_api is missing or ambiguous')
+    up_body = upstream_blocks[0]
+    includes = [
+        m.strip().strip("'\"")
+        for m in re.findall(r'(?:^|[;\s])include\s+([^;\s]+)\s*;', up_body)
+    ]
+    inline_servers = re.findall(r'(?:^|[;\s])server\s+[^;]+;', up_body)
+    require(
+        includes == ['/etc/nginx/pools/staging.inc'] and not inline_servers,
+        'Staging gateway upstream staging_api does not match pool include contract',
+    )
+    require(bool(staging_servers), 'Staging gateway server block is missing')
+    proxy_targets = []
+    ready_guard_re = re.compile(
+        r"if\s*\(\s*!\s*-f\s+['\"]?/etc/nginx/availability/staging\.ready['\"]?\s*\)\s*\{\s*return\s+503\s*;\s*\}"
+    )
+    proxy_server_blocks = []
+    for srv_body in staging_servers:
+        targets = re.findall(r'(?:^|[;\s])proxy_pass\s+https?://([^/;\s]+)', srv_body)
+        if targets:
+            proxy_targets.extend(targets)
+            proxy_server_blocks.append(srv_body)
+    require(
+        bool(proxy_targets) and set(proxy_targets) == {'staging_api'},
+        'Staging gateway proxy routing does not match release contract',
+    )
+    require(
+        bool(proxy_server_blocks) and all(ready_guard_re.search(b) for b in proxy_server_blocks),
+        'Staging gateway availability ready guard is missing',
+    )
 
 
 class Gateway:

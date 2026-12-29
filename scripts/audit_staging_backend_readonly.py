@@ -1058,7 +1058,8 @@ def _audit_deploy_env_with_context(base):
         "connection_occurrences": {
             key: list(occurrences.get(key, ()))
             for key in CONNECTION_STRING_KEYS
-        }
+        },
+        "postgres_db_duplicated": "POSTGRES_DB" in duplicates,
     }
     return (
         {
@@ -1305,28 +1306,80 @@ def _classify_nginx_staging_config(config_text):
     return upstream_mode, proxy_mode
 
 
-def _match_live_db_conn(container_env_list, app_occurrences):
+def _match_live_db_conn_indices(container_env_list, app_occurrences):
     if not app_occurrences:
-        return {"status": "no_env_occurrence", "matched_any": False, "matched_count": 0}
+        return "no_env_occurrence", ()
     live_conn = None
     for item in container_env_list or ():
         if isinstance(item, str) and item.startswith("Database__ConnectionString="):
             live_conn = item.split("=", 1)[1]
             break
     if live_conn is None:
-        return {"status": "missing_in_container", "matched_any": False, "matched_count": 0}
+        return "missing_in_container", ()
     live_bytes = live_conn.encode("utf-8")
-    matched = sum(
-        1
-        for occ in app_occurrences
+    indices = tuple(
+        idx
+        for idx, occ in enumerate(app_occurrences)
         if hmac.compare_digest(live_bytes, _strip_matching_quotes(occ).encode("utf-8"))
         or hmac.compare_digest(live_bytes, occ.encode("utf-8"))
     )
+    return ("matched" if indices else "mismatch"), indices
+
+
+def _match_live_db_conn(container_env_list, app_occurrences):
+    status, indices = _match_live_db_conn_indices(container_env_list, app_occurrences)
+    matched = len(indices)
     return {
-        "status": "matched" if matched else "mismatch",
+        "status": status,
         "matched_any": matched > 0,
         "matched_count": matched,
     }
+
+
+def _summarize_shared_app_conn_matches(per_container_indices, app_occurrences, statuses):
+    labels = ("api_1", "api_2", "worker")
+    base = {
+        "status": "unavailable",
+        "all_three_containers_checked": False,
+        "all_three_matched_same_candidate": False,
+        "unique_occurrence_match": False,
+        "shared_occurrence_match_count": 0,
+        "shared_distinct_value_match_count": 0,
+    }
+    if any(statuses.get(label) == "unavailable" for label in labels):
+        return base
+    if not app_occurrences:
+        base["status"] = "no_env_occurrence"
+        base["all_three_containers_checked"] = True
+        return base
+    base["all_three_containers_checked"] = True
+    if any(statuses.get(label) == "missing_in_container" for label in labels):
+        base["status"] = "missing_in_container"
+        return base
+    sets = [set(per_container_indices.get(label, ())) for label in labels]
+    shared = sorted(sets[0] & sets[1] & sets[2])
+    distinct_shared = []
+    for idx in shared:
+        candidate = _strip_matching_quotes(app_occurrences[idx]).encode("utf-8")
+        if not any(hmac.compare_digest(candidate, prev) for prev in distinct_shared):
+            distinct_shared.append(candidate)
+    all_same_set = sets[0] == sets[1] == sets[2]
+    base["shared_occurrence_match_count"] = len(shared)
+    base["shared_distinct_value_match_count"] = len(distinct_shared)
+    if len(distinct_shared) == 1 and len(shared) == 1 and all_same_set:
+        base["status"] = "unique_shared_match"
+        base["all_three_matched_same_candidate"] = True
+        base["unique_occurrence_match"] = True
+    elif len(distinct_shared) == 1 and len(shared) > 1 and all_same_set:
+        base["status"] = "duplicate_identical_shared_match"
+        base["all_three_matched_same_candidate"] = True
+    elif len(distinct_shared) > 1:
+        base["status"] = "ambiguous_shared_match"
+    elif len(distinct_shared) == 1 and not all_same_set:
+        base["status"] = "inconsistent_container_matches"
+    else:
+        base["status"] = "no_common_candidate"
+    return base
 
 
 def _audit_gateway_and_apis(
@@ -1426,6 +1479,8 @@ def _audit_gateway_and_apis(
 
     api_diagnostics = {}
     app_conn_matches = {}
+    app_conn_indices = {}
+    app_conn_statuses = {}
     for label, container_name, service_name, expected_ip in (
         ("api_1", API_1_CONTAINER, "api-1", expected_api_1),
         ("api_2", API_2_CONTAINER, "api-2", expected_api_2),
@@ -1444,6 +1499,8 @@ def _audit_gateway_and_apis(
                 "matched_any": False,
                 "matched_count": 0,
             }
+            app_conn_statuses[label] = "unavailable"
+            app_conn_indices[label] = ()
             continue
         try:
             c_obj = json.loads(raw_c)[0]
@@ -1472,7 +1529,14 @@ def _audit_gateway_and_apis(
                 "owner_matches_container": owners.get(expected_ip) == container_name,
                 "matches_gateway_pool_entry": bool(ip_addr) and ip_addr in gw_pool_ips,
             }
-            app_conn_matches[label] = _match_live_db_conn(cfg.get("Env"), app_occurrences)
+            m_status, m_indices = _match_live_db_conn_indices(cfg.get("Env"), app_occurrences)
+            app_conn_statuses[label] = m_status
+            app_conn_indices[label] = m_indices
+            app_conn_matches[label] = {
+                "status": m_status,
+                "matched_any": len(m_indices) > 0,
+                "matched_count": len(m_indices),
+            }
         except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
             api_diagnostics[label] = {
                 "container_status": "invalid_metadata",
@@ -1486,6 +1550,8 @@ def _audit_gateway_and_apis(
                 "matched_any": False,
                 "matched_count": 0,
             }
+            app_conn_statuses[label] = "unavailable"
+            app_conn_indices[label] = ()
 
     raw_w, w_err = _call(["docker", "inspect", WORKER_CONTAINER], runner)
     if w_err:
@@ -1494,20 +1560,34 @@ def _audit_gateway_and_apis(
             "matched_any": False,
             "matched_count": 0,
         }
+        app_conn_statuses["worker"] = "unavailable"
+        app_conn_indices["worker"] = ()
     else:
         try:
             w_cfg = json.loads(raw_w)[0].get("Config") or {}
-            app_conn_matches["worker"] = _match_live_db_conn(
+            m_status, m_indices = _match_live_db_conn_indices(
                 w_cfg.get("Env"), app_occurrences
             )
+            app_conn_statuses["worker"] = m_status
+            app_conn_indices["worker"] = m_indices
+            app_conn_matches["worker"] = {
+                "status": m_status,
+                "matched_any": len(m_indices) > 0,
+                "matched_count": len(m_indices),
+            }
         except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
             app_conn_matches["worker"] = {
                 "status": "unavailable",
                 "matched_any": False,
                 "matched_count": 0,
             }
+            app_conn_statuses["worker"] = "unavailable"
+            app_conn_indices["worker"] = ()
 
-    return gateway_diag, api_diagnostics, app_conn_matches
+    shared_app_conn = _summarize_shared_app_conn_matches(
+        app_conn_indices, app_occurrences, app_conn_statuses
+    )
+    return gateway_diag, api_diagnostics, app_conn_matches, shared_app_conn
 
 
 def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE, env_context=None):
@@ -1603,7 +1683,7 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE, env_context=
             "APP_DATABASE_CONNECTION_STRING", ()
         )
     )
-    gateway_diag, api_diagnostics, app_conn_matches = _audit_gateway_and_apis(
+    gateway_diag, api_diagnostics, app_conn_matches, shared_app_conn = _audit_gateway_and_apis(
         runner,
         subnet,
         upper_range,
@@ -1706,6 +1786,7 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE, env_context=
         "gateway": gateway_diag,
         "api_replicas": api_diagnostics,
         "app_db_conn_matches_live": app_conn_matches,
+        "app_db_conn_shared_match": shared_app_conn,
     }
 
 
@@ -1876,6 +1957,137 @@ def _audit_migrator_connection(
     }
 
 
+def _verify_migrator_candidates(
+    runner,
+    migrator_occurrences,
+    expected_database=None,
+    env_values=None,
+    postgres_db_duplicated=False,
+    container=POSTGRES_CONTAINER,
+):
+    """Verify duplicate MIGRATOR DSN candidates strictly read-only without exposing secrets, indices, or hashes."""
+    summary = {
+        "status": "none_verified",
+        "occurrence_count": len(migrator_occurrences or ()),
+        "distinct_candidate_count": 0,
+        "eligible_count": 0,
+        "rejected_untrusted_host_count": 0,
+        "rejected_mismatch_count": 0,
+        "rejected_invalid_count": 0,
+        "auth_failed_count": 0,
+        "identity_mismatch_count": 0,
+        "role_mismatch_count": 0,
+        "execution_error_count": 0,
+        "verified_count": 0,
+        "unique_verified": False,
+    }
+    if not isinstance(expected_database, str) or not DATABASE_NAME.fullmatch(expected_database):
+        summary["status"] = "database_unverified"
+        return summary, "partial"
+    if postgres_db_duplicated:
+        summary["status"] = "ambiguous_postgres_db"
+        return summary, "complete"
+    configured_env_db = (env_values or {}).get("POSTGRES_DB")
+    if configured_env_db and configured_env_db != expected_database:
+        summary["status"] = "database_mismatch"
+        return summary, "complete"
+
+    distinct_candidates = []
+    for raw_occ in migrator_occurrences or ():
+        unquoted = _strip_matching_quotes(raw_occ)
+        raw_bytes = unquoted.encode("utf-8")
+        if not any(hmac.compare_digest(raw_bytes, prev.encode("utf-8")) for prev in distinct_candidates):
+            distinct_candidates.append(unquoted)
+    summary["distinct_candidate_count"] = len(distinct_candidates)
+
+    # Fixed SQL with zero candidate data interpolated; password is sent strictly on stdin.
+    shell_script = (
+        "IFS= read -r pw; "
+        "PGPASSWORD=\"$pw\" exec psql --no-psqlrc -h 127.0.0.1 "
+        f"-p 5432 -U servicedesk_migrator -d {shlex.quote(expected_database)} "
+        "-X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate <<'SQL'\n"
+        "BEGIN TRANSACTION READ ONLY;\n"
+        "SET LOCAL statement_timeout = '3s';\n"
+        "SELECT 'CAND_IDENTITY|' || current_user || '|' || session_user || '|' || current_database()"
+        " || '|' || COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user), 'false')"
+        " || '|' || COALESCE((SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = 'public'), false)::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'CONNECT')::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'TEMP')::text"
+        " || '|' || has_database_privilege(current_user, current_database(), 'CREATE')::text"
+        " || '|' || has_schema_privilege(current_user, 'public', 'CREATE')::text;\n"
+        "ROLLBACK;\n"
+        "SQL"
+    )
+    command = ["docker", "exec", "--interactive", container, "sh", "-c", shell_script]
+
+    for candidate in distinct_candidates:
+        parsed, parse_error = _parse_migrator_connection_string(candidate)
+        if parse_error:
+            if parse_error == "unexpected_host":
+                summary["rejected_untrusted_host_count"] += 1
+            else:
+                summary["rejected_invalid_count"] += 1
+            continue
+        if parsed["port"] != 5432:
+            summary["rejected_untrusted_host_count"] += 1
+            continue
+        if parsed["username"] != "servicedesk_migrator" or parsed["database"] != expected_database:
+            summary["rejected_mismatch_count"] += 1
+            continue
+        summary["eligible_count"] += 1
+        stdout, error = _call(command, runner, input_text=parsed["password"] + "\n", timeout=10)
+        if error:
+            if error == "authentication_failed":
+                summary["auth_failed_count"] += 1
+            else:
+                summary["execution_error_count"] += 1
+            continue
+        lines = [line for line in stdout.splitlines() if line]
+        if len(lines) != 1 or not lines[0].startswith("CAND_IDENTITY|"):
+            summary["execution_error_count"] += 1
+            continue
+        parts = lines[0].split("|")
+        if len(parts) != 10:
+            summary["execution_error_count"] += 1
+            continue
+        current_user_ok = parts[1] == "servicedesk_migrator"
+        session_user_ok = parts[2] == "servicedesk_migrator"
+        actual_db_ok = parts[3] == expected_database
+        if not (current_user_ok and session_user_ok and actual_db_ok):
+            summary["identity_mismatch_count"] += 1
+            continue
+        role_ok = (
+            parts[4] == "false"  # rolsuper
+            and parts[5] == "true"  # public_owner
+            and parts[6] == "true"  # db_connect
+            and parts[7] == "true"  # db_temp
+            and parts[8] == "false"  # db_create
+            and parts[9] == "true"  # public_schema_create
+        )
+        if not role_ok:
+            summary["role_mismatch_count"] += 1
+            continue
+        summary["verified_count"] += 1
+
+    if summary["execution_error_count"] > 0:
+        evidence = "partial"
+        summary["status"] = "unavailable" if summary["verified_count"] == 0 else "multiple_or_partial"
+        summary["unique_verified"] = False
+    elif summary["verified_count"] == 1:
+        evidence = "complete"
+        summary["status"] = "unique_verified"
+        summary["unique_verified"] = True
+    elif summary["verified_count"] > 1:
+        evidence = "complete"
+        summary["status"] = "multiple_verified"
+        summary["unique_verified"] = False
+    else:
+        evidence = "complete"
+        summary["status"] = "none_verified"
+        summary["unique_verified"] = False
+    return summary, evidence
+
+
 def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
     ai = _audit_ai(base, runner)
     postgres_volume = _audit_postgres_volume(runner)
@@ -1890,12 +2102,25 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
             "identity_verified": False,
         }
     elif "MIGRATOR_DATABASE_CONNECTION_STRING" in deploy_env.get("duplicate_keys", []):
+        migrator_occurrences = (
+            (env_context or {}).get("connection_occurrences", {}).get(
+                "MIGRATOR_DATABASE_CONNECTION_STRING", ()
+            )
+        )
+        candidate_verification, cand_evidence = _verify_migrator_candidates(
+            runner,
+            migrator_occurrences,
+            expected_database=audit_db_name,
+            env_values=env_values,
+            postgres_db_duplicated=bool((env_context or {}).get("postgres_db_duplicated")),
+        )
         migrator_connection = {
             "status": "ambiguous_connection_string",
-            "evidence_status": "complete",
+            "evidence_status": cand_evidence,
             "configured_user_is_migrator": False,
             "configured_db_matches_audit_db": False,
             "identity_verified": False,
+            "candidate_verification": candidate_verification,
         }
     else:
         migrator_connection = _audit_migrator_connection(

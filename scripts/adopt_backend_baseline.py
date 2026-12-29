@@ -13,11 +13,11 @@ import time
 if __package__:
     from . import release_bundle as bundle
     from . import release_host as host
-    from .release_gateway import atomic, resolve_staging_ingress_env
+    from .release_gateway import atomic, resolve_staging_ingress_env, verify_staging_gateway_contract
 else:
     import release_bundle as bundle
     import release_host as host
-    from release_gateway import atomic, resolve_staging_ingress_env
+    from release_gateway import atomic, resolve_staging_ingress_env, verify_staging_gateway_contract
 
 TARGET = "staging"
 IMAGE_KEYS = {
@@ -153,11 +153,15 @@ def adopt(args):
 
         run = host.Commands()
         run.end = time.monotonic() + 900
-        ingress_overrides, _ = resolve_staging_ingress_env(
+        ingress_overrides, expected_map = resolve_staging_ingress_env(
             protected_env,
             run,
             allow_missing_api_containers=False,
             has_baseline=True,
+        )
+        verify_staging_gateway_contract(
+            run,
+            (expected_map["API_1_IPV4"], expected_map["API_2_IPV4"]),
         )
         baseline = host.Version(
             root, TARGET, digest, run, "supportflow-staging-ai-network",

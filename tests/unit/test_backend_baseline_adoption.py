@@ -272,6 +272,104 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
         self.assertNotIn("production", workflow.lower())
         self.assertNotIn("docker compose up -d", workflow.lower())
 
+    def test_gateway_contract_blocks_adoption_before_writing_state_without_requiring_31_migrations(self):
+        from release_gateway import verify_staging_gateway_contract
+
+        default_conf = (ROOT / "nginx" / "conf.d" / "default.conf").read_text(encoding="utf-8")
+        wrapped_nginx = "http {\n" + default_conf + "\n}\n"
+        expected_ips = ("192.0.2.3", "192.0.2.4")
+
+        def make_run(mounts=None, state="running", nginx_dump=wrapped_nginx, nginx_test_ok=True):
+            if mounts is None:
+                mounts = [
+                    {"Destination": "/etc/nginx/pools", "Source": "/var/lib/supportflow/pools", "RW": False},
+                    {"Destination": "/etc/nginx/availability", "Source": "/var/lib/supportflow/availability", "RW": False},
+                ]
+
+            def fake_run(*argv):
+                if argv[:3] == ("docker", "inspect", "supportflow-gateway-gateway-1"):
+                    return json.dumps([{"State": {"Status": state}, "Mounts": mounts}])
+                if argv[-2:] == ("nginx", "-t"):
+                    if not nginx_test_ok:
+                        raise RuntimeError("nginx-stderr-secret-marker")
+                    return ""
+                if argv[-2:] == ("nginx", "-T"):
+                    return nginx_dump
+                raise AssertionError(f"Unexpected command: {argv}")
+
+            return fake_run
+
+        with tempfile.TemporaryDirectory() as td:
+            pool = Path(td) / "staging.inc"
+            ready = Path(td) / "staging.ready"
+            pool.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
+            ready.write_text("", encoding="utf-8")
+
+            # Valid release contract passes with zero DB/migration/unaccent queries.
+            verify_staging_gateway_contract(make_run(), expected_ips, pool_path=pool, ready_path=ready)
+
+            # Missing staging.ready fails closed.
+            ready.unlink()
+            with self.assertRaisesRegex(ValueError, "ready flag"):
+                verify_staging_gateway_contract(make_run(), expected_ips, pool_path=pool, ready_path=ready)
+            ready.write_text("", encoding="utf-8")
+
+            # Wrong pool fails closed without leaking IP.
+            pool.write_text("server 192.0.2.9:8080;\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                verify_staging_gateway_contract(make_run(), expected_ips, pool_path=pool, ready_path=ready)
+            self.assertNotIn("192.0.2.", str(ctx.exception))
+            pool.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
+
+            # RW mount or wrong source fails closed.
+            bad_mounts = [
+                {"Destination": "/etc/nginx/pools", "Source": "/var/lib/supportflow/pools", "RW": True},
+                {"Destination": "/etc/nginx/availability", "Source": "/var/lib/supportflow/availability", "RW": False},
+            ]
+            with self.assertRaisesRegex(ValueError, "mounts"):
+                verify_staging_gateway_contract(make_run(mounts=bad_mounts), expected_ips, pool_path=pool, ready_path=ready)
+
+            # Legacy direct DNS routing fails closed without leaking raw config.
+            legacy_conf = (
+                "http { server { server_name api-staging.example.invalid; "
+                "location / { proxy_pass http://staging-api:8080; } } }"
+            )
+            with self.assertRaises(ValueError) as ctx:
+                verify_staging_gateway_contract(make_run(nginx_dump=legacy_conf), expected_ips, pool_path=pool, ready_path=ready)
+            self.assertNotIn("staging-api", str(ctx.exception))
+
+            # Missing staging.ready 503 guard in proxying server block fails closed.
+            no_guard_conf = wrapped_nginx.replace(
+                "if (!-f /etc/nginx/availability/staging.ready) { return 503; }", ""
+            )
+            with self.assertRaisesRegex(ValueError, "ready guard"):
+                verify_staging_gateway_contract(make_run(nginx_dump=no_guard_conf), expected_ips, pool_path=pool, ready_path=ready)
+
+            # Gateway stopped fails closed.
+            with self.assertRaisesRegex(ValueError, "not running"):
+                verify_staging_gateway_contract(make_run(state="exited"), expected_ips, pool_path=pool, ready_path=ready)
+
+            # nginx -t failure fails closed without leaking stderr.
+            def failing_nginx_run(*argv):
+                if argv[:3] == ("docker", "inspect", "supportflow-gateway-gateway-1"):
+                    return make_run()(*argv)
+                import subprocess
+                raise subprocess.CalledProcessError(1, argv, stderr="nginx-stderr-secret-marker")
+
+            with self.assertRaises(ValueError) as ctx:
+                verify_staging_gateway_contract(failing_nginx_run, expected_ips, pool_path=pool, ready_path=ready)
+            self.assertNotIn("nginx-stderr-secret-marker", str(ctx.exception))
+
+        # adopt() must invoke verify_staging_gateway_contract before writing current.json or releases.
+        adopt_src = (ROOT / "scripts" / "adopt_backend_baseline.py").read_text(encoding="utf-8")
+        self.assertIn("verify_staging_gateway_contract(", adopt_src)
+        self.assertLess(
+            adopt_src.index("verify_staging_gateway_contract("),
+            adopt_src.index("os.replace(root, final_root)"),
+        )
+        self.assertNotIn("unaccent", adopt_src.lower())
+        self.assertNotIn("EXPECTED_MIGRATIONS", adopt_src)
+
 
 if __name__ == "__main__":
     unittest.main()
