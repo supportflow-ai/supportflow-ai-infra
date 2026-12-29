@@ -15,7 +15,11 @@ EXPECTED_CI_BACKEND_SHA = "d12f89fd51aa97200cb3a5151c0b48521a5ec74c"
 INDEPENDENT_READ_ONLY_SQL = """BEGIN READ ONLY;
 SET LOCAL statement_timeout = '3s';
 SELECT 'CONTROL_VECTOR|' || COALESCE(
-    (SELECT extversion FROM pg_extension WHERE extname = 'vector'),
+    (SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'),
+    'NOT_INSTALLED'
+);
+SELECT 'CONTROL_UNACCENT|' || COALESCE(
+    (SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'unaccent'),
     'NOT_INSTALLED'
 );
 SELECT 'CONTROL_MIGRATION_COUNT|' || count(*)::text
@@ -116,30 +120,38 @@ class DisposablePostgresAuditIntegrationTests(unittest.TestCase):
 
         self.assertEqual(
             set(records),
-            {"CONTROL_VECTOR", "CONTROL_MIGRATION_COUNT", "CONTROL_MIGRATIONS"},
+            {"CONTROL_VECTOR", "CONTROL_UNACCENT", "CONTROL_MIGRATION_COUNT", "CONTROL_MIGRATIONS"},
         )
         truth_rows = json.loads(records["CONTROL_MIGRATIONS"])
         self.assertIsInstance(truth_rows, list)
         truth_by_id = {row["migration_id"]: row["product_version"] for row in truth_rows}
-        expected_rows = [
-            {"migration_id": migration_id, "product_version": truth_by_id[migration_id]}
-            for migration_id in sorted(set(audit.EXPECTED_MIGRATIONS) & set(truth_by_id))
-        ]
         missing_expected = sorted(set(audit.EXPECTED_MIGRATIONS) - set(truth_by_id))
+        unexpected = sorted(set(truth_by_id) - set(audit.EXPECTED_MIGRATIONS))
 
         self.assertEqual(result["migration_count"], int(records["CONTROL_MIGRATION_COUNT"]))
-        self.assertEqual(result["migrations"], expected_rows)
+        self.assertEqual(result["migrations"], truth_rows)
         self.assertEqual(result["missing_expected_migrations"], missing_expected)
-        self.assertEqual(result["migration_history_status"], "missing_expected")
-        self.assertEqual(
-            result["missing_expected_migrations"],
-            sorted(audit.EXPECTED_MIGRATIONS),
-        )
+        self.assertEqual(result["unexpected_migrations"], unexpected)
+        self.assertTrue(missing_expected, "pinned legacy CI Backend must miss newer Staging target migrations")
+        self.assertEqual(result["migration_history_status"], "unexpected_migrations" if unexpected else "missing_expected")
         if records["CONTROL_VECTOR"] == "NOT_INSTALLED":
             self.assertEqual(result["vector_status"], "not_installed")
+            self.assertFalse(result["vector_schema_ok"])
         else:
+            vec_ver, vec_schema = records["CONTROL_VECTOR"].split("|")
             self.assertEqual(result["vector_status"], "installed")
-            self.assertEqual(result["vector_version"], records["CONTROL_VECTOR"])
+            self.assertEqual(result["vector_version"], vec_ver)
+            self.assertEqual(result["vector_schema"], vec_schema)
+            self.assertEqual(result["vector_schema_ok"], vec_schema == "public")
+        if records["CONTROL_UNACCENT"] == "NOT_INSTALLED":
+            self.assertEqual(result["unaccent_status"], "not_installed")
+            self.assertFalse(result["unaccent_schema_ok"])
+        else:
+            una_ver, una_schema = records["CONTROL_UNACCENT"].split("|")
+            self.assertEqual(result["unaccent_status"], "installed")
+            self.assertEqual(result["unaccent_version"], una_ver)
+            self.assertEqual(result["unaccent_schema"], una_schema)
+            self.assertEqual(result["unaccent_schema_ok"], una_schema == "public")
         self.assertEqual(result["readiness_status"], "not_ready")
 
 

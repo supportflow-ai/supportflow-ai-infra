@@ -2,6 +2,7 @@
 """Collect filtered staging Backend/AI/PostgreSQL audit metadata without writes."""
 
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,13 +13,22 @@ import subprocess
 
 BASE = Path("/opt/supportflow-ai-infra")
 AI_STATE = BASE / ".deploy-state/staging-ai-runtime/current.json"
+DEPLOY_ENV_FILE = BASE / "deploy/.env.staging"
+LEGACY_DOTENV_FILE = BASE / "deploy/.env"
 AI_CONTAINER = "supportflow-staging-ai-runtime-ai-service-1"
 AI_COMPOSE_PROJECT = "supportflow-staging-ai-runtime"
 AI_COMPOSE_SERVICE = "ai-service"
 AI_NETWORK = "supportflow-staging-ai-network"
+INGRESS_NETWORK = "supportflow-staging-ingress"
+GATEWAY_CONTAINER = "supportflow-gateway-gateway-1"
+API_1_CONTAINER = "supportflow-staging-api-1-1"
+API_2_CONTAINER = "supportflow-staging-api-2-1"
+CLAMAV_CONTAINER = "supportflow-staging-clamav-1"
+POOL_FILE = Path("/var/lib/supportflow/pools/staging.inc")
 POSTGRES_CONTAINER = "supportflow-staging-postgres-1"
 POSTGRES_VOLUME = "supportflow-staging-postgres-data"
 POSTGRES_DESTINATION = "/var/lib/postgresql/data"
+CLAMAV_CONFIG_DESTINATION = "/etc/clamav/clamd.conf"
 MAX_STATE_BYTES = 64 * 1024
 MAX_SSM_OUTPUT_BYTES = 24000
 AI_IMAGE = re.compile(r"^ghcr\.io/supportflow-ai/ai-service@(sha256:[0-9a-f]{64})$")
@@ -28,20 +38,89 @@ PRODUCT_VERSION = re.compile(r"^[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}$")
 VECTOR_VERSION = re.compile(
     r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
 )
+SCHEMA_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]{0,62}$")
 CREATED_AT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?$")
+REQUIRED_COMPOSE_ENV_KEYS = (
+    "AI_S2S_BEARER_TOKEN",
+    "ALLOWED_ORIGIN",
+    "API_1_IPV4",
+    "API_2_IPV4",
+    "APP_DATABASE_CONNECTION_STRING",
+    "CLAMAV_CONFIG_PATH",
+    "JWT_SECRET_KEY",
+    "MIGRATOR_DATABASE_CONNECTION_STRING",
+    "OTP_KEY",
+    "POSTGRES_PASSWORD",
+    "R2_ACCESS_KEY_ID",
+    "R2_BUCKET",
+    "R2_ENDPOINT",
+    "R2_SECRET_ACCESS_KEY",
+    "REVERSE_PROXY_GATEWAY_IPV4",
+    "SMTP_FROM_ADDRESS",
+    "SMTP_HOST",
+)
+STAGING_REQUIRED_ENV_KEYS = (
+    "AI_ENABLED",
+    "KNOWLEDGE_INDEX_ENABLED",
+    "ASPNETCORE_ENVIRONMENT",
+    "DOTNET_ENVIRONMENT",
+)
+# Exact [Migration("...")] IDs for ApplicationDbContext at ai-it-service-desk@7d942217.
 EXPECTED_MIGRATIONS = (
+    "20260918143000_AddTicketTable",
+    "20261009120000_AddTicketIdempotency",
+    "20261014230000_AddRequesterCreatedAtIdIndex",
+    "20261015153303_RestoreIdentitySchema",
+    "20261018000100_FixTicketNumberWidth",
+    "20261030055303_AddTicketAssignmentPriorityAndCollaboration",
+    "20261103090000_AddAttachmentUploadGrant",
+    "20261103090001_LinkAttachmentUploadGrant",
+    "20261104100000_AddKnowledgeArticles",
+    "20261106100000_AddIdentityManagementAndDepartments",
+    "20261107090000_AddOtpFailedAttempts",
+    "20261107160000_AddRefreshTokenFamily",
+    "20261108010000_DefaultRefreshTokenFamilyForLegacyWriters",
+    "20261108120000_AddSupportTeams",
+    "20261108130000_BackfillLegacyTicketsToManualTriage",
+    "20261116180130_AddTicketSlaSupport",
+    "20261128074418_AddDurableAiTriage",
+    "20261128075838_PreserveAiOutcomeAndDecisionRevision",
+    "20261128112618_AddDurablePasswordResetJobs",
+    "20261128152942_AddAttachmentConfirmationLease",
+    "20261218000549_ConversationReceipts",
     "20261219080424_AddKnowledgeRagVectorIndex",
+    "20261221203459_AddIdentityUserProfiles",
+    "20261221205651_AddKnowledgeVisibilityAndFts",
+    "20261221210944_AddCategoryRoutingRules",
+    "20261221212856_AddNotificationsAndEmailOutbox",
+    "20261222095729_AddIdentityAvatarAndKnowledgeVotes",
+    "20261222115805_AddRevokedAccessTokens",
+    "20261223100617_AddIdentityEnterpriseAuth",
     "20261226075240_AddKnowledgeIndexProfileHash",
     "20261226132240_AddArticleVersionVisibility",
 )
 
 READ_ONLY_SQL = """BEGIN READ ONLY;
 SET LOCAL statement_timeout = '3s';
-SELECT 'VECTOR|' || COALESCE((SELECT extversion FROM pg_extension WHERE extname = 'vector'), 'NOT_INSTALLED');
+SELECT 'VECTOR|' || COALESCE((SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'), 'NOT_INSTALLED');
+SELECT 'UNACCENT|' || COALESCE((SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'unaccent'), 'NOT_INSTALLED');
+SELECT 'MIGRATOR_ROLE|' || json_build_object(
+    'exists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator'),
+    'super', COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = 'servicedesk_migrator'), false),
+    'db_connect', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
+        THEN has_database_privilege('servicedesk_migrator', current_database(), 'CONNECT') ELSE false END,
+    'db_temp', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
+        THEN has_database_privilege('servicedesk_migrator', current_database(), 'TEMP') ELSE false END,
+    'db_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
+        THEN has_database_privilege('servicedesk_migrator', current_database(), 'CREATE') ELSE false END,
+    'public_owner', COALESCE((SELECT pg_get_userbyid(nspowner) = 'servicedesk_migrator' FROM pg_namespace WHERE nspname = 'public'), false),
+    'public_schema_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
+        THEN has_schema_privilege('servicedesk_migrator', 'public', 'CREATE') ELSE false END
+)::text;
 SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS history_exists \\gset
 \\if :history_exists
 SELECT 'MIGRATION_COUNT|' || count(*)::text FROM public."__EFMigrationsHistory";
-SELECT 'MIGRATIONS|' || COALESCE(json_agg(json_build_object('migration_id', "MigrationId", 'product_version', "ProductVersion") ORDER BY "MigrationId") FILTER (WHERE "MigrationId" IN ('20261219080424_AddKnowledgeRagVectorIndex', '20261226075240_AddKnowledgeIndexProfileHash', '20261226132240_AddArticleVersionVisibility')), '[]'::json)::text FROM public."__EFMigrationsHistory";
+SELECT 'MIGRATIONS|' || COALESCE(json_agg(json_build_object('migration_id', "MigrationId", 'product_version', "ProductVersion") ORDER BY "MigrationId"), '[]'::json)::text FROM public."__EFMigrationsHistory";
 \\else
 \\echo MIGRATIONS|TABLE_MISSING
 \\endif
@@ -384,6 +463,10 @@ def _parse_database_output(stdout):
     for line in stdout.splitlines():
         if line.startswith("VECTOR|"):
             key = "vector"
+        elif line.startswith("UNACCENT|"):
+            key = "unaccent"
+        elif line.startswith("MIGRATOR_ROLE|"):
+            key = "migrator_role"
         elif line.startswith("MIGRATION_COUNT|"):
             key = "migration_count"
         elif line.startswith("MIGRATIONS|"):
@@ -394,16 +477,54 @@ def _parse_database_output(stdout):
             return invalid_metadata()
         records[key] = line.partition("|")[2]
 
-    if "vector" not in records or "migrations" not in records:
+    if not {"vector", "unaccent", "migrator_role", "migrations"}.issubset(records):
         return invalid_metadata()
 
-    vector_version = records["vector"]
-    if vector_version == "NOT_INSTALLED":
-        vector_status = "not_installed"
-    elif VECTOR_VERSION.fullmatch(vector_version):
-        vector_status = "installed"
-    else:
+    def parse_extension(raw):
+        if raw == "NOT_INSTALLED":
+            return "not_installed", None, None
+        parts = raw.split("|")
+        if len(parts) != 2:
+            return None, None, None
+        version, schema = parts
+        if not VECTOR_VERSION.fullmatch(version) or not SCHEMA_NAME.fullmatch(schema):
+            return None, None, None
+        return "installed", version, schema
+
+    vector_status, vector_version, vector_schema = parse_extension(records["vector"])
+    if vector_status is None:
         return invalid_metadata()
+
+    unaccent_status, unaccent_version, unaccent_schema = parse_extension(records["unaccent"])
+    if unaccent_status is None:
+        return invalid_metadata()
+
+    try:
+        role_raw = json.loads(records["migrator_role"])
+    except json.JSONDecodeError:
+        return invalid_metadata()
+    role_fields = (
+        "exists",
+        "super",
+        "db_connect",
+        "db_temp",
+        "db_create",
+        "public_owner",
+        "public_schema_create",
+    )
+    if not isinstance(role_raw, dict) or set(role_raw) != set(role_fields):
+        return invalid_metadata()
+    if not all(isinstance(role_raw[field], bool) for field in role_fields):
+        return invalid_metadata()
+    migrator_role = {field: role_raw[field] for field in role_fields}
+    migrator_ready = (
+        migrator_role["exists"]
+        and not migrator_role["super"]
+        and migrator_role["db_connect"]
+        and migrator_role["db_temp"]
+        and migrator_role["public_owner"]
+        and migrator_role["public_schema_create"]
+    )
 
     expected = set(EXPECTED_MIGRATIONS)
     if records["migrations"] == "TABLE_MISSING":
@@ -413,6 +534,7 @@ def _parse_database_output(stdout):
         migration_count = None
         migrations = []
         missing_expected = sorted(expected)
+        unexpected_migrations = []
     else:
         if (
             "migration_count" not in records
@@ -436,7 +558,7 @@ def _parse_database_output(stdout):
             product_version = row.get("product_version")
             if not isinstance(migration_id, str) or not MIGRATION_ID.fullmatch(migration_id):
                 return invalid_metadata()
-            if migration_id not in expected or migration_id in seen:
+            if migration_id in seen:
                 return invalid_metadata()
             if not isinstance(product_version, str) or not PRODUCT_VERSION.fullmatch(product_version):
                 return invalid_metadata()
@@ -445,36 +567,57 @@ def _parse_database_output(stdout):
                 {"migration_id": migration_id, "product_version": product_version}
             )
 
-        missing_expected = sorted(expected - seen)
-        if migration_count < len(seen):
+        if migration_count != len(seen):
             return invalid_metadata()
+        missing_expected = sorted(expected - seen)
+        unexpected_migrations = sorted(seen - expected)
         if migration_count == 0:
             history_status = "empty"
+        elif unexpected_migrations:
+            history_status = "unexpected_migrations"
         elif missing_expected:
             history_status = "missing_expected"
         else:
             history_status = "complete"
 
+    vector_schema_ok = vector_status == "installed" and vector_schema == "public"
+    unaccent_schema_ok = unaccent_status == "installed" and unaccent_schema == "public"
+    bootstrap_prerequisites_ready = (
+        vector_schema_ok and unaccent_schema_ok and migrator_ready
+    )
+    schema_migrated = history_status == "complete"
     readiness_status = (
         "ready"
-        if vector_status == "installed" and history_status == "complete"
+        if bootstrap_prerequisites_ready and schema_migrated
         else "not_ready"
     )
     result = {
         "status": "ok",
         "query_status": "ok",
         "evidence_status": "complete",
+        "bootstrap_prerequisites_ready": bootstrap_prerequisites_ready,
+        "schema_migrated": schema_migrated,
         "readiness_status": readiness_status,
         "vector_status": vector_status,
+        "vector_schema_ok": vector_schema_ok,
+        "unaccent_status": unaccent_status,
+        "unaccent_schema_ok": unaccent_schema_ok,
+        "migrator_role": migrator_role,
+        "migrator_ready": migrator_ready,
         "migration_history_status": history_status,
         "expected_migrations": list(EXPECTED_MIGRATIONS),
         "missing_expected_migrations": missing_expected,
+        "unexpected_migrations": unexpected_migrations,
         "migration_count": migration_count,
         "migrations": migrations,
         "product_versions": sorted({row["product_version"] for row in migrations}),
     }
     if vector_status == "installed":
         result["vector_version"] = vector_version
+        result["vector_schema"] = vector_schema
+    if unaccent_status == "installed":
+        result["unaccent_version"] = unaccent_version
+        result["unaccent_schema"] = unaccent_schema
     return result
 
 
@@ -518,19 +661,207 @@ def _audit_database(runner, container=POSTGRES_CONTAINER):
     return _parse_database_output(stdout)
 
 
-def collect(base=BASE, runner=subprocess.run):
+def _audit_deploy_env(base):
+    env_path = base / DEPLOY_ENV_FILE.relative_to(BASE)
+    legacy_path = base / LEGACY_DOTENV_FILE.relative_to(BASE)
+    raw, read_status = _read_state(env_path)
+    legacy_present = legacy_path.exists() or legacy_path.is_symlink()
+    if raw is None:
+        return (
+            {
+                "status": read_status,
+                "evidence_status": "partial",
+                "file_present": read_status != "missing",
+                "required_key_count": len(REQUIRED_COMPOSE_ENV_KEYS),
+                "legacy_dotenv_present": legacy_present,
+            },
+            None,
+        )
+
+    values = {}
+    duplicates = set()
+    malformed = 0
+    for line in raw.decode("utf-8", "replace").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in stripped:
+            malformed += 1
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            malformed += 1
+            continue
+        if key in values:
+            duplicates.add(key)
+        values[key] = value.strip()
+
+    missing_required = sorted(k for k in REQUIRED_COMPOSE_ENV_KEYS if k not in values)
+    empty_required = sorted(
+        k for k in REQUIRED_COMPOSE_ENV_KEYS if k in values and not values[k]
+    )
+    missing_staging = sorted(k for k in STAGING_REQUIRED_ENV_KEYS if k not in values)
+    empty_staging = sorted(
+        k for k in STAGING_REQUIRED_ENV_KEYS if k in values and not values[k]
+    )
+    if duplicates or malformed:
+        status = "ambiguous"
+    elif missing_required or empty_required or missing_staging or empty_staging:
+        status = "incomplete"
+    else:
+        status = "ok"
+    return (
+        {
+            "status": status,
+            "evidence_status": "complete",
+            "file_present": True,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "required_key_count": len(REQUIRED_COMPOSE_ENV_KEYS),
+            "missing_required_keys": missing_required,
+            "empty_required_keys": empty_required,
+            "missing_staging_keys": missing_staging,
+            "empty_staging_keys": empty_staging,
+            "duplicate_keys": sorted(duplicates),
+            "malformed_line_count": malformed,
+            "legacy_dotenv_present": legacy_present,
+        },
+        values,
+    )
+
+
+def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
+    raw_net, net_error = _call(
+        ["docker", "network", "inspect", INGRESS_NETWORK],
+        runner,
+    )
+    if net_error:
+        return {"status": net_error, "evidence_status": "partial"}
+    try:
+        nets = json.loads(raw_net)
+        net = nets[0]
+        ipam = (net.get("IPAM") or {}).get("Config") or []
+    except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
+        return {"status": "invalid_network_metadata", "evidence_status": "partial"}
+
+    if len(ipam) != 1:
+        return {"status": "ambiguous", "evidence_status": "complete"}
+    try:
+        subnet = ipaddress.ip_network(ipam[0]["Subnet"])
+        ip_range = ipam[0].get("IPRange")
+    except (KeyError, ValueError, TypeError):
+        return {"status": "invalid_network_metadata", "evidence_status": "partial"}
+    if subnet.version != 4 or subnet.prefixlen != 28 or ip_range != str(list(subnet.subnets())[1]):
+        return {
+            "status": "invalid_ipam",
+            "evidence_status": "complete",
+        }
+
+    expected_gateway = str(subnet[2])
+    expected_api_1 = str(subnet[3])
+    expected_api_2 = str(subnet[4])
+    owners = {}
+    for entry in (net.get("Containers") or {}).values():
+        addr = (entry.get("IPv4Address") or "").split("/", 1)[0]
+        name = entry.get("Name")
+        if addr and name:
+            owners[addr] = name
+    by_name = {name: ip for ip, name in owners.items()}
+
+    live_gateway = by_name.get(GATEWAY_CONTAINER)
+    live_api_1 = by_name.get(API_1_CONTAINER)
+    live_api_2 = by_name.get(API_2_CONTAINER)
+
+    clamav_mount, clamav_error = _call(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            '{{range .Mounts}}{{if eq .Destination "/etc/clamav/clamd.conf"}}{{.Source}}{{end}}{{end}}',
+            CLAMAV_CONTAINER,
+        ],
+        runner,
+    )
+    live_clamav_source = clamav_mount if not clamav_error and clamav_mount else None
+
+    pool_raw, pool_read_status = _read_state(pool_file)
+    pool_ips = None
+    if pool_raw is not None:
+        parsed_ips = []
+        pool_valid = True
+        for line in pool_raw.decode("utf-8", "replace").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            match = re.fullmatch(r"server\s+([0-9.]+):8080;", stripped)
+            if not match:
+                pool_valid = False
+                break
+            parsed_ips.append(match.group(1))
+        if pool_valid:
+            pool_ips = parsed_ips
+
+    gateway_matches = live_gateway == expected_gateway
+    api_1_matches = live_api_1 == expected_api_1
+    api_2_matches = live_api_2 == expected_api_2
+    pool_matches = pool_ips == [expected_api_1, expected_api_2]
+    env_gateway_matches = (
+        env_values is not None and env_values.get("REVERSE_PROXY_GATEWAY_IPV4") == expected_gateway
+    )
+    env_api_1_matches = (
+        env_values is not None and env_values.get("API_1_IPV4") == expected_api_1
+    )
+    env_api_2_matches = (
+        env_values is not None and env_values.get("API_2_IPV4") == expected_api_2
+    )
+    env_clamav_matches = (
+        env_values is not None
+        and live_clamav_source is not None
+        and env_values.get("CLAMAV_CONFIG_PATH") == live_clamav_source
+    )
+    all_ok = (
+        gateway_matches
+        and api_1_matches
+        and api_2_matches
+        and pool_matches
+        and env_gateway_matches
+        and env_api_1_matches
+        and env_api_2_matches
+        and env_clamav_matches
+    )
+    evidence_complete = pool_ips is not None and live_clamav_source is not None
+    return {
+        "status": "ok" if all_ok else "mismatch",
+        "evidence_status": "complete" if evidence_complete else "partial",
+        "pool_status": "read" if pool_ips is not None else pool_read_status,
+        "gateway_matches_expected": gateway_matches,
+        "api_1_matches_expected": api_1_matches,
+        "api_2_matches_expected": api_2_matches,
+        "pool_matches_expected": pool_matches,
+        "env_gateway_matches_live": env_gateway_matches,
+        "env_api_1_matches_live": env_api_1_matches,
+        "env_api_2_matches_live": env_api_2_matches,
+        "env_clamav_config_matches_live": env_clamav_matches,
+    }
+
+
+def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
     ai = _audit_ai(base, runner)
     postgres_volume = _audit_postgres_volume(runner)
     database = _audit_database(runner)
+    deploy_env, env_values = _audit_deploy_env(base)
+    ingress_network = _audit_ingress_network(runner, env_values, pool_file=pool_file)
     evidence_complete = all(
         component.get("evidence_status") == "complete"
-        for component in (ai, postgres_volume, database)
+        for component in (ai, postgres_volume, database, deploy_env, ingress_network)
     )
     readiness = (
         ai.get("status") == "ok"
         and postgres_volume.get("status") == "ok"
         and postgres_volume.get("mount_status") == "ok"
         and database.get("readiness_status") == "ready"
+        and deploy_env.get("status") == "ok"
+        and ingress_network.get("status") == "ok"
     )
     collection_status = "complete" if evidence_complete else "partial"
     return {
@@ -541,6 +872,8 @@ def collect(base=BASE, runner=subprocess.run):
         "ai_runtime": ai,
         "postgres_volume": postgres_volume,
         "database": database,
+        "deploy_env": deploy_env,
+        "ingress_network": ingress_network,
     }
 
 
