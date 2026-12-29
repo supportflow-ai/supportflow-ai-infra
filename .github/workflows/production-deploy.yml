@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_id:
-        description: 'Mã release trong thư mục releases/<release_id> (để trống sẽ đọc digest từ sources.lock.json)'
+        description: 'Bắt buộc khi chạy thủ công: mã release đã nghiệm thu trong releases/<release_id>; push main chỉ chạy preflight từ sources.lock.json'
         type: string
         default: ''
       confirm_production:
