@@ -890,17 +890,23 @@ jobs:
           BEGIN
             FOR r IN SELECT c.oid, c.relkind, format('%I.%I', n.nspname, c.relname) AS fqname
                      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                     WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S','v','m')
+                     WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m')
             LOOP
-              IF r.relkind = 'S' THEN
-                EXECUTE format('ALTER SEQUENCE %s OWNER TO servicedesk_migrator', r.fqname);
-              ELSIF r.relkind = 'v' THEN
+              IF r.relkind = 'v' THEN
                 EXECUTE format('ALTER VIEW %s OWNER TO servicedesk_migrator', r.fqname);
               ELSIF r.relkind = 'm' THEN
                 EXECUTE format('ALTER MATERIALIZED VIEW %s OWNER TO servicedesk_migrator', r.fqname);
               ELSE
                 EXECUTE format('ALTER TABLE %s OWNER TO servicedesk_migrator', r.fqname);
               END IF;
+            END LOOP;
+            -- Transfer any standalone sequences; sequences linked to table columns follow ALTER TABLE OWNER.
+            FOR r IN SELECT format('%I.%I', n.nspname, c.relname) AS fqname
+                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = 'public' AND c.relkind = 'S'
+                       AND pg_get_userbyid(c.relowner) <> 'servicedesk_migrator'
+            LOOP
+              EXECUTE format('ALTER SEQUENCE %s OWNER TO servicedesk_migrator', r.fqname);
             END LOOP;
             FOR r IN SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS fqsig
                      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
