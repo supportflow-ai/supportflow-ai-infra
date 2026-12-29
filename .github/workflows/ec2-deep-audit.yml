@@ -1,4 +1,3 @@
-
 name: EC2 Deep Runtime Audit
 
 on:
@@ -10,6 +9,9 @@ permissions:
 
 jobs:
   audit:
+    if: github.ref == 'refs/heads/staging'
+    name: Read-only Backend Staging Runtime Audit
+    environment: staging
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -17,142 +19,76 @@ jobs:
       INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
 
     steps:
-      - name: Validate EC2 target configuration
+      - name: Require the Staging ref and configured SSM destination
         shell: bash
-        run: test -n "$INSTANCE_ID" || { echo "::error::Set repository variable EC2_INSTANCE_ID"; exit 1; }
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/staging" ]] || {
+            echo "::error::This audit only runs from the Staging ref."
+            exit 1
+          }
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]] || {
+            echo "::error::The configured Staging SSM destination is missing or invalid."
+            exit 1
+          }
 
-      - name: Checkout read-only inventory script
+      - name: Checkout the Staging audit script only
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Configure AWS credentials
+          sparse-checkout: scripts/audit_staging_backend_readonly.py
+          sparse-checkout-cone-mode: false
+
+      - name: Configure the existing Staging OIDC role
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-southeast-2
+          role-session-name: SupportFlowStagingReadOnlyAudit
 
-      - name: Run read-only deep audit
+      - name: Run the filtered read-only Staging audit over SSM
         shell: bash
         run: |
           set -euo pipefail
-
-          INVENTORY_B64="$(base64 -w0 scripts/inspect_legacy_baseline.py)"
-          SCRIPT=$(cat <<'REMOTE'
+          AUDIT_B64="$(base64 -w0 scripts/audit_staging_backend_readonly.py)"
+          REMOTE_SCRIPT="$(cat <<'REMOTE'
           set -euo pipefail
-          echo "===== INDEPENDENT DEPLOYMENT STATE INVENTORY (COMPACT) ====="
-          INVENTORY_SCRIPT="$(mktemp)"
-          trap 'rm -f "$INVENTORY_SCRIPT"' EXIT
-          printf '%s' '__INVENTORY_B64__' | base64 -d > "$INVENTORY_SCRIPT"
-          SUMMARY='import json,sys; d=json.load(sys.stdin); keys=("project","compose_project","runtime_observation_valid","release_manifest_valid","live_inventory_valid","current_pointer_present","current_pointer_valid","web_metadata_present","pending_present","inventory_adoption_candidate","adoption_authorized","adoption_blockers","mutation_performed"); out={k:d.get(k) for k in keys}; out["containers"]=[{k:c.get(k) for k in ("name","service","status","health","image_verified","image_source")} for c in d.get("containers",[])]; print(json.dumps(out,sort_keys=True))'
-          python3 "$INVENTORY_SCRIPT" --project staging | python3 -c "$SUMMARY"
-          python3 "$INVENTORY_SCRIPT" --project staging-ai-runtime | python3 -c "$SUMMARY"
-
-          echo "===== HOST RUNTIME DETAILS ====="
-          echo "===== CADDY ====="
-          systemctl status caddy --no-pager || true
-          caddy version 2>/dev/null || true
-          systemctl cat caddy || true
-
-          echo "===== CADDY PROCESS ====="
-          ps aux | grep '[c]addy' || true
-
-          echo "===== CADDY CONFIG FILES ====="
-          ls -la /etc/caddy/ 2>/dev/null || true
-
-          echo "===== DOCKER VOLUMES ====="
-          docker volume ls
-
-          echo "===== DOCKER VOLUME DETAILS ====="
-          docker volume inspect $(docker volume ls -q) 2>/dev/null || true
-
-          echo "===== DOCKER NETWORKS ====="
-          docker network ls
-
-          echo "===== DOCKER CONTAINERS ====="
-          docker ps -a --no-trunc
-          echo "===== STAGING MIGRATION CONTAINER STATE ====="
-          docker inspect supportflow-staging-migration-1 \
-            --format '{{json .State}}' || true
-
-          echo "===== STAGING MIGRATION LOGS ====="
-          docker logs --timestamps --tail 300 \
-            supportflow-staging-migration-1 2>&1 || true
-          
-          echo "===== STAGING RELATED CONTAINERS ====="
-          docker ps -a \
-            --filter "name=supportflow-staging" \
-            --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
-          echo "===== POSTGRESQL VOLUMES ====="
-          docker volume ls --format '{{.Name}}' | grep -i postgres || true
-
-          echo "===== MINIO VOLUMES ====="
-          docker volume ls --format '{{.Name}}' | grep -i minio || true
-
-          echo "===== DOCKER DISK USAGE ====="
-          docker system df -v
-
-          echo "===== SSM SNAP SERVICE ====="
-          snap list amazon-ssm-agent 2>/dev/null || true
-          snap services amazon-ssm-agent 2>/dev/null || true
-
-          echo "===== SSM PROCESSES ====="
-          ps aux | grep '[a]mazon-ssm-agent' || true
-
-          echo "===== SYSTEMD CADDY ====="
-          systemctl is-enabled caddy 2>/dev/null || true
-
-          echo "===== DEEP AUDIT COMPLETED ====="
+          printf '%s' '__AUDIT_B64__' | base64 -d | python3 -
           REMOTE
-          )
-          SCRIPT="${SCRIPT/__INVENTORY_B64__/$INVENTORY_B64}"
-
-          COMMAND_ID=$(aws ssm send-command \
+          )"
+          REMOTE_SCRIPT="${REMOTE_SCRIPT/__AUDIT_B64__/$AUDIT_B64}"
+          PARAMETERS="$(jq -n --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')"
+          if ! COMMAND_ID="$(aws ssm send-command \
             --region "$AWS_REGION" \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --comment "SupportFlow read-only deep runtime audit" \
-            --parameters "$(jq -n --arg s "$SCRIPT" '{commands:[$s]}')" \
+            --comment 'SupportFlow Staging read-only Backend audit' \
+            --parameters "$PARAMETERS" \
             --query 'Command.CommandId' \
-            --output text)
-
-          echo "Command ID: $COMMAND_ID"
+            --output text 2>/dev/null)"; then
+            echo "::error::The configured Staging SSM audit command could not be sent."
+            exit 1
+          fi
 
           for attempt in $(seq 1 60); do
-            ERROR_FILE=$(mktemp)
-
-            if RESULT=$(aws ssm get-command-invocation \
+            if RESULT="$(aws ssm get-command-invocation \
               --region "$AWS_REGION" \
               --command-id "$COMMAND_ID" \
               --instance-id "$INSTANCE_ID" \
-              --output json 2>"$ERROR_FILE"); then
-
-              STATUS=$(jq -r '.Status' <<< "$RESULT")
-
-              echo "Attempt $attempt: $STATUS"
-
+              --output json 2>/dev/null)"; then
+              STATUS="$(jq -r '.Status // "Unknown"' <<< "$RESULT")"
               if [[ "$STATUS" == "Success" ]]; then
-                jq -r '.StandardOutputContent' <<< "$RESULT"
-                jq -r '.StandardErrorContent' <<< "$RESULT"
+                jq -r '.StandardOutputContent // ""' <<< "$RESULT"
                 exit 0
               fi
-
               if [[ "$STATUS" == "Failed" || "$STATUS" == "TimedOut" || "$STATUS" == "Cancelled" ]]; then
-                jq -r '.StandardOutputContent' <<< "$RESULT"
-                jq -r '.StandardErrorContent' <<< "$RESULT"
-                exit 1
-              fi
-            else
-              if ! grep -q "InvocationDoesNotExist" "$ERROR_FILE"; then
-                cat "$ERROR_FILE"
-                rm -f "$ERROR_FILE"
+                jq -r '.StandardOutputContent // ""' <<< "$RESULT"
+                echo "::error::The filtered Staging audit ended with status $STATUS."
                 exit 1
               fi
             fi
-
-            rm -f "$ERROR_FILE"
             sleep 5
           done
-
-          echo "SSM execution timed out"
+          echo "::error::The filtered Staging audit exceeded its SSM result wait limit."
           exit 1

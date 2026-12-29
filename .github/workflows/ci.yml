@@ -112,6 +112,7 @@ jobs:
           python3 -m py_compile scripts/check_backend_staging_ref.py
           python3 -m py_compile scripts/check_infra_staging_ref.py
           python3 -m py_compile scripts/check_backend_release_attempt.py
+          python3 -m py_compile scripts/audit_staging_backend_readonly.py
           python3 -m py_compile scripts/bootstrap_production_ai_runtime_env.py
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
