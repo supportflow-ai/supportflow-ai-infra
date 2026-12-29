@@ -150,7 +150,7 @@ Giữ cả hai ở DNS only trong giai đoạn nghiệm thu ban đầu. Không �
 
 ### 3. Chuẩn bị từng release
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên được chọn. Release manifest giữ năm image bất biến để truy vết và triển khai theo từng host. API, Worker và Database/Migrator cùng SHA Backend; AI Runtime (`AI_IMAGE`) được triển khai riêng trong project `supportflow-ai-runtime` dùng chung trên Backend EC2, không nằm trong Compose Backend release. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` của ứng viên Backend. Release manifest giữ metadata image bất biến để truy vết; Compose Backend chỉ triển khai API/Worker/Database-Migrator. AI Staging và AI Production được triển khai riêng trong hai project `supportflow-staging-ai-runtime` và `supportflow-production-ai-runtime`, không nằm trong Compose Backend release. Tạo và kiểm manifest theo [hướng dẫn bản phát hành](../docs/release-and-storage.md#tạo-manifest). Stack dùng image đã phát hành và không cần các checkout ứng dụng.
 
 Chuẩn bị một env file riêng trên EC2 cho từng môi trường (ví dụ `.env.staging`, `.env.production`), ngoài Git. Đặt:
 - `DEPLOY_ENV=staging` hoặc `production` để tạo Compose project và volume riêng.
