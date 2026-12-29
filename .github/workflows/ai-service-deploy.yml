@@ -211,7 +211,7 @@ jobs:
       AWS_REGION: ap-southeast-2
       INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
       INFRA_ROOT: /opt/supportflow-ai-infra
-      AI_ENV_FILE: deploy/.env.ai-runtime
+      AI_ENVIRONMENT: production\n      AI_ENV_FILE: deploy/.env.ai-production
     steps:
       - name: Checkout trusted Infra deployment scripts
         uses: actions/checkout@v4
