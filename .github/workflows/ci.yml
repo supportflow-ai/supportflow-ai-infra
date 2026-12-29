@@ -120,6 +120,189 @@ jobs:
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
 
+      - name: Regression test R2 backup/restore scripts on disposable PG17
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest tests.unit.test_r2_backup_scripts -v
+
+          TEST_ID="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-r2"
+          PG="supportflow-r2-pg17-${TEST_ID}"
+          WORK="$(mktemp -d)"
+          SHIM_BIN="$WORK/bin"
+          FAKE_R2="$WORK/r2"
+          AGE_KEY="$WORK/fake-age.key"
+          mkdir -p "$SHIM_BIN" "$FAKE_R2"
+          echo "FAKE-AGE-KEY-NOT-SECRET" > "$AGE_KEY"
+          cleanup() {
+            # Remove only this disposable CI container and its own anonymous volume(s).
+            docker rm -fv "$PG" >/dev/null 2>&1 || true
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT
+
+          ADMIN_PW="$(openssl rand -hex 16)"
+          echo "::add-mask::$ADMIN_PW"
+
+          # Isolated fake R2 (local filesystem) + fake age wrapper; docker, pg_dump, pg_restore, psql are REAL.
+          cat > "$SHIM_BIN/aws" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          python3 - "$@" <<'PY'
+          import os, shutil, sys
+          store = os.environ["FAKE_R2_DIR"]
+          args = sys.argv[1:]
+          def path_for(uri):
+              assert uri.startswith("s3://"), uri
+              return os.path.join(store, uri[5:].replace("/", os.sep))
+          if args[:2] == ["s3", "cp"]:
+              dst = path_for(args[3])
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copyfile(args[2], dst)
+          elif args[:2] == ["s3api", "get-object"]:
+              bucket = args[args.index("--bucket") + 1]
+              key = args[args.index("--key") + 1]
+              out = args[-1]
+              src = os.path.join(store, bucket, key.replace("/", os.sep))
+              if not os.path.exists(src):
+                  sys.stderr.write("NoSuchKey\n")
+                  raise SystemExit(254)
+              if os.environ.get("FAKE_R2_CORRUPT") == "1" and key.endswith(".dump.age"):
+                  buf = bytearray(open(src, "rb").read())
+                  buf[-1] ^= 0xFF
+                  open(out, "wb").write(buf)
+              else:
+                  shutil.copyfile(src, out)
+          else:
+              sys.stderr.write(f"unexpected aws args: {args}\n")
+              raise SystemExit(97)
+          PY
+          EOF
+          cat > "$SHIM_BIN/age" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mode="encrypt"
+          out=""
+          src=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --decrypt) mode="decrypt"; shift ;;
+              --recipient|--identity) shift 2 ;;
+              --output) out="$2"; shift 2 ;;
+              *) src="$1"; shift ;;
+            esac
+          done
+          python3 - "$mode" "$src" "$out" <<'PY'
+          import sys
+          mode, src, out = sys.argv[1:]
+          raw = open(src, "rb").read()
+          tag = b"FAKE-AGE-V1:"
+          if mode == "encrypt":
+              open(out, "wb").write(tag + raw)
+          else:
+              assert raw.startswith(tag), "fake age header missing"
+              open(out, "wb").write(raw[len(tag):])
+          PY
+          EOF
+          chmod +x "$SHIM_BIN/aws" "$SHIM_BIN/age"
+
+          docker run -d --name "$PG" --network none \
+            -e POSTGRES_DB=src_fake_db \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD="$ADMIN_PW" \
+            postgres:17-alpine >/dev/null
+
+          for i in $(seq 1 40); do
+            if docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -d src_fake_db >/dev/null 2>&1 \
+              && docker exec "$PG" psql -h 127.0.0.1 -U postgres -d src_fake_db -tAc 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$PG" psql -h 127.0.0.1 -U postgres -d src_fake_db -tAc 'SELECT 1' >/dev/null
+          docker exec -i "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db <<'SQL'
+          CREATE TABLE public.fake_items (id int PRIMARY KEY, note text NOT NULL, payload bytea NOT NULL);
+          INSERT INTO public.fake_items (id, note, payload) VALUES
+            (1, 'Bản ghi giả UTF-8', E'\\x0001ff0a0d');
+          SQL
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_fake_ci;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_nonempty_ci;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_nonempty_ci -c "CREATE TABLE public.existing (id int);"
+
+          SRC_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC_HASH" = "1|Bản ghi giả UTF-8|0001ff0a0d"
+
+          export PATH="$SHIM_BIN:$PATH"
+          export FAKE_R2_DIR="$FAKE_R2"
+          export POSTGRES_CONTAINER="$PG"
+          export POSTGRES_USER="postgres"
+          export POSTGRES_DB="src_fake_db"
+          export R2_ENDPOINT="https://fake-r2.invalid"
+          export R2_BACKUP_BUCKET="fake-backup-bucket"
+          export AWS_ACCESS_KEY_ID="fake-id"
+          export AWS_SECRET_ACCESS_KEY="fake-secret"
+          export AGE_RECIPIENT="age1fake000000000000000000000000000000000000000000000000000000"
+          export BACKUP_TMP_DIR="$WORK"
+          export VERIFY_TMP_DIR="$WORK"
+          export BACKUP_ID="pg17-rehearsal-001"
+
+          # Run actual backup_postgres_r2.sh against real PG17 with real docker CLI.
+          bash scripts/backup_postgres_r2.sh
+          MANIFEST_KEY="postgres/src_fake_db/pg17-rehearsal-001.dump.age.manifest.json"
+          test -s "$FAKE_R2/fake-backup-bucket/$MANIFEST_KEY"
+
+          export RESTORE_DOCKER_CONTEXT="$(docker context show)"
+          export RESTORE_POSTGRES_CONTAINER="$PG"
+          export RESTORE_POSTGRES_USER="postgres"
+          export BACKUP_MANIFEST_KEY="$MANIFEST_KEY"
+          export AGE_IDENTITY_FILE="$AGE_KEY"
+
+          # Refuse source DB overwrite.
+          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=src_fake_db bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse source DB name"
+            exit 1
+          fi
+          # Refuse non-empty target DB.
+          if RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_nonempty_ci bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse non-empty target DB"
+            exit 1
+          fi
+          # Refuse corrupted archive.
+          if FAKE_R2_CORRUPT=1 RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh; then
+            echo "::error::Expected restore to refuse corrupted archive"
+            exit 1
+          fi
+
+          # Succeed into empty disposable DB and verify exact UTF-8 + binary bytea round-trip.
+          RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_fake_ci bash scripts/restore_postgres_r2_disposable.sh
+          DST_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_fake_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$DST_HASH" = "$SRC_HASH"
+          SRC_AFTER="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC_AFTER" = "$SRC_HASH"
+
+          # Also test valid restore_ prefix matching manifest SOURCE_DATABASE (bypassing regex guard).
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_source;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_from_source_ci;"
+          docker exec -i "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source <<'SQL'
+          CREATE TABLE public.fake_items (id int PRIMARY KEY, note text NOT NULL, payload bytea NOT NULL);
+          INSERT INTO public.fake_items (id, note, payload) VALUES
+            (7, 'Nguồn restore_source', E'\\xdeadbeef00');
+          SQL
+          SRC2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          POSTGRES_DB="restore_source" BACKUP_ID="pg17-src-prefix-001" bash scripts/backup_postgres_r2.sh
+          SRC2_MANIFEST="postgres/restore_source/pg17-src-prefix-001.dump.age.manifest.json"
+          if ! SAME_SRC_ERR="$(RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_source BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh 2>&1)"; then
+            echo "$SAME_SRC_ERR" | grep -q "matches source database from manifest"
+          else
+            echo "::error::Expected restore to refuse restore_source matching manifest database"
+            exit 1
+          fi
+          SRC2_STILL="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC2_STILL" = "$SRC2_HASH"
+          RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_from_source_ci BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh
+          DST2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_from_source_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$DST2_HASH" = "$SRC2_HASH"
+          echo "R2_SCRIPTS_PG17_CHECK: {\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_db_refused\":true,\"same_source_prefixed_refused\":true,\"nonempty_refused\":true,\"corrupt_refused\":true,\"source_untouched\":true}"
+
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})
     runs-on: ubuntu-24.04
@@ -760,6 +943,225 @@ jobs:
             'pending', 0, now(), now(), now()
           );
           SQL
+
+          # 2c. Rehearse real pg_dump + pg_restore into a separate empty DB at schema #22, verify parity, then upgrade ONLY restored DB 22 -> 31.
+          DUMP_DIR="$(mktemp -d)"
+          DUMP_FILE="$DUMP_DIR/schema22.dump"
+          RESTORE_DB="restore_schema22_ci"
+          SOURCE_DB="servicedesk"
+          trap 'rm -rf "$DUMP_DIR"; cleanup' EXIT
+
+          docker exec -i "$PG" pg_dump -U servicedesk -d "$SOURCE_DB" --format=custom --no-owner > "$DUMP_FILE"
+          test -s "$DUMP_FILE"
+          docker exec -i "$PG" pg_restore --list < "$DUMP_FILE" >/dev/null
+          DUMP_SHA256="$(sha256sum "$DUMP_FILE" | awk '{print $1}')"
+          DUMP_BYTES="$(wc -c < "$DUMP_FILE" | tr -d ' ')"
+          echo "Schema22 dump created: bytes=$DUMP_BYTES sha256=$DUMP_SHA256"
+
+          docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d postgres \
+            -c "CREATE DATABASE $RESTORE_DB OWNER servicedesk;"
+          EMPTY_TABLES="$(docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d "$RESTORE_DB" -Atc \
+            "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema');")"
+          test "$EMPTY_TABLES" = "0"
+
+          # Snapshot helper runs strictly inside the disposable PG17 container.
+          PG_CONTAINER="$PG" SOURCE_DB="$SOURCE_DB" RESTORE_DB="$RESTORE_DB" DUMP_FILE="$DUMP_FILE" \
+          MIG_PW="$MIG_PW" APP_PW="$APP_PW" NET="$NET" python3 - <<'PY'
+          import hashlib, json, os, subprocess
+
+          pg = os.environ["PG_CONTAINER"]
+          src = os.environ["SOURCE_DB"]
+          dst = os.environ["RESTORE_DB"]
+          dump_path = os.environ["DUMP_FILE"]
+          mig_pw = os.environ["MIG_PW"]
+          app_pw = os.environ["APP_PW"]
+          net = os.environ["NET"]
+
+          def psql(db, sql, user="servicedesk", password=None):
+              cmd = ["docker", "exec", "-i"]
+              if password is not None:
+                  cmd += ["-e", f"PGPASSWORD={password}"]
+              cmd += [pg, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db]
+              if password is not None:
+                  cmd += ["-h", "127.0.0.1"]
+              proc = subprocess.run(cmd, input=sql, text=True, capture_output=True, check=False)
+              assert proc.returncode == 0, (db, proc.returncode, proc.stderr[:1000])
+              return proc.stdout.strip()
+
+          SNAPSHOT_SQL = r"""
+          SELECT json_build_object(
+            'migration_count', (SELECT count(*)::int FROM public."__EFMigrationsHistory"),
+            'migrations_sha256', (SELECT encode(sha256(convert_to(COALESCE(string_agg("MigrationId" || ':' || "ProductVersion", E'\n' ORDER BY "MigrationId"), ''), 'UTF8')), 'hex') FROM public."__EFMigrationsHistory"),
+            'extensions', COALESCE((SELECT json_agg(e.extname || '|' || e.extversion || '|' || n.nspname ORDER BY e.extname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname IN ('vector', 'unaccent')), '[]'::json),
+            'fixture_data', json_build_object(
+              'users_count', (SELECT count(*)::int FROM public."AspNetUsers" WHERE "Id"='11111111-1111-1111-1111-111111111111'),
+              'roles_count', (SELECT count(*)::int FROM public."AspNetRoles"),
+              'articles_row', (SELECT title || '|' || status::text || '|' || author_id::text FROM public.articles WHERE "Id"='22222222-2222-2222-2222-222222222222'),
+              'article_versions_row', (SELECT version_number::text || '|' || title FROM public.article_versions WHERE "Id"='33333333-3333-3333-3333-333333333333'),
+              'index_jobs_row', (SELECT profile_id || '|' || source_hash || '|' || status FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444')
+            ),
+            'non_migrator_obj_count', (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S','v','m') AND pg_get_userbyid(c.relowner) <> 'servicedesk_migrator'),
+            'non_migrator_fn_count', (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e') AND pg_get_userbyid(p.proowner) <> 'servicedesk_migrator'),
+            'public_schema_owner', (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'),
+            'db_privs', json_build_object(
+              'migrator_connect', has_database_privilege('servicedesk_migrator'::name, current_database()::text, 'CONNECT'::text),
+              'migrator_temp', has_database_privilege('servicedesk_migrator'::name, current_database()::text, 'TEMP'::text),
+              'migrator_create', has_database_privilege('servicedesk_migrator'::name, current_database()::text, 'CREATE'::text),
+              'app_connect', has_database_privilege('servicedesk_app'::name, current_database()::text, 'CONNECT'::text),
+              'app_temp', has_database_privilege('servicedesk_app'::name, current_database()::text, 'TEMP'::text),
+              'app_create', has_database_privilege('servicedesk_app'::name, current_database()::text, 'CREATE'::text),
+              'public_db_acl_count', (SELECT count(*)::int FROM (SELECT d.datacl FROM pg_database d WHERE d.datname = current_database() AND d.datacl IS NOT NULL OFFSET 0) db CROSS JOIN LATERAL aclexplode(db.datacl) a WHERE a.grantee = 0::oid)
+            ),
+            'schema_privs', json_build_object(
+              'migrator_create', has_schema_privilege('servicedesk_migrator'::name, 'public'::text, 'CREATE'::text),
+              'app_usage', has_schema_privilege('servicedesk_app'::name, 'public'::text, 'USAGE'::text),
+              'app_create', has_schema_privilege('servicedesk_app'::name, 'public'::text, 'CREATE'::text),
+              'public_schema_acl_count', (SELECT count(*)::int FROM (SELECT n.nspacl FROM pg_namespace n WHERE n.nspname = 'public' AND n.nspacl IS NOT NULL OFFSET 0) ns CROSS JOIN LATERAL aclexplode(ns.nspacl) a WHERE a.grantee = 0::oid)
+            ),
+            'default_acl', COALESCE((SELECT json_agg(d.defaclobjtype::text || '|' || COALESCE(gr.rolname, 'PUBLIC') || '|' || a.privilege_type ORDER BY d.defaclobjtype::text, COALESCE(gr.rolname, 'PUBLIC'), a.privilege_type) FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace CROSS JOIN LATERAL aclexplode(d.defaclacl) a LEFT JOIN pg_roles gr ON gr.oid = a.grantee WHERE n.nspname = 'public' AND pg_get_userbyid(d.defaclrole) = 'servicedesk_migrator'), '[]'::json),
+            'history_app_any_crud', (
+              has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'SELECT'::text)
+              OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'INSERT'::text)
+              OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'UPDATE'::text)
+              OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'DELETE'::text)
+            ),
+            'missing_app_crud_tables', (SELECT count(*)::int FROM (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relname <> '__EFMigrationsHistory' OFFSET 0) t WHERE NOT (has_table_privilege('servicedesk_app'::name, t.oid, 'SELECT'::text) AND has_table_privilege('servicedesk_app'::name, t.oid, 'INSERT'::text) AND has_table_privilege('servicedesk_app'::name, t.oid, 'UPDATE'::text) AND has_table_privilege('servicedesk_app'::name, t.oid, 'DELETE'::text))),
+            'forbidden_app_table_privs', (SELECT count(*)::int FROM (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relname <> '__EFMigrationsHistory' OFFSET 0) t WHERE has_table_privilege('servicedesk_app'::name, t.oid, 'TRUNCATE'::text) OR has_table_privilege('servicedesk_app'::name, t.oid, 'REFERENCES'::text) OR has_table_privilege('servicedesk_app'::name, t.oid, 'TRIGGER'::text))
+          )::text;
+          """
+
+          src_before = json.loads(psql(src, SNAPSHOT_SQL))
+          assert src_before["migration_count"] == 22, src_before
+          assert src_before["non_migrator_obj_count"] == 0, src_before
+          assert src_before["non_migrator_fn_count"] == 0, src_before
+          assert src_before["history_app_any_crud"] is False, src_before
+          assert src_before["missing_app_crud_tables"] == 0, src_before
+          assert src_before["forbidden_app_table_privs"] == 0, src_before
+
+          # Mirror restore_postgres_r2_disposable.sh flags (--single-transaction --exit-on-error --no-owner --no-privileges).
+          with open(dump_path, "rb") as fh:
+              rest_proc = subprocess.run(
+                  ["docker", "exec", "-i", pg, "pg_restore", "-U", "servicedesk", "-d", dst,
+                   "--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges"],
+                  stdin=fh, capture_output=True, check=False,
+              )
+          assert rest_proc.returncode == 0, (rest_proc.returncode, rest_proc.stderr.decode("utf-8", "replace")[:1000])
+
+          raw_restored = json.loads(psql(dst, SNAPSHOT_SQL))
+          assert raw_restored["migration_count"] == 22, raw_restored
+          assert raw_restored["migrations_sha256"] == src_before["migrations_sha256"], (raw_restored, src_before)
+          assert raw_restored["extensions"] == src_before["extensions"], (raw_restored, src_before)
+          assert raw_restored["fixture_data"] == src_before["fixture_data"], (raw_restored, src_before)
+          # Explicitly confirm --no-owner --no-privileges requires post-restore role/grant/ownership re-application.
+          assert raw_restored["non_migrator_obj_count"] > 0, raw_restored
+          assert raw_restored["missing_app_crud_tables"] > 0, raw_restored
+
+          # Re-apply official BE role provisioning, ownership transfer to servicedesk_migrator, and lockdown ONLY on restored DB.
+          with open("_sources/backend-target/scripts/sql/provision_postgres_roles.sql", "r", encoding="utf-8") as fh:
+              prov_sql = fh.read()
+          prov_proc = subprocess.run(
+              ["docker", "exec", "-i", pg, "psql", "-v", "ON_ERROR_STOP=1",
+               "-v", f"migrator_password={mig_pw}", "-v", f"app_password={app_pw}",
+               "-U", "servicedesk", "-d", dst],
+              input=prov_sql, text=True, capture_output=True, check=False,
+          )
+          assert prov_proc.returncode == 0, (prov_proc.returncode, prov_proc.stderr[:1000])
+
+          psql(dst, r"""
+          DO $$
+          DECLARE r record;
+          BEGIN
+            FOR r IN SELECT c.oid, c.relkind, format('%I.%I', n.nspname, c.relname) AS fqname
+                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m')
+            LOOP
+              IF r.relkind = 'v' THEN
+                EXECUTE format('ALTER VIEW %s OWNER TO servicedesk_migrator', r.fqname);
+              ELSIF r.relkind = 'm' THEN
+                EXECUTE format('ALTER MATERIALIZED VIEW %s OWNER TO servicedesk_migrator', r.fqname);
+              ELSE
+                EXECUTE format('ALTER TABLE %s OWNER TO servicedesk_migrator', r.fqname);
+              END IF;
+            END LOOP;
+            -- Transfer any standalone sequences; sequences linked to table columns follow ALTER TABLE OWNER.
+            FOR r IN SELECT format('%I.%I', n.nspname, c.relname) AS fqname
+                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = 'public' AND c.relkind = 'S'
+                       AND pg_get_userbyid(c.relowner) <> 'servicedesk_migrator'
+            LOOP
+              EXECUTE format('ALTER SEQUENCE %s OWNER TO servicedesk_migrator', r.fqname);
+            END LOOP;
+            FOR r IN SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS fqsig
+                     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname = 'public'
+                       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e')
+            LOOP
+              EXECUTE format('ALTER FUNCTION %s OWNER TO servicedesk_migrator', r.fqsig);
+            END LOOP;
+          END $$;
+          """)
+          with open("_sources/backend-target/scripts/sql/lockdown_post_migrate.sql", "r", encoding="utf-8") as fh:
+              lock_sql = fh.read()
+          psql(dst, lock_sql)
+
+          dst_ready22 = json.loads(psql(dst, SNAPSHOT_SQL))
+          assert dst_ready22 == src_before, (dst_ready22, src_before)
+
+          # Upgrade ONLY the restored DB from schema #22 to #31.
+          dst_mig_conn = f"Host=postgres;Port=5432;Database={dst};Username=servicedesk_migrator;Password={mig_pw}"
+          for action in ("migrate", "seed-roles"):
+              up_proc = subprocess.run(
+                  ["docker", "run", "--rm", "--network", net, "-e", f"Database__ConnectionString={dst_mig_conn}",
+                   "supportflow-ci-migrator:target", action],
+                  text=True, capture_output=True, check=False,
+              )
+              assert up_proc.returncode == 0, (action, up_proc.returncode, up_proc.stderr[:1000])
+          psql(dst, lock_sql)
+
+          with open("_sources/backend-target/scripts/sql/verify_postgres_roles.sql", "r", encoding="utf-8") as fh:
+              psql(dst, fh.read(), user="servicedesk_migrator", password=mig_pw)
+          with open("_sources/backend-target/scripts/sql/verify_app_runtime_boundaries.sql", "r", encoding="utf-8") as fh:
+              psql(dst, fh.read(), user="servicedesk_app", password=app_pw)
+
+          dst_after31 = json.loads(psql(dst, SNAPSHOT_SQL))
+          assert dst_after31["migration_count"] == 31, dst_after31
+          assert dst_after31["fixture_data"] == src_before["fixture_data"], (dst_after31, src_before)
+          assert dst_after31["extensions"] == src_before["extensions"], (dst_after31, src_before)
+          assert dst_after31["non_migrator_obj_count"] == 0, dst_after31
+          assert dst_after31["non_migrator_fn_count"] == 0, dst_after31
+          assert dst_after31["history_app_any_crud"] is False, dst_after31
+          assert dst_after31["missing_app_crud_tables"] == 0, dst_after31
+          assert dst_after31["forbidden_app_table_privs"] == 0, dst_after31
+
+          dst_data_check = psql(dst, (
+              "SELECT (SELECT visibility FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || "
+              "(SELECT visibility FROM public.article_versions WHERE \"Id\"='33333333-3333-3333-3333-333333333333') || '|' || "
+              "(SELECT (search_vector IS NOT NULL)::text FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || "
+              "(SELECT (profile_hash IS NULL)::text FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444') || '|' || "
+              "(SELECT count(*)::text FROM public.\"AspNetUsers\" WHERE \"Id\"='11111111-1111-1111-1111-111111111111');"
+          ))
+          assert dst_data_check == "0|0|true|true|1", dst_data_check
+
+          # Confirm source DB remained completely untouched at schema #22.
+          src_after = json.loads(psql(src, SNAPSHOT_SQL))
+          assert src_after == src_before, (src_after, src_before)
+
+          print("PG17_DUMP_RESTORE_REHEARSAL:", json.dumps({
+              "source_schema_before_and_after": src_after["migration_count"],
+              "raw_restore_non_migrator_obj_count": raw_restored["non_migrator_obj_count"],
+              "raw_restore_missing_app_crud_tables": raw_restored["missing_app_crud_tables"],
+              "restored_schema22_parity": True,
+              "restored_schema22_migrations_sha256": dst_ready22["migrations_sha256"],
+              "restored_extensions": dst_after31["extensions"],
+              "restored_upgraded_migration_count": dst_after31["migration_count"],
+              "restored_data_check": dst_data_check,
+              "source_untouched": True,
+          }, sort_keys=True))
+          PY
+
+          docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d postgres -c "DROP DATABASE IF EXISTS $RESTORE_DB;"
+          rm -rf "$DUMP_DIR"
+          trap cleanup EXIT
 
           # 3. Simulate Staging without unaccent: verify restricted migrator fails safely at #24.
           docker exec "$PG" psql -v ON_ERROR_STOP=1 -U servicedesk -d servicedesk -c 'DROP EXTENSION IF EXISTS unaccent;'
