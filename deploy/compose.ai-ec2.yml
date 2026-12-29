@@ -1,8 +1,8 @@
-# One isolated AI runtime per environment on the shared EC2 host.
-name: supportflow-ai-${AI_ENVIRONMENT:?Set AI_ENVIRONMENT to staging or production}
+# Production-only AI runtime. Staging has a separate Compose project, network, token and cache.
+name: supportflow-production-ai-runtime
 services:
   ai-service:
-    image: ${AI_IMAGE:?Set immutable AI_IMAGE from an approved release}
+    image: ${AI_IMAGE:?Set immutable AI_IMAGE from an approved Production release}
     pull_policy: missing
     restart: unless-stopped
     mem_limit: 4g
@@ -13,12 +13,21 @@ services:
     cap_drop:
       - ALL
     environment:
-      SUPPORTFLOW_AI_ENVIRONMENT: ${AI_ENVIRONMENT:?Set AI_ENVIRONMENT}
+      SUPPORTFLOW_AI_ENVIRONMENT: production
       SUPPORTFLOW_AI_AUTH_ENABLED: "true"
-      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set environment-specific AI S2S token}
-      SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${AI_CLASSIFIER_PROVIDER:-rule}
-      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-local-e5}
+      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_PRODUCTION_S2S_TOKEN:?Set Production-only S2S token}
+      SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER: ${AI_PRODUCTION_CLASSIFIER_PROVIDER:-rule}
+      SUPPORTFLOW_AI_CLASSIFIER_MODEL_DIR: /opt/ml-model
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_CONCURRENCY: ${AI_CLASSIFIER_MAX_CONCURRENCY:-2}
+      SUPPORTFLOW_AI_CLASSIFIER_MAX_QUEUE: ${AI_CLASSIFIER_MAX_QUEUE:-16}
+      SUPPORTFLOW_AI_CLASSIFIER_QUEUE_TIMEOUT_S: ${AI_CLASSIFIER_QUEUE_TIMEOUT_S:-3}
+      SUPPORTFLOW_AI_EMBEDDING_PROVIDER: local-e5
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
+    volumes:
+      - type: volume
+        source: embedding-model-cache
+        target: /opt/models
+        read_only: true
     healthcheck:
       test:
         - CMD
@@ -30,9 +39,7 @@ services:
       retries: 5
       start_period: 180s
     networks:
-      ai-runtime:
-        aliases:
-          - ai-service
+      - production-ai
     logging:
       driver: json-file
       options:
@@ -40,6 +47,10 @@ services:
         max-file: "3"
 
 networks:
-  ai-runtime:
+  production-ai:
     external: true
-    name: supportflow-ai-${AI_ENVIRONMENT}-network
+    name: supportflow-production-ai-network
+
+volumes:
+  embedding-model-cache:
+    name: supportflow-production-ai-embedding-cache-${AI_EMBEDDING_CACHE_REVISION:?Set cache revision from the AI image/model release}
