@@ -91,7 +91,10 @@ jobs:
           import json, os, pathlib, re
 
           rid = os.environ.get("INPUT_RELEASE_ID", "").strip()
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "")
           mapping = {}
+          if event_name == "workflow_dispatch" and not rid:
+              raise SystemExit("workflow_dispatch Production bắt buộc phải truyền release_id đã nghiệm thu; từ chối dùng sources.lock.json mặc định.")
           if rid:
               if ".." in rid or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", rid):
                   raise SystemExit("release_id không hợp lệ.")
