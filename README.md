@@ -5,8 +5,8 @@ Kho hạ tầng của SupportFlow AI. Repo này sở hữu Docker Compose, NGINX
 ## 1. Kiến trúc và trách nhiệm
 
 - PostgreSQL 17 + pgvector là cơ sở dữ liệu quan hệ/vector.
-- NGINX là ingress duy nhất: `/` tới Web, `/api/` tới hai API replica; chặn `/internal/`.
-- Backend, Web và AI Service được build từ checkout liên kho trong system profile hoặc lấy image bất biến theo digest trong release profile.
+- Frontend Staging/Production được deploy riêng trên Vercel. NGINX trên EC2 chỉ làm API ingress tới hai Backend API replica theo hostname; chặn `/internal/`.
+- Backend và AI Service là hai sản phẩm deploy độc lập. Web có thể xuất hiện trong disposable system/CI smoke, nhưng runtime Frontend chính thức luôn ở Vercel.
 - **Cloudflare R2 là object storage duy nhất** theo ADR-017: local, test, CI, staging và production. Không có object-storage container hoặc storage proxy trong Compose/NGINX.
 - AI Service ở mạng nội bộ. AI chỉ trả gợi ý; quyết định nghiệp vụ vẫn thuộc Backend và người có quyền.
 
@@ -17,7 +17,7 @@ Kho hạ tầng của SupportFlow AI. Repo này sở hữu Docker Compose, NGINX
 | Local phụ trợ | `docker-compose.yml` | PostgreSQL, Mailpit; Backend chạy trên host và kết nối R2 dev qua HTTPS |
 | CI smoke | `compose.yaml` + `compose.local.yaml` | PostgreSQL, migration, hai API, Worker, Web, NGINX; R2 credentials có thể để trống nếu không kiểm tệp |
 | System build | `deploy/compose.system.yml` | Build Backend, Web, AI Service từ các checkout cạnh Infra; yêu cầu cấu hình R2 |
-| Staging/Production | `deploy/compose.release.yml` | Năm image ứng dụng theo digest; yêu cầu bucket/token R2 riêng cho từng môi trường |
+| Backend Staging/Production | `deploy/compose.release.yml` | Chỉ API/Worker/Database-Migrator Backend theo digest; project, DB, volume, ingress và AI network riêng theo môi trường |\n| AI Staging/Production | `deploy/compose.ai-ec2.yml` | Hai Compose project độc lập trên cùng EC2; image digest, env file, network và rollback state riêng |
 
 Tất cả lệnh Compose chạy từ gốc repo. Luôn dùng cùng Docker context, env file, Compose file và project cho một lượt vận hành.
 
@@ -46,7 +46,7 @@ Trước khi chạy, điền đúng database/JWT/AI và bốn biến R2 theo m�
 
 ### Release theo digest
 
-Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` từ ứng viên đã được duyệt. Kiểm `config --quiet`, manifest, image digest, backup/restore và migration trước khi `up`. Không tự đổi `sources.lock.json` hoặc digest để làm smoke chạy.
+Dùng `deploy/compose.release.yml` cùng `releases/RELEASE_ID/images.env` từ ứng viên Backend đã được duyệt. Compose này chỉ triển khai Backend API/Worker/Database-Migrator. AI Staging và AI Production dùng workflow riêng, project/network/env/state riêng trên cùng EC2. Kiểm `config --quiet`, image digest, backup/restore và migration trước khi `up`. Không tự đổi `sources.lock.json` hoặc digest để làm smoke chạy.
 
 ## 3. Cloudflare R2 — cấu hình bắt buộc
 
