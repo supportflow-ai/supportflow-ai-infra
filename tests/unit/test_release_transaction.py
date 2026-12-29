@@ -17,17 +17,22 @@ class TransactionTests(unittest.TestCase):
         self.state = self.base/'.deploy-state/staging'
         self.state.mkdir(parents=True)
         self.current = self.state/'current.json'
+        self.release_id = 'stg-be-' + 'b'*12 + '-3-a2'
+        self.ai_state = self.base/'.deploy-state/staging-ai-runtime/current.json'
+        self.ai_state.parent.mkdir(parents=True)
+        self.ai_pointer = dict(id='ai-baseline',sha256='f'*64,ai='ghcr.io/supportflow-ai/ai-service@sha256:'+'e'*64)
+        self.ai_state.write_text(h.json.dumps(self.ai_pointer))
         (self.base/'deploy').mkdir()
         (self.base/'deploy/.env.staging').write_bytes(b'CONFIG=B')
         self.prior = dict(id='A',sha256='a'*64,config_sha256=h.b.sha(b'CONFIG=A'),web={'id':'old'})
         self.current.write_text(h.json.dumps(self.prior))
-        manifest = dict(releaseId='B',sources={'ai-it-service-desk':'d'*40,'ai-it-service-desk-web':'c'*40},
+        manifest = dict(releaseId=self.release_id,sources={'ai-it-service-desk':'d'*40,'ai-it-service-desk-web':'c'*40},
                         images={key:f'ghcr.io/supportflow-ai/{key}@sha256:'+'b'*64 for key in h.b.IMAGES})
         data = h.b.package(manifest,'staging','b'*40)
         self.archive = self.base/'payload'
         self.archive.write_bytes(data)
         self.approval = dict(project='staging',baseline=self.prior,schema_compatible=True,
-                             sha256=h.b.sha(data),infra_sha='b'*40,release_id='B',
+                             sha256=h.b.sha(data),infra_sha='b'*40,release_id=self.release_id,
                              config_sha256=h.b.sha(b'CONFIG=B'),nginx_sha256='d'*64,
                              repo='supportflow-ai/supportflow-ai-infra',workflow='staging-backend-deploy.yml',
                              run_id=3,run_attempt=2,previous_web=self.prior['web'],
@@ -74,23 +79,42 @@ class TransactionTests(unittest.TestCase):
 
     def test_only_ack_commits(self):
         self.execute()
-        self.assertEqual(h.read(self.current)['id'],'B')
+        self.assertEqual(h.read(self.current)['id'],self.release_id)
+        self.assertEqual(h.read(self.ai_state),self.ai_pointer)
         self.assertFalse((self.state/'pending.json').exists())
         self.new.migrate.assert_called_once()
         self.assertEqual([c.args[-1] for c in self.new.compose.call_args_list],
                          ['pull','api-1','api-2','worker'])
+        self.assertFalse(any('postgres' in c.args or 'down' in c.args or 'volume' in c.args
+                             for c in self.new.compose.call_args_list))
+        ready = next((self.state/'runs').glob('*/ready.json'))
+        self.assertEqual(h.read(ready)['id'],self.release_id)
+        self.assertEqual(h.read(ready)['owner'][-2:], [3,2])
         self.old.compose.assert_not_called()
 
     def test_lost_ack_restores_once_and_blocks_retry(self):
         with self.assertRaises(TimeoutError):
             self.execute(False)
         self.assertEqual(h.read(self.current),self.prior)
+        self.assertEqual(h.read(self.ai_state),self.ai_pointer)
         self.assertEqual([c.args[-1] for c in self.old.compose.call_args_list],
                          ['worker','api-2','api-1'])
         self.old.migrate.assert_not_called()
         with self.assertRaises(ValueError):
             self.execute()
         self.new.migrate.assert_called_once()
+
+    def test_existing_release_directory_is_never_overwritten(self):
+        directory = self.state/'releases'/self.release_id
+        directory.mkdir(parents=True)
+        sentinel = directory/'preserve-me'
+        sentinel.write_text('old release')
+        with self.assertRaises(FileExistsError):
+            self.execute()
+        self.assertEqual(sentinel.read_text(), 'old release')
+        self.assertEqual(h.read(self.current), self.prior)
+        self.new.compose.assert_not_called()
+        self.assertFalse((self.state/'pending.json').exists())
 
     def test_drain_failure_does_not_recreate(self):
         self.gateway.route.side_effect = [ValueError('drain'),None]

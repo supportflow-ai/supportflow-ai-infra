@@ -152,6 +152,7 @@ else
   AI_CONTAINER=supportflow-production-ai-runtime-ai-service-1
   AI_NETWORK=supportflow-production-ai-network
 fi
+STAGE=ai_ready
 AI_READY=0
 for attempt in $(seq 1 120); do
   if docker inspect "$AI_CONTAINER" | python3 -c 'import json,sys; c=json.load(sys.stdin)[0]; ok=c["State"].get("Health") and c["State"]["Health"].get("Status")=="healthy" and len(c["NetworkSettings"]["Networks"])==1 and sys.argv[1] in c["NetworkSettings"]["Networks"] and not c["HostConfig"].get("PortBindings"); raise SystemExit(0 if ok else 1)' "$AI_NETWORK"; then
@@ -160,7 +161,13 @@ for attempt in $(seq 1 120); do
   fi
   sleep 5
 done
-test "$AI_READY" = 1 || {{ echo 'Independent AI runtime did not become healthy on its environment-only network' >&2; exit 1; }}
+if [ "$AI_READY" != 1 ]; then
+  printf 'status=1 stage=ai_ready\\n' > "$WORK/failed.tmp"
+  mv "$WORK/failed.tmp" "$WORK/failed"
+  echo 'Independent AI runtime did not become healthy on its environment-only network' >&2
+  exit 1
+fi
+STAGE=deploy_release
 DEPLOY_ENV={q(target)} RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_release_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
   printf 'status=%s stage=deploy_release_ec2\\n' "$status" > "$WORK/failed"
