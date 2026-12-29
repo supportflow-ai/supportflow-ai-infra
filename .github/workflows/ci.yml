@@ -825,15 +825,38 @@ jobs:
           finally:
               admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;")
 
-          # Duplicate candidate check on real PG17 (1 valid + 1 invalid password).
+          # Duplicate candidate check on real PG17:
+          # (a) Default container pg_hba.conf may use trust on loopback -> must fail closed as multiple_verified.
           bad_pw_conn = os.environ["MIG_CONN_ENV"].rsplit("Password=", 1)[0] + "Password=ci_wrong_pw_0000"
+          cand_trust, cand_trust_ev = audit._verify_migrator_candidates(
+              subprocess.run,
+              [bad_pw_conn, os.environ["MIG_CONN_ENV"]],
+              expected_database=audit_db_name,
+              container=pg,
+          )
+          print("PG17_CANDIDATE_TRUST_CHECK:", json.dumps(cand_trust, sort_keys=True))
+          assert cand_trust_ev == "complete", cand_trust_ev
+          assert cand_trust["verified_count"] == 2 and cand_trust["status"] == "multiple_verified", cand_trust
+          assert cand_trust["unique_verified"] is False, cand_trust
+
+          # (b) Enforce scram-sha-256 on TCP loopback to verify wrong password fails auth while valid passes uniquely.
+          scram_proc = subprocess.run(
+              [
+                  "docker", "exec", pg, "sh", "-c",
+                  "printf 'host all all 127.0.0.1/32 scram-sha-256\\nhost all all ::1/128 scram-sha-256\\n' > /tmp/hba_head && "
+                  "cat \"$PGDATA/pg_hba.conf\" >> /tmp/hba_head && cp /tmp/hba_head \"$PGDATA/pg_hba.conf\" && rm -f /tmp/hba_head",
+              ],
+              text=True, capture_output=True, check=False,
+          )
+          assert scram_proc.returncode == 0, scram_proc.stderr
+          admin_sql("SELECT pg_reload_conf();")
           cand_summary, cand_ev = audit._verify_migrator_candidates(
               subprocess.run,
               [bad_pw_conn, os.environ["MIG_CONN_ENV"]],
               expected_database=audit_db_name,
               container=pg,
           )
-          print("PG17_CANDIDATE_CHECK:", json.dumps(cand_summary, sort_keys=True))
+          print("PG17_CANDIDATE_SCRAM_CHECK:", json.dumps(cand_summary, sort_keys=True))
           assert cand_ev == "complete", cand_ev
           assert cand_summary["status"] == "unique_verified", cand_summary
           assert cand_summary["unique_verified"] is True, cand_summary
