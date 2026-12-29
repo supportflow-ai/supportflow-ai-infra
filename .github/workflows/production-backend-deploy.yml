@@ -7,6 +7,11 @@ on:
         description: 'Exact Backend main commit whose CI and images must be verified'
         type: string
         required: true
+      confirm_production:
+        description: 'Nhập chính xác DEPLOY-PRODUCTION để phê duyệt triển khai Backend lên EC2 Production'
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -17,6 +22,7 @@ concurrency:
 jobs:
   validate-backend-candidate:
     name: Verify Backend CI and immutable GHCR digests
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -35,6 +41,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo "::error::Production Backend deployment must run via workflow_dispatch from Infra main."
+            exit 1
+          }
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
             echo "::error::source_sha must be a full 40-character commit SHA."
             exit 1
@@ -95,15 +105,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          INSPECT_OUT="$(mktemp)"
+          INSPECT_ERR="$(mktemp)"
+          trap 'rm -f "$INSPECT_OUT" "$INSPECT_ERR"' EXIT
+          print_redacted() {
+            sed -E \
+              -e 's/gh[opsu]_[A-Za-z0-9]+/[REDACTED_TOKEN]/g' \
+              -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._-]+/\1[REDACTED_TOKEN]/Ig' \
+              -e 's/(Authorization:).*/\1 [REDACTED]/Ig' "$1" | sed -n '1,40p' >&2 || true
+          }
           resolve_digest() {
             local image="$1"
             local tag="ghcr.io/supportflow-ai/${image}:sha-${SOURCE_SHA}"
-            local digest
-            docker buildx imagetools inspect "$tag" > inspect.txt
-            digest="$(awk '/^Digest: sha256:/ {print $2; exit}' inspect.txt)"
+            local digest=""
+            if ! docker buildx imagetools inspect "$tag" >"$INSPECT_OUT" 2>"$INSPECT_ERR"; then
+              local inspect_rc=$?
+              echo "::error::GHCR inspect failed for $tag (exit=$inspect_rc)." >&2
+              if grep -Eqi 'unauthorized|denied|forbidden|403|401' "$INSPECT_ERR" "$INSPECT_OUT"; then
+                echo "::error::GHCR denied read access to $tag." >&2
+              elif grep -Eqi 'not found|manifest unknown|404' "$INSPECT_ERR" "$INSPECT_OUT"; then
+                echo "::error::GHCR tag not found: $tag." >&2
+              fi
+              print_redacted "$INSPECT_ERR"
+              print_redacted "$INSPECT_OUT"
+              return 1
+            fi
+            digest="$(awk '/^[[:space:]]*Digest:[[:space:]]+sha256:[0-9a-f]{64}[[:space:]]*$/ {print $2; exit}' "$INSPECT_OUT")"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
-              echo "::error::Cannot resolve immutable digest for $tag"
-              exit 1
+              echo "::error::Cannot resolve immutable digest for $tag" >&2
+              print_redacted "$INSPECT_OUT"
+              return 1
             }
             printf '%s\n' "ghcr.io/supportflow-ai/${image}@${digest}"
           }
@@ -119,17 +150,18 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           {
             echo "## Backend Production candidate"
-            echo "- Source: `supportflow-ai/ai-it-service-desk@$SOURCE_SHA`"
-            echo "- Release: `$RELEASE_ID`"
-            echo "- API: `$API_IMAGE`"
-            echo "- Worker: `$WORKER_IMAGE`"
-            echo "- Database/Migrator: `$DATABASE_IMAGE`"
+            echo "- Source: \`supportflow-ai/ai-it-service-desk@$SOURCE_SHA\`"
+            echo "- Release: \`$RELEASE_ID\`"
+            echo "- API: \`$API_IMAGE\`"
+            echo "- Worker: \`$WORKER_IMAGE\`"
+            echo "- Database/Migrator: \`$DATABASE_IMAGE\`"
             echo "- Scope: Backend only; AI Runtime is not redeployed."
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-backend-production:
     name: Deploy Backend after independent Production approval
     needs: validate-backend-candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_production == 'DEPLOY-PRODUCTION'
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 35
