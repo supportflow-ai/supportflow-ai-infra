@@ -204,7 +204,6 @@ VECTOR_VERSION = re.compile(
 SCHEMA_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$-]{0,62}$")
 CREATED_AT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?$")
 REQUIRED_COMPOSE_ENV_KEYS = (
-    "AI_S2S_BEARER_TOKEN",
     "ALLOWED_ORIGIN",
     "API_1_IPV4",
     "API_2_IPV4",
@@ -223,6 +222,7 @@ REQUIRED_COMPOSE_ENV_KEYS = (
     "SMTP_HOST",
 )
 STAGING_REQUIRED_ENV_KEYS = (
+    "AI_S2S_BEARER_TOKEN",
     "AI_ENABLED",
     "KNOWLEDGE_INDEX_ENABLED",
     "ASPNETCORE_ENVIRONMENT",
