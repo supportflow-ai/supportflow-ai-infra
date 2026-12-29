@@ -47,7 +47,7 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 | Thành phần | Luồng deploy | Approval |
 |---|---|---|
 | Backend Staging | Tự động sau khi CI/publish của ứng viên Staging thành công; Infra xác minh digest rồi deploy qua SSM. | Không cần phê duyệt thủ công. |
-| Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
+| Backend Production | Workflow `.github/workflows/production-backend-deploy.yml`; xác minh CI và digest theo đúng Backend SHA, dispatch riêng với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` có Required reviewers. |
 | AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
 
 Không deploy AI Service khi Backend Staging CI chạy. AI Staging và AI Production là hai runtime riêng; deploy một môi trường không recreate, restart hoặc đổi digest của môi trường còn lại.
@@ -188,21 +188,13 @@ Healthcheck của AI container yêu cầu đồng thời:
 
 Không bật `AI_ENABLED=true` hoặc Knowledge indexing chỉ vì container healthy. Trước tiên kiểm tra từ Staging API/Worker rằng DNS `ai-service` phân giải được, token Staging hợp lệ, token Production hợp lệ, token sai bị HTTP 401, và AI unavailable không làm hỏng core ticket workflow. Sau nghiệm thu mới bật capability theo release/config change được duyệt.
 
-Các lệnh kiểm tra trên EC2:
+Các lệnh kiểm tra trên EC2 (thay staging/production tương ứng):
 
 ```bash
-docker network inspect supportflow-ai-staging-network\ndocker network inspect supportflow-ai-production-network
-docker compose --project-name supportflow-ai-runtime \
-  --env-file deploy/.env.ai-runtime \
-  --env-file .deploy-state/ai-runtime/current-images.env \
-  -f deploy/compose.ai-ec2.yml ps
-docker inspect --format '{{json .NetworkSettings.Networks}}' \
-  supportflow-ai-runtime-ai-service-1
-docker compose --project-name supportflow-ai-runtime \
-  --env-file deploy/.env.ai-runtime \
-  --env-file .deploy-state/ai-runtime/current-images.env \
-  -f deploy/compose.ai-ec2.yml exec -T ai-service \
-  python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5); urllib.request.urlopen('http://127.0.0.1:8000/health/embedding', timeout=5)"
+docker network inspect supportflow-ai-staging-network
+docker network inspect supportflow-ai-production-network
+docker compose --project-name supportflow-ai-staging --env-file deploy/.env.ai-staging --env-file .deploy-state/ai-staging/current-images.env -f deploy/compose.ai-ec2.yml ps
+docker compose --project-name supportflow-ai-production --env-file deploy/.env.ai-production --env-file .deploy-state/ai-production/current-images.env -f deploy/compose.ai-ec2.yml ps
 ```
 
 Ghi release ID, AI source SHA, image digest, provider, kết quả hai health probe, kết quả Bearer test và resource metrics vào release evidence. Không ghi token hoặc dữ liệu ticket.
