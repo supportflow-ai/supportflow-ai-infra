@@ -233,7 +233,9 @@ class ReleaseComposeTests(unittest.TestCase):
         config = self.config("staging")
         services = config["services"]
         self.assertTrue(config["networks"]["ai-runtime"]["external"])
-        self.assertEqual(config["networks"]["ai-runtime"]["name"], f"supportflow-ai-{'staging' if config['name'] == 'supportflow-staging' else 'production'}-network")
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-ai-staging-network")
+        production = self.config("production")
+        self.assertEqual(production["networks"]["ai-runtime"]["name"], "supportflow-ai-production-network")
         for name in ("api-1", "api-2", "worker"):
             self.assertIn("ai-runtime", services[name]["networks"])
         for name in ("postgres", "migration", "seed-roles", "clamav"):
