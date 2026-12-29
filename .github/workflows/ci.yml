@@ -621,6 +621,111 @@ jobs:
           echo "Legacy migration count: $LEGACY_COUNT"
           test "$LEGACY_COUNT" = "22"
 
+          # 2b. Reproduce __EFMigrationsHistory isolation leak sources on schema #22 and verify minimal revocation.
+          PG_CONTAINER="$PG" python3 - <<'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "scripts")
+          import audit_staging_backend_readonly as audit
+
+          pg = os.environ["PG_CONTAINER"]
+          def admin_sql(sql):
+              proc = subprocess.run(
+                  ["docker", "exec", "-i", pg, "psql", "-v", "ON_ERROR_STOP=1", "-U", "servicedesk", "-d", "servicedesk"],
+                  input=sql, text=True, capture_output=True, check=False,
+              )
+              assert proc.returncode == 0, (proc.returncode, proc.stderr)
+
+          def inspect_s22():
+              db, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+              assert db["status"] == "ok", db
+              assert db["target_table_phase"] == "pre_upgrade", db
+              assert db["migration_count"] == 22, db
+              return db
+
+          summary = {}
+
+          # Clean control on schema #22.
+          clean = inspect_s22()
+          assert clean["evidence_status"] == "complete", clean
+          assert clean["app_role_ready"] is True, clean
+          assert clean["app_role"]["history_table_isolated"] is True, clean["app_role"]
+          assert clean["history_table_isolation"]["checked"] is True, clean["history_table_isolation"]
+          assert clean["history_table_isolation"]["evidence_status"] == "complete", clean["history_table_isolation"]
+          assert clean["history_table_isolation"]["grant_source"] == "none", clean["history_table_isolation"]
+          summary["clean_control"] = clean["history_table_isolation"]
+
+          # Direct servicedesk_app grant + minimal revoke.
+          admin_sql('GRANT SELECT ON TABLE public."__EFMigrationsHistory" TO servicedesk_app;')
+          try:
+              direct = inspect_s22()
+              hi = direct["history_table_isolation"]
+              assert direct["evidence_status"] == "complete", direct
+              assert direct["app_role_ready"] is False, direct
+              assert direct["app_role"]["history_table_isolated"] is False, direct["app_role"]
+              assert hi["app_select"] is True and hi["direct_app_select"] is True and hi["public_select"] is False, hi
+              assert hi["grant_source"] == "direct_app", hi
+              summary["direct_app"] = hi
+          finally:
+              admin_sql('REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE public."__EFMigrationsHistory" FROM servicedesk_app;')
+          after_direct = inspect_s22()
+          assert after_direct["app_role"]["history_table_isolated"] is True and after_direct["history_table_isolation"]["grant_source"] == "none", after_direct
+
+          # PUBLIC grant + minimal revoke.
+          admin_sql('GRANT SELECT, INSERT ON TABLE public."__EFMigrationsHistory" TO PUBLIC;')
+          try:
+              pub = inspect_s22()
+              hi = pub["history_table_isolation"]
+              assert pub["evidence_status"] == "complete", pub
+              assert pub["app_role_ready"] is False, pub
+              assert hi["app_select"] is True and hi["app_insert"] is True, hi
+              assert hi["public_select"] is True and hi["public_insert"] is True and hi["direct_app_select"] is False, hi
+              assert hi["grant_source"] == "public_role", hi
+              summary["public_role"] = hi
+          finally:
+              admin_sql('REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE public."__EFMigrationsHistory" FROM PUBLIC;')
+          after_pub = inspect_s22()
+          assert after_pub["app_role"]["history_table_isolated"] is True and after_pub["history_table_isolation"]["grant_source"] == "none", after_pub
+
+          # Direct + PUBLIC combined grant + minimal revoke.
+          admin_sql('GRANT DELETE ON TABLE public."__EFMigrationsHistory" TO servicedesk_app; GRANT SELECT ON TABLE public."__EFMigrationsHistory" TO PUBLIC;')
+          try:
+              both = inspect_s22()
+              hi = both["history_table_isolation"]
+              assert both["evidence_status"] == "complete", both
+              assert both["app_role_ready"] is False, both
+              assert hi["direct_app_delete"] is True and hi["public_select"] is True, hi
+              assert hi["grant_source"] == "direct_app_and_public", hi
+              summary["direct_app_and_public"] = hi
+          finally:
+              admin_sql('REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE public."__EFMigrationsHistory" FROM PUBLIC, servicedesk_app;')
+          after_both = inspect_s22()
+          assert after_both["app_role"]["history_table_isolated"] is True and after_both["history_table_isolation"]["grant_source"] == "none", after_both
+
+          # Unknown/other source via inherited role membership (must mark evidence partial).
+          admin_sql('CREATE ROLE ci_tmp_hist_reader NOLOGIN; GRANT SELECT ON TABLE public."__EFMigrationsHistory" TO ci_tmp_hist_reader; GRANT ci_tmp_hist_reader TO servicedesk_app WITH INHERIT TRUE;')
+          try:
+              unk = inspect_s22()
+              hi = unk["history_table_isolation"]
+              assert unk["app_role_ready"] is False, unk
+              assert unk["app_role"]["history_table_isolated"] is False, unk["app_role"]
+              assert hi["app_select"] is True and hi["direct_app_select"] is False and hi["public_select"] is False, hi
+              assert hi["grant_source"] == "unknown_or_other", hi
+              assert hi["evidence_status"] == "partial", hi
+              assert unk["evidence_status"] == "partial", unk
+              summary["unknown_or_other"] = hi
+          finally:
+              admin_sql('REVOKE ci_tmp_hist_reader FROM servicedesk_app; REVOKE ALL ON TABLE public."__EFMigrationsHistory" FROM ci_tmp_hist_reader; DROP ROLE ci_tmp_hist_reader;')
+
+          restored = inspect_s22()
+          assert restored["evidence_status"] == "complete", restored
+          assert restored["app_role_ready"] is True, restored
+          assert restored["app_role"]["missing_crud_table_count"] == 0, restored["app_role"]
+          assert restored["app_role"]["missing_seq_priv_count"] == 0, restored["app_role"]
+          assert restored["app_role"]["missing_fn_execute_count"] == 0, restored["app_role"]
+          assert restored["history_table_isolation"]["grant_source"] == "none", restored["history_table_isolation"]
+          print("PG17_SCHEMA22_HISTORY_ACL_CHECK:", json.dumps(summary, sort_keys=True))
+          PY
+
           # 2. Seed synthetic data at schema #22 using restricted runtime role servicedesk_app.
           docker exec -i -e PGPASSWORD="$APP_PW" "$PG" psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U servicedesk_app -d servicedesk <<'SQL'
           INSERT INTO public."AspNetUsers" (

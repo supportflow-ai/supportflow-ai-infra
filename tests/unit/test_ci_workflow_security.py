@@ -51,12 +51,10 @@ class InfraCiGateTests(unittest.TestCase):
 class StagingReleaseWorkflowTests(unittest.TestCase):
     def test_legacy_integrated_workflows_are_disabled(self):
         staging = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
-        production = (ROOT / ".github/workflows/production-deploy.yml").read_text(encoding="utf-8")
         self.assertIn("Disabled", staging)
-        self.assertIn("Disabled", production)
         self.assertIn("exit 1", staging)
-        self.assertIn("exit 1", production)
         self.assertIn("staging-backend-deploy.yml", staging)
         self.assertIn("staging-ai-runtime-deploy.yml", staging)
-        self.assertIn("production-backend-deploy.yml", production)
-        self.assertIn("production-ai-runtime-deploy.yml", production)
+        self.assertFalse((ROOT / ".github/workflows/production-deploy.yml").exists())
+        self.assertTrue((ROOT / ".github/workflows/production-backend-deploy.yml").is_file())
+        self.assertTrue((ROOT / ".github/workflows/production-ai-runtime-deploy.yml").is_file())

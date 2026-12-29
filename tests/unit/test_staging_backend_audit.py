@@ -65,6 +65,28 @@ def app_role_line(**overrides):
     return "APP_ROLE|" + json.dumps(data)
 
 
+def history_acl_line(**overrides):
+    data = {
+        "checked": True,
+        "acl_readable": True,
+        "app_is_owner": False,
+        "app_select": False,
+        "app_insert": False,
+        "app_update": False,
+        "app_delete": False,
+        "direct_app_select": False,
+        "direct_app_insert": False,
+        "direct_app_update": False,
+        "direct_app_delete": False,
+        "public_select": False,
+        "public_insert": False,
+        "public_update": False,
+        "public_delete": False,
+    }
+    data.update(overrides)
+    return "HISTORY_ACL|" + json.dumps(data)
+
+
 def immutable_unaccent_line(**overrides):
     data = {
         "exists": True,
@@ -182,6 +204,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"{immutable_unaccent_line()}\n"
             f"{migrator_role_line()}\n"
             f"{app_role_line()}\n"
+            f"{history_acl_line()}\n"
             f"{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -509,6 +532,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
             f"{migrator_role_line()}\n"
             f"{app_role_line()}\n"
+            f"{history_acl_line()}\n"
             f"{target_tables_line(**legacy_tables)}\n"
             "MIGRATION_COUNT|22\n"
             f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
@@ -577,7 +601,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ]
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(variant_rows)}\n"
             f"MIGRATIONS|{json.dumps(variant_rows)}"
         )
@@ -589,7 +613,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
             "MIGRATION_COUNT|1\n"
             f'MIGRATIONS|[{{"migration_id":"{audit.EXPECTED_MIGRATIONS[0]}","product_version":"9.0.11"}}]'
         )
@@ -728,7 +752,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         tables = target_tables_line()
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|NOT_INSTALLED\n{imm}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -742,7 +766,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line(public_schema_create=False)}\n{app_role_line()}\n{tables}\n"
+            f"{migrator_role_line(public_schema_create=False)}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -765,7 +789,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             with self.subTest(role_override=overrides):
                 self.db_result = self.ok(
                     f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-                    f"{migrator_role_line(**overrides)}\n{app_role_line()}\n{tables}\n"
+                    f"{migrator_role_line(**overrides)}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -782,7 +806,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             with self.subTest(vector=vector_raw, unaccent=unaccent_raw):
                 self.db_result = self.ok(
                     f"AUDIT_DB|servicedesk\nVECTOR|{vector_raw}\nUNACCENT|{unaccent_raw}\n{imm}\n"
-                    f"{migrator_role_line()}\n{app_role_line()}\n{tables}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -821,7 +845,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.db_result = self.ok(
             "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
             f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line(**missing_legacy_article)}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{target_tables_line(**missing_legacy_article)}\n"
             "MIGRATION_COUNT|22\n"
             f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
         )
@@ -838,6 +862,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                     f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
                     f"{migrator_role_line()}\n"
                     f"{app_role_line()}\n"
+                    f"{history_acl_line()}\n"
                     f"{target_tables_line(**{table: {'exists': True, 'owner_ok': False}})}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
@@ -853,6 +878,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
             f"{migrator_role_line()}\n"
             f"{app_role_line()}\n"
+            f"{history_acl_line()}\n"
             f"{target_tables_line(AspNetUsers={'exists': True, 'owner_ok': False, 'references_ok': True})}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -866,6 +892,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
             f"{migrator_role_line()}\n"
             f"{app_role_line()}\n"
+            f"{history_acl_line()}\n"
             f"{target_tables_line(support_teams={'exists': True, 'owner_ok': False, 'references_ok': False})}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
@@ -878,7 +905,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         # Bug 2 regression: wrong current_user/session_user OR wrong database fails closed without leaking names.
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -931,7 +958,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.db_result = self.ok(
                     "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
                     f"{immutable_unaccent_line(**overrides)}\n"
-                    f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{target_tables_line()}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -950,7 +977,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.db_result = self.ok(
                     "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
                     f"{immutable_unaccent_line(**pre_overrides)}\n"
-                    f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line(**{t: {'exists': False, 'owner_ok': False} for t in audit.MIGRATION_NEW_OWNED_TABLES})}\n"
+                    f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{target_tables_line(**{t: {'exists': False, 'owner_ok': False} for t in audit.MIGRATION_NEW_OWNED_TABLES})}\n"
                     "MIGRATION_COUNT|22\n"
                     f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
                 )
@@ -962,7 +989,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         with_extra = list(audit.EXPECTED_MIGRATIONS) + ["20261230000000_UnknownMigration"]
         self.db_result = self.ok(
             f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{immutable_unaccent_line()}\n"
-            f"{migrator_role_line()}\n{app_role_line()}\n{target_tables_line()}\n"
+            f"{migrator_role_line()}\n{app_role_line()}\n{history_acl_line()}\n{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(with_extra)}\n"
             f"MIGRATIONS|{full_migrations_json(subset=with_extra)}"
         )
@@ -1959,10 +1986,11 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         tables = target_tables_line()
         migs = f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\nMIGRATIONS|{full_migrations_json()}"
 
-        def parse_with_app(app_line):
+        def parse_with_app(app_line, hist_line=None):
+            hist = history_acl_line() if hist_line is None else hist_line
             return audit._parse_database_output(
                 f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
-                f"{imm}\n{mig}\n{app_line}\n{tables}\n{migs}"
+                f"{imm}\n{mig}\n{app_line}\n{hist}\n{tables}\n{migs}"
             )
 
         ok_db = parse_with_app(app_role_line())
@@ -1978,7 +2006,12 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             "no_public_schema_create", "history_table_isolated",
         )
         for field in bool_failures:
-            bad = parse_with_app(app_role_line(**{field: False}))
+            hist_line = (
+                history_acl_line(app_select=True, direct_app_select=True)
+                if field == "history_table_isolated"
+                else None
+            )
+            bad = parse_with_app(app_role_line(**{field: False}), hist_line=hist_line)
             self.assertEqual(bad["evidence_status"], "complete", field)
             self.assertFalse(bad["app_role_ready"], field)
             self.assertEqual(bad["readiness_status"], "not_ready", field)
@@ -2169,6 +2202,133 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(ok_res["migrator_connection"]["status"], "ok")
         self.assertTrue(ok_res["migrator_connection"]["identity_verified"])
         self.assertEqual(ok_res["readiness_status"], "ready")
+
+    def test_history_table_isolation_crud_flags_sources_and_partial_evidence(self):
+        imm = immutable_unaccent_line()
+        mig = migrator_role_line()
+        tables = target_tables_line()
+        migs = f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\nMIGRATIONS|{full_migrations_json()}"
+
+        def parse_case(app_line, hist_line=None):
+            parts = [
+                "AUDIT_DB|servicedesk",
+                "VECTOR|0.8.1|public",
+                "UNACCENT|1.1|public",
+                imm,
+                mig,
+                app_line,
+            ]
+            if hist_line is not None:
+                parts.append(hist_line)
+            parts.extend([tables, migs])
+            return audit._parse_database_output("\n".join(parts))
+
+        clean = parse_case(app_role_line(), history_acl_line())
+        self.assertEqual(clean["evidence_status"], "complete")
+        self.assertTrue(clean["app_role_ready"])
+        self.assertEqual(clean["history_table_isolation"]["grant_source"], "none")
+        self.assertEqual(clean["history_table_isolation"]["evidence_status"], "complete")
+
+        cases = (
+            (
+                "direct_app",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(
+                    app_select=True, app_update=True,
+                    direct_app_select=True, direct_app_update=True,
+                ),
+                "direct_app",
+                "complete",
+            ),
+            (
+                "public_role",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(
+                    app_insert=True, app_delete=True,
+                    public_insert=True, public_delete=True,
+                ),
+                "public_role",
+                "complete",
+            ),
+            (
+                "direct_app_and_public",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(
+                    app_select=True, app_delete=True,
+                    direct_app_delete=True, public_select=True,
+                ),
+                "direct_app_and_public",
+                "complete",
+            ),
+            (
+                "unknown_inherited_source",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(app_select=True),
+                "unknown_or_other",
+                "partial",
+            ),
+            (
+                "owner_source_partial",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(app_is_owner=True, app_select=True, direct_app_select=True),
+                "unknown_or_other",
+                "partial",
+            ),
+            (
+                "acl_unreadable_partial",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(acl_readable=False),
+                "unknown_or_other",
+                "partial",
+            ),
+            (
+                "contradictory_flags_partial",
+                app_role_line(history_table_isolated=False),
+                history_acl_line(),
+                "unknown_or_other",
+                "partial",
+            ),
+            (
+                "missing_history_acl_line_partial",
+                app_role_line(history_table_isolated=False),
+                None,
+                "unknown_or_other",
+                "partial",
+            ),
+        )
+        for name, app_line, hist_line, exp_source, exp_ev in cases:
+            with self.subTest(case=name):
+                res = parse_case(app_line, hist_line)
+                hi = res["history_table_isolation"]
+                self.assertEqual(hi["grant_source"], exp_source, name)
+                self.assertEqual(hi["evidence_status"], exp_ev, name)
+                self.assertEqual(res["evidence_status"], exp_ev, name)
+                self.assertFalse(res["app_role_ready"], name)
+                self.assertEqual(res["readiness_status"], "not_ready", name)
+                serialized = json.dumps(hi)
+                for forbidden in ("servicedesk", "__efmigrationshistory", "relacl", "grantor", "grantee", "owner="):
+                    self.assertNotIn(forbidden, serialized.lower(), name)
+
+        # Pre-init without HISTORY_ACL| line stays complete with grant_source=not_checked.
+        pre_init = audit._parse_database_output(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+            f"{imm}\n{mig}\n{app_role_line(object_privileges_checked=False, history_table_isolated=True)}\n"
+            f"{target_tables_line(all_exists=False)}\nMIGRATIONS|TABLE_MISSING"
+        )
+        self.assertEqual(pre_init["evidence_status"], "complete")
+        self.assertEqual(pre_init["history_table_isolation"]["grant_source"], "not_checked")
+        self.assertEqual(pre_init["history_table_isolation"]["evidence_status"], "complete")
+
+        # Malformed HISTORY_ACL| is invalid metadata (failed evidence).
+        for bad_hist in (
+            "HISTORY_ACL|not-json",
+            "HISTORY_ACL|{}",
+            history_acl_line(app_select="true"),
+        ):
+            with self.subTest(bad_hist=bad_hist):
+                bad = parse_case(app_role_line(), bad_hist)
+                self.assertEqual(bad["status"], "invalid_database_metadata")
+                self.assertEqual(bad["evidence_status"], "failed")
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ class DeployReleaseEc2Tests(unittest.TestCase):
         self.script_path = ROOT / "scripts/deploy_release_ec2.sh"
         self.script = self.script_path.read_text(encoding="utf-8")
         self.staging_wf = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
-        self.prod_wf = (ROOT / ".github/workflows/production-deploy.yml").read_text(encoding="utf-8")
         self.independent_prod_wf = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
 
     def test_deploy_script_bash_syntax(self):
@@ -45,11 +44,14 @@ class DeployReleaseEc2Tests(unittest.TestCase):
 
     def test_workflows_enforce_least_privilege_and_production_approval(self):
         self.assertIn("permissions: {}", self.staging_wf)
-        self.assertIn("permissions: {}", self.prod_wf)
-        self.assertIn("Disabled", self.prod_wf)
-        self.assertIn("exit 1", self.prod_wf)
+        self.assertIn("permissions: {}", self.independent_prod_wf)
         self.assertIn("environment: production", self.independent_prod_wf)
         self.assertIn("role-session-name: SupportFlowProductionBackendDeploy", self.independent_prod_wf)
+        production_ai = (ROOT / ".github/workflows/production-ai-runtime-deploy.yml").read_text(encoding="utf-8")
+        staging_ai = (ROOT / ".github/workflows/staging-ai-runtime-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("environment: production", production_ai)
+        self.assertIn("environment: staging", staging_ai)
+        self.assertNotIn("production-deploy.yml", self.independent_prod_wf)
 
 
 if __name__ == "__main__":

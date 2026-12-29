@@ -14,10 +14,11 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("head_sha", flow)
             self.assertNotIn("send-command", flow)
             self.assertNotIn("DEPLOY_HOOK", flow)
-        for name in ("production-deploy", "staging-release"):
+        for name in ("staging-release",):
             flow = Path(".github/workflows", name + ".yml").read_text(encoding="utf8")
             self.assertIn("Disabled", flow)
             self.assertIn("exit 1", flow)
+        self.assertFalse(Path(".github/workflows/production-deploy.yml").exists())
 
 from scripts import verify_candidate as gate
 from unittest.mock import patch
