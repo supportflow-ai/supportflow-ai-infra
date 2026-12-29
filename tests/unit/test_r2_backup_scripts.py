@@ -77,7 +77,12 @@ class R2BackupScriptTests(unittest.TestCase):
     def test_restore_never_starts_or_stops_application_services(self):
         self.assertNotIn("docker compose", self.restore)
         self.assertNotIn("down -v", self.restore)
-        self.assertNotIn("docker rm", self.restore)
+        self.assertNotIn("volume prune", self.restore)
+        self.assertIn("pre-existing RESTORE_POSTGRES_CONTAINER is disabled", self.restore)
+        self.assertIn("--network none", self.restore)
+        self.assertIn("supportflow.ephemeral-restore=", self.restore)
+        self.assertIn("RESTORE_ISOLATION_PROOF:", self.restore)
+        self.assertIn("pg_control_system()", self.restore)
 
     def test_scripts_never_pass_compose_only_dash_t_flag_to_docker_exec(self):
         # Standard `docker exec` rejects `-T` (exit 125); only `docker compose exec` accepts `-T`.
@@ -117,11 +122,102 @@ printf '%s\\n' "$*" >> "${SHIM_STATE}/docker.log"
 if [[ "${1:-}" == "--context" ]]; then
   shift 2
 fi
-if [[ "${1:-}" == "context" && "${2:-}" == "show" ]]; then
-  echo "disposable-ci"
+cmd0="${1:-}"
+if [[ "$cmd0" == "info" ]]; then
+  echo "${SHIM_DAEMON_ID:-ABCD:1234:EFGH:5678}"
   exit 0
 fi
-if [[ "${1:-}" != "exec" ]]; then
+if [[ "$cmd0" == "volume" ]]; then
+  sub="${2:-}"
+  if [[ "$sub" == "create" ]]; then
+    label=""
+    name=""
+    shift 2
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --label) label="$2"; shift 2 ;;
+        *) name="$1"; shift ;;
+      esac
+    done
+    printf '%s' "${label#*=}" > "${SHIM_STATE}/vol_label"
+    printf '%s' "$name" > "${SHIM_STATE}/vol_name"
+    echo "$name"
+    exit 0
+  fi
+  if [[ "$sub" == "inspect" ]]; then
+    if [[ ! -f "${SHIM_STATE}/vol_name" ]]; then
+      echo "No such volume" >&2
+      exit 1
+    fi
+    if [[ "${3:-}" == "--format" ]]; then
+      if [[ "${SHIM_VOL_BAD_LABEL:-0}" == "1" ]]; then
+        echo "wrong-label"
+      else
+        cat "${SHIM_STATE}/vol_label"
+      fi
+      exit 0
+    fi
+    cat "${SHIM_STATE}/vol_name"
+    exit 0
+  fi
+  if [[ "$sub" == "rm" ]]; then
+    rm -f "${SHIM_STATE}/vol_name" "${SHIM_STATE}/vol_label"
+    exit 0
+  fi
+fi
+if [[ "$cmd0" == "run" ]]; then
+  label=""
+  name=""
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --label) label="$2"; shift 2 ;;
+      --name) name="$2"; shift 2 ;;
+      --network|--mount|--env-file) shift 2 ;;
+      -d) shift ;;
+      *) shift ;;
+    esac
+  done
+  printf '%s' "${label#*=}" > "${SHIM_STATE}/ctr_label"
+  printf '%s' "$name" > "${SHIM_STATE}/ctr_name"
+  echo "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+  exit 0
+fi
+if [[ "$cmd0" == "rm" ]]; then
+  rm -f "${SHIM_STATE}/ctr_name" "${SHIM_STATE}/ctr_label"
+  exit 0
+fi
+if [[ "$cmd0" == "inspect" ]]; then
+  if [[ ! -f "${SHIM_STATE}/ctr_name" ]]; then
+    echo "No such object" >&2
+    exit 1
+  fi
+  if [[ "${2:-}" == "--format" ]]; then
+    cat "${SHIM_STATE}/ctr_label"
+    exit 0
+  fi
+  python3 - <<'PY'
+import json, os
+state = os.environ["SHIM_STATE"]
+label = "tampered" if os.environ.get("SHIM_CTR_BAD_LABEL") == "1" else open(state + "/ctr_label").read()
+vol = "live-source-vol" if os.environ.get("SHIM_BAD_MOUNT") == "1" else open(state + "/vol_name").read()
+mtype = "bind" if os.environ.get("SHIM_BIND_MOUNT") == "1" else "volume"
+net_mode = "bridge" if os.environ.get("SHIM_BAD_NET") == "1" else "none"
+print(json.dumps([{
+    "Config": {"Labels": {"supportflow.ephemeral-restore": label}},
+    "HostConfig": {"NetworkMode": net_mode},
+    "NetworkSettings": {"Networks": {net_mode: {}}},
+    "Mounts": [{
+        "Type": mtype,
+        "Name": vol,
+        "Destination": "/var/lib/postgresql/data",
+        "RW": True,
+    }],
+}]))
+PY
+  exit 0
+fi
+if [[ "$cmd0" != "exec" ]]; then
   echo "unexpected docker command: $*" >&2
   exit 99
 fi
@@ -138,6 +234,9 @@ container="$1"
 shift
 cmd="$1"
 shift
+if [[ "$cmd" == "pg_isready" ]]; then
+  exit 0
+fi
 if [[ "$cmd" == "pg_dump" ]]; then
   if [[ "${SHIM_DUMP_MODE:-ok}" == "empty" ]]; then
     exit 0
@@ -166,17 +265,24 @@ if [[ "$cmd" == "pg_restore" ]]; then
   exit 0
 fi
 if [[ "$cmd" == "psql" ]]; then
-  if [[ "${SHIM_TABLE_QUERY_COUNT:-0}" == "0" ]]; then
-    count_file="${SHIM_STATE}/psql_calls"
-    n=0
-    [[ -f "$count_file" ]] && n="$(cat "$count_file")"
-    n=$((n + 1))
-    echo "$n" > "$count_file"
-    if [[ "$n" == "1" ]]; then
-      echo "${SHIM_INITIAL_TABLES:-0}"
-    else
-      echo "${SHIM_RESTORED_TABLES:-3}"
-    fi
+  joined="$*"
+  if [[ "$joined" == *"SELECT 1"* ]]; then
+    echo "1"
+    exit 0
+  fi
+  if [[ "$joined" == *"system_identifier"* ]]; then
+    echo "${SHIM_TARGET_SYS_ID:-9999999999999999}"
+    exit 0
+  fi
+  count_file="${SHIM_STATE}/psql_calls"
+  n=0
+  [[ -f "$count_file" ]] && n="$(cat "$count_file")"
+  n=$((n + 1))
+  echo "$n" > "$count_file"
+  if [[ "$n" == "1" ]]; then
+    echo "${SHIM_INITIAL_TABLES:-0}"
+  else
+    echo "${SHIM_RESTORED_TABLES:-3}"
   fi
   exit 0
 fi
@@ -284,6 +390,12 @@ PY
                     check=False,
                 )
 
+            def reset_shim_state():
+                for name in ("psql_calls", "vol_name", "vol_label", "ctr_name", "ctr_label"):
+                    (state_dir / name).unlink(missing_ok=True)
+                restored_out.unlink(missing_ok=True)
+                docker_log.write_text("", encoding="utf-8")
+
             # 1. Backup failure modes must never publish a manifest.
             manifest_path = store_dir / "fake-backup-bucket/postgres/servicedesk/test-backup-001.dump.age.manifest.json"
             for mode_name, extra in (
@@ -307,36 +419,52 @@ PY
             restore_env = {
                 "RESTORE_TARGET_CONFIRMATION": "DISPOSABLE_TARGET_ONLY",
                 "RESTORE_DOCKER_CONTEXT": "disposable-ci",
-                "RESTORE_POSTGRES_CONTAINER": "fake-pg-dst",
                 "RESTORE_POSTGRES_USER": "servicedesk",
                 "RESTORE_POSTGRES_DB": "restore_test_ci",
                 "BACKUP_MANIFEST_KEY": "postgres/servicedesk/test-backup-001.dump.age.manifest.json",
                 "AGE_IDENTITY_FILE": str(age_key),
             }
 
-            # 3. Restore failure modes refuse overwrite / corrupt archive / failed restore.
+            # 3. Restore failure modes refuse pre-existing container, alias, bad mounts/net, bad image, corrupt archive, etc.
             for mode_name, extra in (
                 ("missing_confirmation", {"RESTORE_TARGET_CONFIRMATION": "NOPE"}),
+                ("preexisting_container_refused", {"RESTORE_POSTGRES_CONTAINER": "fake-pg-src", "RESTORE_DOCKER_CONTEXT": "alias-same-daemon"}),
+                ("bad_image_latest", {"RESTORE_POSTGRES_IMAGE": "postgres:latest"}),
+                ("bad_user_newline", {"RESTORE_POSTGRES_USER": "pg\nEVIL=1"}),
                 ("source_db_name_refused", {"RESTORE_POSTGRES_DB": "servicedesk"}),
-                ("non_empty_target", {"SHIM_INITIAL_TABLES": "1"}),
                 ("corrupt_remote_archive", {"SHIM_CORRUPT_GET": "1"}),
+                ("empty_daemon_id", {"SHIM_DAEMON_ID": ""}),
+                ("bad_volume_label", {"SHIM_VOL_BAD_LABEL": "1"}),
+                ("bad_container_label", {"SHIM_CTR_BAD_LABEL": "1"}),
+                ("shared_source_mount", {"SHIM_BAD_MOUNT": "1"}),
+                ("bind_mount_refused", {"SHIM_BIND_MOUNT": "1"}),
+                ("non_isolated_network", {"SHIM_BAD_NET": "1"}),
+                ("matching_sys_id", {"SOURCE_PG_SYSTEM_IDENTIFIER": "123456", "SHIM_TARGET_SYS_ID": "123456"}),
+                ("non_empty_target", {"SHIM_INITIAL_TABLES": "1"}),
                 ("restore_exit_nonzero", {"SHIM_RESTORE_FAIL": "1"}),
             ):
                 with self.subTest(restore_failure=mode_name):
-                    (state_dir / "psql_calls").unlink(missing_ok=True)
-                    restored_out.unlink(missing_ok=True)
+                    reset_shim_state()
                     proc = run_script("restore_postgres_r2_disposable.sh", {**restore_env, **extra})
                     self.assertNotEqual(proc.returncode, 0, mode_name)
                     if mode_name != "restore_exit_nonzero":
                         self.assertFalse(restored_out.exists(), mode_name)
+                    if mode_name in ("preexisting_container_refused", "missing_confirmation", "bad_image_latest", "bad_user_newline"):
+                        self.assertEqual(docker_log.read_text(encoding="utf-8"), "", mode_name)
+                    # Cleanup must leave no matching ephemeral container or volume behind.
+                    if mode_name not in ("bad_volume_label", "bad_container_label"):
+                        self.assertFalse((state_dir / "ctr_name").exists(), mode_name)
+                        self.assertFalse((state_dir / "vol_name").exists(), mode_name)
 
-            # 4. Restore success preserves exact binary dump bytes and never invokes -T on docker exec.
-            (state_dir / "psql_calls").unlink(missing_ok=True)
-            restored_out.unlink(missing_ok=True)
+            # 4. Restore success preserves exact binary dump bytes, emits proof, never uses -T, and cleans up.
+            reset_shim_state()
             ok_restore = run_script("restore_postgres_r2_disposable.sh", restore_env)
             self.assertEqual(ok_restore.returncode, 0, ok_restore.stderr)
             self.assertEqual(restored_out.read_bytes(), binary_dump)
+            self.assertIn("RESTORE_ISOLATION_PROOF:", ok_restore.stdout)
             self.assertNotIn("exec -T", docker_log.read_text(encoding="utf-8"))
+            self.assertFalse((state_dir / "ctr_name").exists())
+            self.assertFalse((state_dir / "vol_name").exists())
 
             # 5. Source DB matching manifest database MUST be refused even with valid restore_ prefix.
             src_prefixed_env = {**base_env, "POSTGRES_DB": "restore_source", "BACKUP_ID": "test-src-prefixed"}
@@ -348,9 +476,7 @@ PY
             src_manifest_key = "postgres/restore_source/test-src-prefixed.dump.age.manifest.json"
             for bad_target in ("restore_source", "restore_Source"):
                 with self.subTest(same_as_source=bad_target):
-                    (state_dir / "psql_calls").unlink(missing_ok=True)
-                    restored_out.unlink(missing_ok=True)
-                    docker_log.write_text("", encoding="utf-8")
+                    reset_shim_state()
                     proc = run_script(
                         "restore_postgres_r2_disposable.sh",
                         {**restore_env, "BACKUP_MANIFEST_KEY": src_manifest_key, "RESTORE_POSTGRES_DB": bad_target},
@@ -360,7 +486,7 @@ PY
                     self.assertFalse(restored_out.exists(), bad_target)
                     self.assertEqual(docker_log.read_text(encoding="utf-8"), "", bad_target)
 
-            # 6. Malformed or missing manifest database metadata MUST be refused before any DB call.
+            # 6. Malformed or missing manifest database metadata MUST be refused before any docker call.
             valid_manifest = json.loads(
                 (store_dir / "fake-backup-bucket" / src_manifest_key).read_text(encoding="utf-8")
             )
@@ -376,8 +502,7 @@ PY
                     mut(bad_m)
                     bad_key = f"postgres/restore_source/{label}.dump.age.manifest.json"
                     (store_dir / "fake-backup-bucket" / bad_key).write_text(json.dumps(bad_m), encoding="utf-8")
-                    docker_log.write_text("", encoding="utf-8")
-                    restored_out.unlink(missing_ok=True)
+                    reset_shim_state()
                     proc = run_script(
                         "restore_postgres_r2_disposable.sh",
                         {**restore_env, "BACKUP_MANIFEST_KEY": bad_key, "RESTORE_POSTGRES_DB": "restore_target_ci"},
@@ -386,9 +511,8 @@ PY
                     self.assertFalse(restored_out.exists(), label)
                     self.assertEqual(docker_log.read_text(encoding="utf-8"), "", label)
 
-            # 7. Positive control: restore_source backup restores cleanly into a DIFFERENT empty DB.
-            (state_dir / "psql_calls").unlink(missing_ok=True)
-            restored_out.unlink(missing_ok=True)
+            # 7. Positive control: restore_source backup restores cleanly into a fresh ephemeral target.
+            reset_shim_state()
             ok_diff_target = run_script(
                 "restore_postgres_r2_disposable.sh",
                 {**restore_env, "BACKUP_MANIFEST_KEY": src_manifest_key, "RESTORE_POSTGRES_DB": "restore_target_ci"},
