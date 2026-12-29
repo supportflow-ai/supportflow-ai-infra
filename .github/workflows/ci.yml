@@ -112,6 +112,7 @@ jobs:
           python3 -m py_compile scripts/check_backend_staging_ref.py
           python3 -m py_compile scripts/check_infra_staging_ref.py
           python3 -m py_compile scripts/check_backend_release_attempt.py
+          python3 -m py_compile scripts/audit_staging_backend_readonly.py
           python3 -m py_compile scripts/bootstrap_production_ai_runtime_env.py
           bash -n scripts/deploy_shared_ai_vm.sh scripts/deploy_ai_runtime_ec2.sh scripts/deploy_release_ec2.sh
           bash -n scripts/check_admin_count.sh scripts/backup_postgres_r2.sh scripts/restore_postgres_r2_disposable.sh scripts/deploy_release_ec2.sh
@@ -310,6 +311,18 @@ jobs:
           done
 
           test -n "$("${compose[@]}" ps --status running --quiet worker)"
+
+      - name: Verify read-only audit SQL against disposable PostgreSQL
+        if: matrix.profile == 'migrator'
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file "$COMPOSE_ENV_FILE" -f compose.yaml -f compose.local.yaml)
+          container="$("${compose[@]}" ps --quiet postgres)"
+          [[ "$container" =~ ^[0-9a-f]{12,64}$ ]]
+          AUDIT_TEST_POSTGRES_CONTAINER="$container" \
+            python3 -m unittest discover -s tests/unit \
+              -p 'test_staging_backend_audit_postgres.py' -v
 
       - name: Explicit demo setup and requester smoke
         run: |
