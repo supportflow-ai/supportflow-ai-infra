@@ -87,15 +87,47 @@ def send_and_wait(instance, region, comment, command, timeout=900):
     raise TimeoutError(f"Timed out waiting for SSM command {command_id}; last={last_status}")
 
 
+REQUIRED_COMPOSE_ENV_KEYS = (
+    "AI_S2S_BEARER_TOKEN",
+    "ALLOWED_ORIGIN",
+    "API_1_IPV4",
+    "API_2_IPV4",
+    "APP_DATABASE_CONNECTION_STRING",
+    "CLAMAV_CONFIG_PATH",
+    "JWT_SECRET_KEY",
+    "MIGRATOR_DATABASE_CONNECTION_STRING",
+    "OTP_KEY",
+    "POSTGRES_PASSWORD",
+    "R2_ACCESS_KEY_ID",
+    "R2_BUCKET",
+    "R2_ENDPOINT",
+    "R2_SECRET_ACCESS_KEY",
+    "REVERSE_PROXY_GATEWAY_IPV4",
+    "SMTP_FROM_ADDRESS",
+    "SMTP_HOST",
+)
+STAGING_REQUIRED_ENV_KEYS = (
+    "AI_ENABLED",
+    "KNOWLEDGE_INDEX_ENABLED",
+    "ASPNETCORE_ENVIRONMENT",
+    "DOTNET_ENVIRONMENT",
+)
+
+
 def preflight_command():
     base = "/opt/supportflow-ai-infra"
     state = base + "/.deploy-state/staging"
+    env_file = base + "/deploy/.env.staging"
+    required_json = json.dumps(list(REQUIRED_COMPOSE_ENV_KEYS))
+    staging_json = json.dumps(list(STAGING_REQUIRED_ENV_KEYS))
     lines = [
         "set -euo pipefail",
         f"STATE={shlex.quote(state)}",
+        f"ENV_FILE={shlex.quote(env_file)}",
         'test -f "$STATE/current-images.env" || { echo "Missing Backend current-images.env" >&2; exit 1; }',
         'test ! -e "$STATE/current.json" || { echo "Backend current.json already exists" >&2; exit 1; }',
         'test ! -e "$STATE/pending.json" || { echo "Backend pending.json exists" >&2; exit 1; }',
+        'test -f "$ENV_FILE" && test ! -L "$ENV_FILE" || { echo "Missing or unsafe deploy/.env.staging" >&2; exit 1; }',
     ]
     for project in ("production", "production-ai-runtime", "staging-ai-runtime"):
         lines.append(
@@ -103,6 +135,52 @@ def preflight_command():
             '|| { echo "Another EC2 release is pending" >&2; exit 1; }'
         )
     lines.extend([
+        "python3 -E -s - \"$ENV_FILE\" <<'PY'",
+        "import ipaddress, json, os, re, stat, subprocess, sys",
+        "from pathlib import Path",
+        f"REQUIRED = {required_json}",
+        f"STAGING = {staging_json}",
+        "env_path = Path(sys.argv[1])",
+        "fd = os.open(env_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))",
+        "with os.fdopen(fd, 'rb', closefd=True) as stream:",
+        "    meta = os.fstat(stream.fileno())",
+        "    if not stat.S_ISREG(meta.st_mode) or meta.st_size > 65536:",
+        "        print('Unsafe or oversized deploy/.env.staging', file=sys.stderr); raise SystemExit(1)",
+        "    raw = stream.read(65537)",
+        "if len(raw) > 65536:",
+        "    print('Oversized deploy/.env.staging', file=sys.stderr); raise SystemExit(1)",
+        "values, dupes, bad = {}, set(), 0",
+        "for line in raw.decode('utf-8', 'replace').splitlines():",
+        "    s = line.strip()",
+        "    if not s or s.startswith('#'): continue",
+        "    if '=' not in s: bad += 1; continue",
+        "    k, v = s.split('=', 1)",
+        "    k = k.strip()",
+        "    if not re.fullmatch(r'[A-Z][A-Z0-9_]*', k): bad += 1; continue",
+        "    if k in values: dupes.add(k)",
+        "    values[k] = v.strip()",
+        "missing_req = sorted(k for k in REQUIRED if k not in values)",
+        "empty_req = sorted(k for k in REQUIRED if k in values and not values[k])",
+        "missing_stg = sorted(k for k in STAGING if k not in values)",
+        "empty_stg = sorted(k for k in STAGING if k in values and not values[k])",
+        "report = {'missing_required_keys': missing_req, 'empty_required_keys': empty_req, 'missing_staging_keys': missing_stg, 'empty_staging_keys': empty_stg, 'duplicate_keys': sorted(dupes), 'malformed_line_count': bad}",
+        "net = json.loads(subprocess.check_output(['docker', 'network', 'inspect', 'supportflow-staging-ingress'], text=True))[0]",
+        "ipam = net.get('IPAM', {}).get('Config') or []",
+        "if len(ipam) != 1:",
+        "    print('Ambiguous supportflow-staging-ingress IPAM config', file=sys.stderr); raise SystemExit(1)",
+        "subnet = ipaddress.ip_network(ipam[0]['Subnet'])",
+        "if subnet.version != 4 or subnet.prefixlen != 28 or ipam[0].get('IPRange') != str(list(subnet.subnets())[1]):",
+        "    print('Unexpected supportflow-staging-ingress subnet/IPRange', file=sys.stderr); raise SystemExit(1)",
+        "expected = {'REVERSE_PROXY_GATEWAY_IPV4': (str(subnet[2]), 'supportflow-gateway-gateway-1'), 'API_1_IPV4': (str(subnet[3]), 'supportflow-staging-api-1-1'), 'API_2_IPV4': (str(subnet[4]), 'supportflow-staging-api-2-1')}",
+        "owners = {v['IPv4Address'].split('/')[0]: v['Name'] for v in (net.get('Containers') or {}).values()}",
+        "mismatches = []",
+        "for key, (ip, owner) in expected.items():",
+        "    if owners.get(ip) != owner or values.get(key) != ip: mismatches.append(key)",
+        "report['ingress_mismatches'] = sorted(mismatches)",
+        "print('__ENV_PREFLIGHT__' + json.dumps(report, sort_keys=True))",
+        "if missing_req or empty_req or missing_stg or empty_stg or dupes or bad or mismatches:",
+        "    print('Backend deploy/.env.staging preflight failed: ' + json.dumps(report, sort_keys=True), file=sys.stderr); raise SystemExit(1)",
+        "PY",
         "printf '%s\\n' '__CURRENT_IMAGES_BEGIN__'",
         'cat "$STATE/current-images.env"',
         "printf '%s\\n' '__CURRENT_IMAGES_END__'",

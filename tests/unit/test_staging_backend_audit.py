@@ -1,6 +1,7 @@
 import json
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,75 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import adopt_backend_baseline_ssm as adoption_ssm
 import audit_staging_backend_readonly as audit
+
+
+def full_migrations_json(product_version="10.0.16", subset=None):
+    ids = audit.EXPECTED_MIGRATIONS if subset is None else subset
+    return json.dumps(
+        [{"migration_id": mid, "product_version": product_version} for mid in ids]
+    )
+
+
+def migrator_role_line(**overrides):
+    data = {
+        "exists": True,
+        "super": False,
+        "db_connect": True,
+        "db_temp": True,
+        "db_create": False,
+        "public_owner": True,
+        "public_schema_create": True,
+    }
+    data.update(overrides)
+    return "MIGRATOR_ROLE|" + json.dumps(data)
+
+
+def valid_env_text(**overrides):
+    values = {k: f"fixture-val-{k.lower()}" for k in audit.REQUIRED_COMPOSE_ENV_KEYS}
+    values.update(
+        {
+            "API_1_IPV4": "192.0.2.3",
+            "API_2_IPV4": "192.0.2.4",
+            "REVERSE_PROXY_GATEWAY_IPV4": "192.0.2.2",
+            "CLAMAV_CONFIG_PATH": "/etc/supportflow/clamav/clamd.conf",
+            "AI_ENABLED": "true",
+            "KNOWLEDGE_INDEX_ENABLED": "true",
+            "ASPNETCORE_ENVIRONMENT": "Staging",
+            "DOTNET_ENVIRONMENT": "Staging",
+        }
+    )
+    values.update(overrides)
+    return "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
+
+
+def valid_ingress_json():
+    return json.dumps(
+        [
+            {
+                "IPAM": {
+                    "Config": [
+                        {"Subnet": "192.0.2.0/28", "IPRange": "192.0.2.8/29"}
+                    ]
+                },
+                "Containers": {
+                    "gw": {
+                        "Name": audit.GATEWAY_CONTAINER,
+                        "IPv4Address": "192.0.2.2/28",
+                    },
+                    "a1": {
+                        "Name": audit.API_1_CONTAINER,
+                        "IPv4Address": "192.0.2.3/28",
+                    },
+                    "a2": {
+                        "Name": audit.API_2_CONTAINER,
+                        "IPv4Address": "192.0.2.4/28",
+                    },
+                },
+            }
+        ]
+    )
 
 
 class StagingReadOnlyAuditTests(unittest.TestCase):
@@ -19,6 +88,14 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         state_dir = self.base / ".deploy-state" / "staging-ai-runtime"
         state_dir.mkdir(parents=True)
+        deploy_dir = self.base / "deploy"
+        deploy_dir.mkdir(parents=True)
+        (deploy_dir / ".env.staging").write_text(valid_env_text(), encoding="utf-8")
+        self.pool_file = self.base / "staging.inc"
+        self.pool_file.write_text(
+            "server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n",
+            encoding="utf-8",
+        )
         self.digest = "a" * 64
         state = {
             "id": "ai-stg-fixture-1",
@@ -38,14 +115,15 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.mount_result = self.ok(
             f"{audit.POSTGRES_VOLUME}|{audit.POSTGRES_DESTINATION}|true;"
         )
+        self.clamav_mount_result = self.ok("/etc/supportflow/clamav/clamd.conf")
+        self.ingress_result = self.ok(valid_ingress_json())
         self.database_status_result = self.ok("running")
         self.db_result = self.ok(
-            "VECTOR|0.8.0\n"
-            "MIGRATION_COUNT|31\n"
-            "MIGRATIONS|["
-            '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"},'
-            '{"migration_id":"20261226075240_AddKnowledgeIndexProfileHash","product_version":"10.0.16"},'
-            '{"migration_id":"20261226132240_AddArticleVersionVisibility","product_version":"10.0.16"}]'
+            "VECTOR|0.8.0|public\n"
+            "UNACCENT|1.1|public\n"
+            f"{migrator_role_line()}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
         )
         self.commands = []
 
@@ -64,10 +142,14 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.commands.append((argv, kwargs))
         if argv[:3] == ["docker", "image", "inspect"]:
             return self.image_result
+        if argv[:3] == ["docker", "network", "inspect"]:
+            return self.ingress_result
         if argv[:2] == ["docker", "volume"]:
             return self.volume_result
         if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.AI_CONTAINER:
             return self.ai_result
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.CLAMAV_CONTAINER:
+            return self.clamav_mount_result
         if argv[:2] == ["docker", "inspect"] and argv[-1] == audit.POSTGRES_CONTAINER:
             if argv[3] == "{{.State.Status}}":
                 return self.database_status_result
@@ -79,8 +161,11 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             return self.db_result
         self.fail(f"unexpected command: {argv!r}")
 
+    def collect(self, runner=None):
+        return audit.collect(self.base, runner or self.runner, pool_file=self.pool_file)
+
     def test_collects_only_expected_runtime_metadata_and_read_only_migration_history(self):
-        result = audit.collect(self.base, self.runner)
+        result = self.collect()
         self.assertEqual(result["target"], "staging")
         self.assertEqual(result["status"], "complete")
         self.assertEqual(result["evidence_status"], "complete")
@@ -118,11 +203,18 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         )
         self.assertEqual(database["vector_status"], "installed")
         self.assertEqual(database["vector_version"], "0.8.0")
+        self.assertEqual(database["vector_schema"], "public")
+        self.assertTrue(database["vector_schema_ok"])
+        self.assertEqual(database["unaccent_schema"], "public")
+        self.assertTrue(database["unaccent_schema_ok"])
+        self.assertTrue(database["bootstrap_prerequisites_ready"])
+        self.assertTrue(database["schema_migrated"])
 
         sql = self.database_input
         self.assertIn("BEGIN READ ONLY;", sql)
         self.assertIn("SET LOCAL statement_timeout = '3s';", sql)
         self.assertIn("pg_extension", sql)
+        self.assertIn("pg_namespace", sql)
         self.assertIn('__EFMigrationsHistory', sql)
         self.assertIn("ROLLBACK;", sql)
         self.assertNotRegex(
@@ -131,16 +223,33 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         )
         self.assertNotIn("SELECT *", sql.upper())
         self.assertNotIn("FROM public.articles", sql)
-        self.assertEqual(
-            self.database_input.count("20261219080424_AddKnowledgeRagVectorIndex"),
-            1,
-        )
+        self.assertIn("extname = 'unaccent'", sql)
+        self.assertIn("servicedesk_migrator", sql)
+        self.assertEqual(len(audit.EXPECTED_MIGRATIONS), 31)
+        serialized = json.dumps(result)
+        self.assertNotIn("fixture-val-", serialized)
+        self.assertNotIn("/etc/supportflow/clamav/clamd.conf", serialized)
+        self.assertNotIn("192.0.2.", serialized)
+        self.assertNotIn("/28", serialized)
+        self.assertNotIn("/29", serialized)
+        for forbidden_key in (
+            "subnet",
+            "ip_range",
+            "expected_gateway_ipv4",
+            "expected_api_1_ipv4",
+            "expected_api_2_ipv4",
+            "live_gateway_ipv4",
+            "live_api_1_ipv4",
+            "live_api_2_ipv4",
+            "pool_ips",
+        ):
+            self.assertNotIn(forbidden_key, result["ingress_network"])
 
     def test_same_postgres_volume_must_be_read_write(self):
         self.mount_result = self.ok(
             f"{audit.POSTGRES_VOLUME}|{audit.POSTGRES_DESTINATION}|false;"
         )
-        result = audit.collect(self.base, self.runner)
+        result = self.collect()
         self.assertEqual(result["postgres_volume"]["status"], "mount_read_only")
         self.assertEqual(result["postgres_volume"]["mount_status"], "mount_read_only")
         self.assertFalse(result["postgres_volume"]["mount_rw"])
@@ -149,7 +258,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
     def test_missing_or_multiple_postgres_mounts_fail_closed(self):
         self.mount_result = self.ok("")
-        missing = audit.collect(self.base, self.runner)
+        missing = self.collect()
         self.assertEqual(
             missing["postgres_volume"]["mount_status"],
             "missing_or_invalid_mount",
@@ -160,7 +269,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             f"{audit.POSTGRES_VOLUME}|{audit.POSTGRES_DESTINATION}|true;"
             f"{audit.POSTGRES_VOLUME}|{audit.POSTGRES_DESTINATION}|true;"
         )
-        multiple = audit.collect(self.base, self.runner)
+        multiple = self.collect()
         self.assertEqual(
             multiple["postgres_volume"]["mount_status"],
             "missing_or_invalid_mount",
@@ -225,63 +334,77 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertNotIn("private-container", json.dumps(result))
 
     def test_missing_expected_migrations_and_vector_are_incomplete(self):
+        legacy_22 = audit.EXPECTED_MIGRATIONS[:22]
         self.db_result = self.ok(
             "VECTOR|NOT_INSTALLED\n"
-            "MIGRATION_COUNT|31\n"
-            'MIGRATIONS|[{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"}]'
+            "UNACCENT|NOT_INSTALLED\n"
+            f"{migrator_role_line()}\n"
+            "MIGRATION_COUNT|22\n"
+            f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
         )
-        result = audit.collect(self.base, self.runner)["database"]
+        result = self.collect()["database"]
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["query_status"], "ok")
         self.assertEqual(result["evidence_status"], "complete")
         self.assertEqual(result["readiness_status"], "not_ready")
         self.assertEqual(result["vector_status"], "not_installed")
+        self.assertEqual(result["unaccent_status"], "not_installed")
+        self.assertFalse(result["bootstrap_prerequisites_ready"])
+        self.assertFalse(result["schema_migrated"])
         self.assertEqual(result["migration_history_status"], "missing_expected")
         self.assertEqual(
             set(result["missing_expected_migrations"]),
-            set(audit.EXPECTED_MIGRATIONS[1:]),
+            set(audit.EXPECTED_MIGRATIONS[22:]),
         )
-        self.assertEqual(len(result["migrations"]), 1)
-        collected = audit.collect(self.base, self.runner)
+        self.assertEqual(result["unexpected_migrations"], [])
+        self.assertEqual(len(result["migrations"]), 22)
+        collected = self.collect()
         self.assertEqual(collected["status"], "complete")
         self.assertEqual(collected["readiness_status"], "not_ready")
         self.assertTrue(audit.is_valid_audit_output(json.dumps(collected), "complete"))
 
     def test_missing_table_empty_and_product_versions_do_not_conflate_readiness(self):
-        self.db_result = self.ok("VECTOR|0.8.0\nMIGRATIONS|TABLE_MISSING")
-        missing = audit.collect(self.base, self.runner)["database"]
+        self.db_result = self.ok(f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\nMIGRATIONS|TABLE_MISSING")
+        missing = self.collect()["database"]
         self.assertEqual(missing["query_status"], "ok")
         self.assertEqual(missing["evidence_status"], "complete")
+        self.assertTrue(missing["bootstrap_prerequisites_ready"])
+        self.assertFalse(missing["schema_migrated"])
         self.assertEqual(missing["migration_history_status"], "table_missing")
         self.assertEqual(missing["missing_expected_migrations"], sorted(audit.EXPECTED_MIGRATIONS))
         self.assertEqual(missing["readiness_status"], "not_ready")
 
         self.db_result = self.ok(
-            "VECTOR|0.8.0\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
         )
-        empty = audit.collect(self.base, self.runner)["database"]
+        empty = self.collect()["database"]
+        self.assertTrue(empty["bootstrap_prerequisites_ready"])
+        self.assertFalse(empty["schema_migrated"])
         self.assertEqual(empty["migration_history_status"], "empty")
         self.assertEqual(empty["missing_expected_migrations"], sorted(audit.EXPECTED_MIGRATIONS))
         self.assertEqual(empty["readiness_status"], "not_ready")
 
+        variant_rows = [
+            {"migration_id": mid, "product_version": ("9.0.11" if idx == 0 else "10.0.15" if idx == 1 else "10.0.17")}
+            for idx, mid in enumerate(audit.EXPECTED_MIGRATIONS)
+        ]
         self.db_result = self.ok(
-            "VECTOR|0.8.0\nMIGRATION_COUNT|3\n"
-            "MIGRATIONS|["
-            '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"9.0.11"},'
-            '{"migration_id":"20261226075240_AddKnowledgeIndexProfileHash","product_version":"10.0.15"},'
-            '{"migration_id":"20261226132240_AddArticleVersionVisibility","product_version":"10.0.17"}]'
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\n"
+            f"MIGRATION_COUNT|{len(variant_rows)}\n"
+            f"MIGRATIONS|{json.dumps(variant_rows)}"
         )
-        version_variants = audit.collect(self.base, self.runner)["database"]
+        version_variants = self.collect()["database"]
         self.assertEqual(version_variants["migration_history_status"], "complete")
         self.assertEqual(version_variants["missing_expected_migrations"], [])
         self.assertEqual(version_variants["product_versions"], ["10.0.15", "10.0.17", "9.0.11"])
         self.assertEqual(version_variants["readiness_status"], "ready")
 
         self.db_result = self.ok(
-            "VECTOR|0.8.0\nMIGRATION_COUNT|3\n"
-            'MIGRATIONS|[{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"9.0.11"}]'
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\n"
+            "MIGRATION_COUNT|1\n"
+            f'MIGRATIONS|[{{"migration_id":"{audit.EXPECTED_MIGRATIONS[0]}","product_version":"9.0.11"}}]'
         )
-        partial = audit.collect(self.base, self.runner)["database"]
+        partial = self.collect()["database"]
         self.assertEqual(partial["migration_history_status"], "missing_expected")
         self.assertEqual(
             partial["missing_expected_migrations"],
@@ -289,14 +412,21 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         )
         self.assertEqual(partial["readiness_status"], "not_ready")
 
-
     def test_database_parser_rejects_duplicate_conflicting_and_unexpected_rows(self):
+        role = migrator_role_line()
         cases = (
-            "VECTOR|0.8.0\nVECTOR|0.8.1\nMIGRATIONS|TABLE_MISSING",
-            "VECTOR|0.8.0\nMIGRATION_COUNT|0\nMIGRATIONS|TABLE_MISSING",
-            "VECTOR|0.8.0\nMIGRATION_COUNT|0\nMIGRATION_COUNT|3\nMIGRATIONS|[]",
-            "VECTOR|0.8.0\nMIGRATIONS|TABLE_MISSING\nUNEXPECTED_NOISE",
-            "VECTOR|0.8.0\nMIGRATION_COUNT|31\nMIGRATIONS|[]\nNOISE",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nVECTOR|0.8.1|public\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|0\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|0\nMIGRATION_COUNT|3\nMIGRATIONS|[]",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING\nUNEXPECTED_NOISE",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|31\nMIGRATIONS|[]\nNOISE",
+            f"VECTOR|0.8.0|public\n{role}\nMIGRATIONS|TABLE_MISSING",
+            "VECTOR|0.8.0|public\nUNACCENT|1.1|public\nMIGRATIONS|TABLE_MISSING",
+            "VECTOR|0.8.0|public\nUNACCENT|1.1|public\nMIGRATOR_ROLE|{}\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0|bad schema\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public|extra\n{role}\nMIGRATIONS|TABLE_MISSING",
         )
         for output in cases:
             with self.subTest(output=output):
@@ -306,20 +436,156 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 )
 
     def test_vector_prerelease_is_accepted_and_duplicate_migration_ids_are_rejected(self):
+        role = migrator_role_line()
         result = audit._parse_database_output(
-            "VECTOR|0.8.1-rc1+build.4\n"
-            "MIGRATION_COUNT|3\n"
+            f"VECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{role}\n"
+            "MIGRATION_COUNT|2\n"
             "MIGRATIONS|["
             '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"},'
             '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"}]'
         )
         self.assertEqual(result["status"], "invalid_database_metadata")
         accepted = audit._parse_database_output(
-            "VECTOR|0.8.1-rc1+build.4\nMIGRATIONS|TABLE_MISSING"
+            f"VECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING"
         )
         self.assertEqual(accepted["vector_status"], "installed")
+        self.assertEqual(accepted["vector_schema"], "public")
+        self.assertTrue(accepted["vector_schema_ok"])
         self.assertEqual(accepted["status"], "ok")
         self.assertEqual(accepted["readiness_status"], "not_ready")
+
+    def test_required_compose_env_keys_match_compose_release_file(self):
+        compose_text = (ROOT / "deploy" / "compose.release.yml").read_text(encoding="utf-8")
+        compose_required = set(re.findall(r"\$\{([A-Z0-9_]+):\?[^}]*\}", compose_text))
+        external_or_images = {"DEPLOY_ENV", "API_IMAGE", "WORKER_IMAGE", "DATABASE_IMAGE"}
+        expected = compose_required - external_or_images
+        self.assertEqual(set(audit.REQUIRED_COMPOSE_ENV_KEYS), expected)
+        self.assertEqual(set(adoption_ssm.REQUIRED_COMPOSE_ENV_KEYS), expected)
+        self.assertEqual(audit.STAGING_REQUIRED_ENV_KEYS, adoption_ssm.STAGING_REQUIRED_ENV_KEYS)
+
+    def test_deploy_env_missing_empty_duplicate_and_legacy_dotenv_are_reported_safely(self):
+        env_path = self.base / "deploy" / ".env.staging"
+        text = valid_env_text(API_1_IPV4="", JWT_SECRET_KEY="DO_NOT_LEAK_THIS_JWT")
+        text = "\n".join(line for line in text.splitlines() if not line.startswith("API_2_IPV4="))
+        text += "\nAPI_1_IPV4=\nbad_line_without_equals\n"
+        env_path.write_text(text, encoding="utf-8")
+        (self.base / "deploy" / ".env").write_text("API_1_IPV4=192.0.2.3\n", encoding="utf-8")
+
+        result = self.collect()
+        serialized = json.dumps(result)
+        self.assertNotIn("DO_NOT_LEAK_THIS_JWT", serialized)
+        env = result["deploy_env"]
+        self.assertEqual(env["status"], "ambiguous")
+        self.assertEqual(env["missing_required_keys"], ["API_2_IPV4"])
+        self.assertEqual(env["empty_required_keys"], ["API_1_IPV4"])
+        self.assertEqual(env["duplicate_keys"], ["API_1_IPV4"])
+        self.assertEqual(env["malformed_line_count"], 1)
+        self.assertTrue(env["legacy_dotenv_present"])
+        self.assertEqual(result["readiness_status"], "not_ready")
+
+    def test_ingress_mismatch_and_ambiguous_ipam_fail_closed(self):
+        self.pool_file.write_text("server 192.0.2.9:8080;\n", encoding="utf-8")
+        result = self.collect()
+        self.assertEqual(result["ingress_network"]["status"], "mismatch")
+        self.assertFalse(result["ingress_network"]["pool_matches_expected"])
+        self.assertEqual(result["readiness_status"], "not_ready")
+        self.assertNotIn("192.0.2.", json.dumps(result["ingress_network"]))
+
+        self.ingress_result = self.ok(
+            json.dumps([{"IPAM": {"Config": [{"Subnet": "192.0.2.0/24", "IPRange": "192.0.2.0/25"}]}}])
+        )
+        invalid_ipam = self.collect()
+        self.assertEqual(invalid_ipam["ingress_network"]["status"], "invalid_ipam")
+        self.assertNotIn("192.0.2.", json.dumps(invalid_ipam["ingress_network"]))
+        self.assertNotIn("/24", json.dumps(invalid_ipam["ingress_network"]))
+        self.assertNotIn("subnet", invalid_ipam["ingress_network"])
+        self.assertNotIn("ip_range", invalid_ipam["ingress_network"])
+        self.assertEqual(invalid_ipam["readiness_status"], "not_ready")
+
+        self.ingress_result = self.ok(json.dumps([{"IPAM": {"Config": [{}, {}]}}]))
+        ambiguous = self.collect()
+        self.assertEqual(ambiguous["ingress_network"]["status"], "ambiguous")
+        self.assertEqual(ambiguous["readiness_status"], "not_ready")
+
+    def test_missing_unaccent_and_unready_migrator_mark_database_not_ready(self):
+        self.db_result = self.ok(
+            "VECTOR|0.8.1|public\nUNACCENT|NOT_INSTALLED\n"
+            f"{migrator_role_line()}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        missing_unaccent = self.collect()
+        self.assertEqual(missing_unaccent["database"]["unaccent_status"], "not_installed")
+        self.assertFalse(missing_unaccent["database"]["unaccent_schema_ok"])
+        self.assertFalse(missing_unaccent["database"]["bootstrap_prerequisites_ready"])
+        self.assertTrue(missing_unaccent["database"]["schema_migrated"])
+        self.assertEqual(missing_unaccent["database"]["readiness_status"], "not_ready")
+        self.assertEqual(missing_unaccent["readiness_status"], "not_ready")
+
+        self.db_result = self.ok(
+            "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+            f"{migrator_role_line(public_schema_create=False)}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        bad_role = self.collect()
+        self.assertFalse(bad_role["database"]["migrator_ready"])
+        self.assertFalse(bad_role["database"]["bootstrap_prerequisites_ready"])
+        self.assertEqual(bad_role["database"]["readiness_status"], "not_ready")
+
+    def test_migrator_role_contract_and_extension_schema_regressions(self):
+        for overrides in (
+            {"super": True},
+            {"public_owner": False},
+            {"exists": False},
+            {"db_connect": False},
+            {"db_temp": False},
+            {"public_schema_create": False},
+        ):
+            with self.subTest(role_override=overrides):
+                self.db_result = self.ok(
+                    "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+                    f"{migrator_role_line(**overrides)}\n"
+                    f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+                    f"MIGRATIONS|{full_migrations_json()}"
+                )
+                result = self.collect()
+                self.assertFalse(result["database"]["migrator_ready"])
+                self.assertFalse(result["database"]["bootstrap_prerequisites_ready"])
+                self.assertEqual(result["database"]["readiness_status"], "not_ready")
+                self.assertEqual(result["readiness_status"], "not_ready")
+
+        for vector_raw, unaccent_raw, expected_vec_ok, expected_una_ok in (
+            ("0.8.1|extensions", "1.1|public", False, True),
+            ("0.8.1|public", "1.1|extensions", True, False),
+        ):
+            with self.subTest(vector=vector_raw, unaccent=unaccent_raw):
+                self.db_result = self.ok(
+                    f"VECTOR|{vector_raw}\nUNACCENT|{unaccent_raw}\n"
+                    f"{migrator_role_line()}\n"
+                    f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+                    f"MIGRATIONS|{full_migrations_json()}"
+                )
+                result = self.collect()
+                self.assertEqual(result["database"]["vector_schema_ok"], expected_vec_ok)
+                self.assertEqual(result["database"]["unaccent_schema_ok"], expected_una_ok)
+                self.assertFalse(result["database"]["bootstrap_prerequisites_ready"])
+                self.assertEqual(result["database"]["readiness_status"], "not_ready")
+                self.assertEqual(result["readiness_status"], "not_ready")
+
+    def test_unexpected_migration_id_is_flagged_not_ready(self):
+        with_extra = list(audit.EXPECTED_MIGRATIONS) + ["20261230000000_UnknownMigration"]
+        self.db_result = self.ok(
+            "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+            f"{migrator_role_line()}\n"
+            f"MIGRATION_COUNT|{len(with_extra)}\n"
+            f"MIGRATIONS|{full_migrations_json(subset=with_extra)}"
+        )
+        extra = self.collect()["database"]
+        self.assertEqual(extra["migration_history_status"], "unexpected_migrations")
+        self.assertEqual(extra["unexpected_migrations"], ["20261230000000_UnknownMigration"])
+        self.assertFalse(extra["schema_migrated"])
+        self.assertEqual(extra["readiness_status"], "not_ready")
 
     def test_permission_authentication_timeout_and_stopped_container_are_classified(self):
         for stderr in (
@@ -482,6 +748,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("Verify read-only audit SQL against disposable PostgreSQL", ci)
         self.assertIn("test_staging_backend_audit_postgres.py", ci)
+        self.assertIn("legacy-schema-upgrade-check:", ci)
 
 
 if __name__ == "__main__":

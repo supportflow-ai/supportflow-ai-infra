@@ -59,15 +59,100 @@ def roll(previous, candidate, services, change, finish, recover):
         raise
 
 
-def _compose_config_failure(error):
+def _parse_compose_required_vars(compose_paths):
+    required_nonempty = set()
+    required_set = set()
+    for path in compose_paths:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            cleaned = re.sub(r"\$\$", "", line)
+            for name, colon in re.findall(r"\$\{([A-Z][A-Z0-9_]*)(:)?\?", cleaned):
+                if colon:
+                    required_nonempty.add(name)
+                else:
+                    required_set.add(name)
+    return required_nonempty, required_set
+
+
+def _read_env_file_values(env_paths):
+    values = {}
+    for path in env_paths:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            values[key] = val
+    return values
+
+
+def _missing_required_from_inputs(args, extra=None):
+    compose_paths = []
+    env_paths = []
+    idx = 0
+    while idx < len(args):
+        token = str(args[idx])
+        if token in ("-f", "--file") and idx + 1 < len(args):
+            compose_paths.append(args[idx + 1])
+            idx += 2
+        elif token.startswith("--file="):
+            compose_paths.append(token.split("=", 1)[1])
+            idx += 1
+        elif token == "--env-file" and idx + 1 < len(args):
+            env_paths.append(args[idx + 1])
+            idx += 2
+        elif token.startswith("--env-file="):
+            env_paths.append(token.split("=", 1)[1])
+            idx += 1
+        else:
+            idx += 1
+    if not compose_paths:
+        return set()
+    required_nonempty, required_set = _parse_compose_required_vars(compose_paths)
+    if not required_nonempty and not required_set:
+        return set()
+    resolved = {**_read_env_file_values(env_paths), **environment(), **(extra or {})}
+    missing = {k for k in required_nonempty if not resolved.get(k)}
+    missing |= {k for k in required_set if k not in resolved}
+    return missing
+
+
+def _compose_config_failure(error, args=(), extra=None):
     stderr = error.stderr or b""
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", "replace")
-    missing = re.search(
+    missing = set(re.findall(
         r"required variable ([A-Z][A-Z0-9_]*) is missing a value", stderr, re.IGNORECASE
-    )
+    ))
     if missing:
-        summary = f"required variable {missing.group(1)} is unset or empty"
+        # Older Docker Compose releases (v2.x) abort at the first missing variable;
+        # inspect explicit -f/--env-file inputs for key names only so every missing or
+        # empty required variable is reported without exposing any values.
+        missing |= _missing_required_from_inputs(args, extra)
+    ordered = sorted(missing)
+    if len(ordered) == 1:
+        summary = f"required variable {ordered[0]} is unset or empty"
+    elif ordered:
+        summary = f"required variables {', '.join(ordered)} are unset or empty"
     elif re.search(r"invalid interpolation format", stderr, re.IGNORECASE):
         summary = "invalid Compose interpolation"
     elif re.search(r"no such file or directory|cannot open .*file", stderr, re.IGNORECASE):
@@ -91,7 +176,7 @@ class Commands:
                                     capture_output=True,timeout=left,check=True)
         except subprocess.CalledProcessError as error:
             if args[:2] == ("docker", "compose") and "config" in args:
-                raise RuntimeError(_compose_config_failure(error)) from None
+                raise RuntimeError(_compose_config_failure(error, args, extra)) from None
             raise
         return result.stdout.decode()
 
@@ -284,6 +369,19 @@ class Version:
                 'Thiếu PostgreSQL bootstrap identity')
         self.compose('exec','-T','postgres','psql','-U',user,'-d',database,
                      '-v','ON_ERROR_STOP=1','-c','CREATE EXTENSION IF NOT EXISTS vector;')
+
+    def provision_required_extensions(self):
+        # Provision both vector (#22) and unaccent (#24) using the existing bootstrap role
+        # so restricted servicedesk_migrator never needs database-level CREATE privilege.
+        postgres = self.config['services']['postgres']['environment']
+        user = postgres.get('POSTGRES_USER')
+        database = postgres.get('POSTGRES_DB')
+        require(isinstance(user, str) and user and isinstance(database, str) and database,
+                'Thiếu PostgreSQL bootstrap identity')
+        for extension in ('vector', 'unaccent'):
+            self.compose('exec','-T','postgres','psql','-U',user,'-d',database,
+                         '-v','ON_ERROR_STOP=1','-c',
+                         f'CREATE EXTENSION IF NOT EXISTS {extension} WITH SCHEMA public;')
 
     def migrate(self):
         self.compose('run','--rm','--no-deps','migration','migrate')
@@ -547,7 +645,7 @@ def deploy(target, archive, approval):
     if not ai:
         if not previous:
             new.compose('up','-d','--wait','postgres','clamav')
-        new.provision_vector_extension()
+        new.provision_required_extensions()
         new.migrate()
     change,replaced = rolling_change(run,project,previous,new,services,gateway,ai)
     phase('rolling')
