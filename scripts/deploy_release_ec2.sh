@@ -71,7 +71,7 @@ fi
 
 # AI runtime is a shared, isolated Docker network on this same EC2 host.
 # Create it before Compose validation so Backend can be deployed before the AI approval workflow runs.
-AI_NETWORK="supportflow-ai-network"
+AI_NETWORK="supportflow-ai-${DEPLOY_ENV}-network"
 if docker network inspect "${AI_NETWORK}" >/dev/null 2>&1; then
   AI_NETWORK_INTERNAL="$(docker network inspect --format '{{.Internal}}' "${AI_NETWORK}")"
   if [[ "${AI_NETWORK_INTERNAL}" != "true" ]]; then
