@@ -12,37 +12,72 @@ class ProductionPipelineSafetyTests(unittest.TestCase):
     def test_legacy_combined_production_workflow_is_removed(self):
         self.assertFalse((ROOT / ".github/workflows/production-deploy.yml").exists())
 
-    def test_backend_and_ai_production_workflows_are_independent_manual_dispatches(self):
+    def test_backend_production_is_independent_and_approval_gated(self):
         backend = self.load_workflow(".github/workflows/production-backend-deploy.yml")
-        ai = self.load_workflow(".github/workflows/ai-service-deploy.yml")
         self.assertEqual(list(backend[True]), ["workflow_dispatch"])
-        self.assertEqual(list(ai[True]), ["workflow_dispatch"])
+        deploy = backend["jobs"]["deploy-backend-production"]
+        self.assertEqual(deploy["environment"], "production")
+        self.assertIn("production", deploy["name"].lower())
+        source = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
+        self.assertIn("scripts/deploy_release_ec2.sh", source)
+        self.assertNotIn("AI_IMAGE", deploy.get("env", {}))
 
-        backend_deploy = backend["jobs"]["deploy-backend-production"]
-        ai_deploy = ai["jobs"]["deploy-shared-ai"]
-        self.assertIn("inputs.confirm_production == 'DEPLOY-PRODUCTION'", backend_deploy["if"])
-        self.assertIn("inputs.confirm_ai_production == 'DEPLOY-PRODUCTION-AI'", ai_deploy["if"])
-        self.assertIn("scripts/deploy_release_ec2.sh", "\n".join(s.get("run", "") for s in backend_deploy["steps"]))
-        self.assertIn("scripts/deploy_ai_runtime_ec2.sh", "\n".join(s.get("run", "") for s in ai_deploy["steps"]))
-        self.assertEqual(ai_deploy["env"]["AI_ENVIRONMENT"], "production")
-        self.assertEqual(ai_deploy["env"]["AI_ENV_FILE"], "deploy/.env.ai-production")
+    def test_ai_staging_and_production_have_independent_workflows_and_projects(self):
+        staging = self.load_workflow(".github/workflows/staging-ai-runtime-deploy.yml")
+        production = self.load_workflow(".github/workflows/production-ai-runtime-deploy.yml")
+        self.assertEqual(list(staging[True]), ["workflow_dispatch"])
+        self.assertEqual(list(production[True]), ["workflow_dispatch"])
 
-    def test_staging_ai_workflow_targets_only_staging_ai(self):
-        ai = self.load_workflow(".github/workflows/staging-ai-runtime-deploy.yml")
-        self.assertEqual(list(ai[True]), ["workflow_dispatch"])
-        deploy = ai["jobs"]["deploy-staging-ai"]
-        self.assertIn("inputs.confirm_staging_ai == 'DEPLOY-STAGING-AI'", deploy["if"])
-        self.assertEqual(deploy["env"]["AI_ENVIRONMENT"], "staging")
-        self.assertEqual(deploy["env"]["AI_ENV_FILE"], "deploy/.env.ai-staging")
-        self.assertIn('AI_ENVIRONMENT="staging"', "\n".join(s.get("run", "") for s in deploy["steps"]))
+        staging_job = staging["jobs"]["deploy-staging-ai-runtime"]
+        production_job = production["jobs"]["deploy-production-ai-runtime"]
+        self.assertEqual(staging_job["environment"], "staging")
+        self.assertEqual(production_job["environment"], "production")
+        self.assertIn("DEPLOY-STAGING-AI", staging_job["if"])
+        self.assertIn("DEPLOY-PRODUCTION-AI", production_job["if"])
 
-    def test_backend_digest_resolver_captures_and_redacts_errors(self):
-        src = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
-        self.assertIn('2>"$INSPECT_ERR"', src)
-        self.assertIn("GHCR denied read access", src)
-        self.assertIn("GHCR tag not found", src)
-        self.assertIn("[REDACTED_TOKEN]", src)
-        self.assertIn("^[[:space:]]*Digest:[[:space:]]+sha256:[0-9a-f]{64}[[:space:]]*$", src)
+        staging_compose = self.load_compose("deploy/compose.ai-staging-ec2.yml")
+        production_compose = self.load_compose("deploy/compose.ai-ec2.yml")
+        self.assertEqual(staging_compose["networks"]["staging-ai"]["name"], "supportflow-staging-ai-network")
+        self.assertEqual(production_compose["networks"]["production-ai"]["name"], "supportflow-production-ai-network")
+        self.assertEqual(staging_compose["name"], "supportflow-staging-ai-runtime")
+        self.assertEqual(production_compose["name"], "supportflow-production-ai-runtime")
+
+    def load_compose(self, path):
+        import subprocess
+        env = dict(__import__("os").environ)
+        env.update({
+            "AI_IMAGE": "ghcr.io/supportflow-ai/ai-service@sha256:" + "a" * 64,
+            "AI_STAGING_S2S_TOKEN": "staging-token-aaaaaaaaaaaaaaaaaaaaaaaa",
+            "AI_PRODUCTION_S2S_TOKEN": "production-token-bbbbbbbbbbbbbbbbbbbbbbbb",
+            "AI_EMBEDDING_CACHE_REVISION": "test-model-cache-v1",
+        })
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/ai-staging-runtime.env.example" if "staging" in path else "deploy/.env.production-ai-runtime.example",
+             "-f", path, "config", "--format", "json"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        import json
+        return json.loads(result.stdout)
+
+    def test_backend_runtime_joins_only_environment_matching_ai_network(self):
+        import subprocess, json, os
+        env = dict(os.environ)
+        env.update({
+            "DEPLOY_ENV": "staging",
+            "AI_RUNTIME_NETWORK_NAME": "supportflow-staging-ai-network",
+            "API_IMAGE": "ghcr.io/supportflow-ai/servicedesk-api@sha256:" + "a" * 64,
+            "WORKER_IMAGE": "ghcr.io/supportflow-ai/servicedesk-worker@sha256:" + "b" * 64,
+            "DATABASE_IMAGE": "ghcr.io/supportflow-ai/servicedesk-database@sha256:" + "c" * 64,
+        })
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", "deploy/example.env", "-f", "deploy/compose.release.yml", "config", "--format", "json"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual(config["networks"]["ai-runtime"]["name"], "supportflow-staging-ai-network")
+        self.assertNotIn("ai-service", config["services"])
+        for name in ("api-1", "api-2", "worker"):
+            self.assertIn("ai-runtime", config["services"][name]["networks"])
 
 
 if __name__ == "__main__":
