@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 ROOT="${INFRA_ROOT:-/opt/supportflow-ai-infra}"
 AI_ENVIRONMENT="${AI_ENVIRONMENT:?Set AI_ENVIRONMENT (staging or production)}"
 AI_ENV_FILE="${AI_ENV_FILE:?Set environment-specific AI_ENV_FILE}"
 AI_IMAGE="${AI_IMAGE:?Set AI_IMAGE to an immutable GHCR digest}"
 HEALTH_MAX_ATTEMPTS="${HEALTH_MAX_ATTEMPTS:-48}"
 HEALTH_SLEEP_SECONDS="${HEALTH_SLEEP_SECONDS:-5}"
-
 case "${AI_ENVIRONMENT}" in
   staging|production) ;;
   *) echo "ERROR: AI_ENVIRONMENT must be staging or production." >&2; exit 1 ;;
@@ -29,11 +27,9 @@ if [[ ! -f deploy/compose.ai-ec2.yml ]]; then
   echo "ERROR: Missing deploy/compose.ai-ec2.yml." >&2
   exit 1
 fi
-
 if [[ -n "${GHCR_READ_TOKEN:-}" ]]; then
   printf '%s' "${GHCR_READ_TOKEN}" | docker login ghcr.io -u "${GHCR_READ_USER:-supportflow-ci}" --password-stdin >/dev/null
 fi
-
 NETWORK="supportflow-ai-${AI_ENVIRONMENT}-network"
 if docker network inspect "${NETWORK}" >/dev/null 2>&1; then
   INTERNAL="$(docker network inspect --format '{{.Internal}}' "${NETWORK}")"
@@ -44,7 +40,6 @@ if docker network inspect "${NETWORK}" >/dev/null 2>&1; then
 else
   docker network create --driver bridge --internal --attachable "${NETWORK}" >/dev/null
 fi
-
 STATE_DIR="${ROOT}/.deploy-state/ai-${AI_ENVIRONMENT}"
 mkdir -p "${STATE_DIR}/releases"
 chmod 700 "${STATE_DIR}"
@@ -52,26 +47,22 @@ CURRENT_IMAGES_ENV="${STATE_DIR}/current-images.env"
 PREVIOUS_IMAGES_ENV="${STATE_DIR}/previous-images.env"
 TARGET_IMAGES_ENV="${STATE_DIR}/releases/$(date -u +%Y%m%dT%H%M%SZ).env"
 umask 077
-
 if [[ -f "${CURRENT_IMAGES_ENV}" ]]; then
   cp "${CURRENT_IMAGES_ENV}" "${PREVIOUS_IMAGES_ENV}"
 fi
-printf 'AI_IMAGE=%s\\n' "${AI_IMAGE}" > "${TARGET_IMAGES_ENV}"
+printf 'AI_IMAGE=%s\n' "${AI_IMAGE}" > "${TARGET_IMAGES_ENV}"
 chmod 600 "${TARGET_IMAGES_ENV}"
-
 compose_cmd() {
   local images_env="$1"
   shift
-  AI_ENVIRONMENT="${AI_ENVIRONMENT}" docker compose --project-name "supportflow-ai-${AI_ENVIRONMENT}" \\
-    --env-file "${AI_ENV_FILE}" --env-file "${images_env}" \\
+  AI_ENVIRONMENT="${AI_ENVIRONMENT}" docker compose --project-name "supportflow-ai-${AI_ENVIRONMENT}" \
+    --env-file "${AI_ENV_FILE}" --env-file "${images_env}" \
     -f deploy/compose.ai-ec2.yml "$@"
 }
-
 CONTAINER="supportflow-ai-${AI_ENVIRONMENT}-ai-service-1"
 echo "===== VALIDATE & PULL AI ${AI_ENVIRONMENT^^} RUNTIME ====="
 compose_cmd "${TARGET_IMAGES_ENV}" config --quiet
 compose_cmd "${TARGET_IMAGES_ENV}" pull
-
 wait_for_ai_health() {
   local attempt status
   for attempt in $(seq 1 "${HEALTH_MAX_ATTEMPTS}"); do
@@ -85,7 +76,6 @@ wait_for_ai_health() {
   done
   return 1
 }
-
 echo "===== DEPLOY AI ${AI_ENVIRONMENT^^} RUNTIME ONLY ====="
 if compose_cmd "${TARGET_IMAGES_ENV}" up -d ai-service && wait_for_ai_health; then
   cp "${TARGET_IMAGES_ENV}" "${CURRENT_IMAGES_ENV}"
@@ -94,7 +84,6 @@ if compose_cmd "${TARGET_IMAGES_ENV}" up -d ai-service && wait_for_ai_health; th
   compose_cmd "${CURRENT_IMAGES_ENV}" ps
   exit 0
 fi
-
 echo "ERROR: AI ${AI_ENVIRONMENT} failed health checks; attempting environment-local rollback." >&2
 compose_cmd "${TARGET_IMAGES_ENV}" logs --tail 80 --no-color ai-service >&2 || true
 if [[ -f "${PREVIOUS_IMAGES_ENV}" ]]; then
