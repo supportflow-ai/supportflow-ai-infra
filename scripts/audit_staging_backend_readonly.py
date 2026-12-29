@@ -249,24 +249,24 @@ SELECT 'APP_ROLE|' || json_build_object(
               WHERE m.rolname = 'servicedesk_app' OR r.rolname = 'servicedesk_app')
         ELSE false END,
     'db_connect', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
-        THEN has_database_privilege('servicedesk_app', current_database(), 'CONNECT') ELSE false END,
+        THEN has_database_privilege('servicedesk_app'::name, current_database()::text, 'CONNECT'::text) ELSE false END,
     'no_db_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
-        THEN NOT has_database_privilege('servicedesk_app', current_database(), 'CREATE') ELSE false END,
+        THEN NOT has_database_privilege('servicedesk_app'::name, current_database()::text, 'CREATE'::text) ELSE false END,
     'no_db_temp', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
-        THEN NOT has_database_privilege('servicedesk_app', current_database(), 'TEMP') ELSE false END,
+        THEN NOT has_database_privilege('servicedesk_app'::name, current_database()::text, 'TEMP'::text) ELSE false END,
     'public_schema_usage', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
-        THEN has_schema_privilege('servicedesk_app', 'public', 'USAGE') ELSE false END,
+        THEN has_schema_privilege('servicedesk_app'::name, 'public'::text, 'USAGE'::text) ELSE false END,
     'no_public_schema_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
-        THEN NOT has_schema_privilege('servicedesk_app', 'public', 'CREATE') ELSE false END,
+        THEN NOT has_schema_privilege('servicedesk_app'::name, 'public'::text, 'CREATE'::text) ELSE false END,
     'object_privileges_checked', to_regclass('public."__EFMigrationsHistory"') IS NOT NULL,
     'history_table_isolated', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL THEN true
         WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN false
         ELSE NOT (
-            has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'SELECT')
-            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'INSERT')
-            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'UPDATE')
-            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'DELETE')
+            has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'SELECT'::text)
+            OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'INSERT'::text)
+            OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'UPDATE'::text)
+            OR has_table_privilege('servicedesk_app'::name, 'public."__EFMigrationsHistory"'::text, 'DELETE'::text)
         ) END,
     'missing_crud_table_count', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
@@ -274,10 +274,10 @@ SELECT 'APP_ROLE|' || json_build_object(
         ELSE (SELECT count(*)::int FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> '__EFMigrationsHistory'
-                AND NOT (has_table_privilege('servicedesk_app', c.oid, 'SELECT')
-                     AND has_table_privilege('servicedesk_app', c.oid, 'INSERT')
-                     AND has_table_privilege('servicedesk_app', c.oid, 'UPDATE')
-                     AND has_table_privilege('servicedesk_app', c.oid, 'DELETE')))
+                AND NOT (has_table_privilege('servicedesk_app'::name, c.oid, 'SELECT'::text)
+                     AND has_table_privilege('servicedesk_app'::name, c.oid, 'INSERT'::text)
+                     AND has_table_privilege('servicedesk_app'::name, c.oid, 'UPDATE'::text)
+                     AND has_table_privilege('servicedesk_app'::name, c.oid, 'DELETE'::text)))
         END,
     'forbidden_table_priv_count', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
@@ -285,9 +285,9 @@ SELECT 'APP_ROLE|' || json_build_object(
         ELSE (SELECT count(*)::int FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> '__EFMigrationsHistory'
-                AND (has_table_privilege('servicedesk_app', c.oid, 'TRUNCATE')
-                  OR has_table_privilege('servicedesk_app', c.oid, 'REFERENCES')
-                  OR has_table_privilege('servicedesk_app', c.oid, 'TRIGGER')))
+                AND (has_table_privilege('servicedesk_app'::name, c.oid, 'TRUNCATE'::text)
+                  OR has_table_privilege('servicedesk_app'::name, c.oid, 'REFERENCES'::text)
+                  OR has_table_privilege('servicedesk_app'::name, c.oid, 'TRIGGER'::text)))
         END,
     'missing_seq_priv_count', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
@@ -295,8 +295,8 @@ SELECT 'APP_ROLE|' || json_build_object(
         ELSE (SELECT count(*)::int FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = 'public' AND c.relkind = 'S'
-                AND NOT (has_sequence_privilege('servicedesk_app', c.oid, 'USAGE')
-                     AND has_sequence_privilege('servicedesk_app', c.oid, 'SELECT')))
+                AND NOT (has_sequence_privilege('servicedesk_app'::name, c.oid, 'USAGE'::text)
+                     AND has_sequence_privilege('servicedesk_app'::name, c.oid, 'SELECT'::text)))
         END,
     'forbidden_seq_update_count', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
@@ -304,7 +304,7 @@ SELECT 'APP_ROLE|' || json_build_object(
         ELSE (SELECT count(*)::int FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
               WHERE n.nspname = 'public' AND c.relkind = 'S'
-                AND has_sequence_privilege('servicedesk_app', c.oid, 'UPDATE'))
+                AND has_sequence_privilege('servicedesk_app'::name, c.oid, 'UPDATE'::text))
         END,
     'missing_fn_execute_count', CASE
         WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
@@ -312,7 +312,7 @@ SELECT 'APP_ROLE|' || json_build_object(
         ELSE (SELECT count(*)::int FROM pg_proc p
               JOIN pg_namespace n ON n.oid = p.pronamespace
               WHERE n.nspname = 'public'
-                AND NOT has_function_privilege('servicedesk_app', p.oid, 'EXECUTE'))
+                AND NOT has_function_privilege('servicedesk_app'::name, p.oid, 'EXECUTE'::text))
         END
 )::text;
 SELECT 'TARGET_TABLES|' || """ + _target_tables_sql_expr() + """;

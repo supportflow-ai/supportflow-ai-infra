@@ -692,6 +692,13 @@ jobs:
               subprocess.run, container=os.environ["PG_CONTAINER"]
           )
           print(json.dumps(db, sort_keys=True))
+          if db["status"] != "ok":
+              diag = subprocess.run(
+                  ["docker", "exec", "-i", os.environ["PG_CONTAINER"], "psql", "--no-psqlrc", "--no-password", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "servicedesk", "-d", "servicedesk"],
+                  input=audit.READ_ONLY_SQL, text=True, capture_output=True, timeout=10,
+              )
+              print("PG17_AUDIT_DIAG_RC:", diag.returncode)
+              print("PG17_AUDIT_DIAG_ERR:", diag.stderr[:1000])
           assert db["status"] == "ok", db
           assert db["readiness_status"] == "ready", db
           assert db["target_table_phase"] == "post_migration", db
