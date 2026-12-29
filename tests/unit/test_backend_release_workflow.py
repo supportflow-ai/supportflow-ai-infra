@@ -160,7 +160,13 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('workflow', command)
         self.assertIn('ARCHIVE="$WORK/payload.tar.gz"', command)
         self.assertIn('aws s3api get-object', command)
-        self.assertIn('if not current.is_file():', payload)
+        self.assertIn('if current.exists():', payload)
+        self.assertIn('first_install = False', payload)
+        self.assertIn('first_install = True', payload)
+        self.assertIn('"baseline": baseline', payload)
+        self.assertIn('"first_install": first_install', payload)
+        self.assertIn('"previous_web": baseline.get("web") if baseline else None', payload)
+        self.assertNotIn('Backend-only deployment requires an existing release with verified Web metadata', payload)
 
     def test_backend_ack_checks_active_ai_runtime_and_web_health(self):
         ack = (ROOT / "scripts/ack_backend_release.py").read_text()

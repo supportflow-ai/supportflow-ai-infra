@@ -115,17 +115,23 @@ base = Path({py(base)})
 state = base / ".deploy-state" / target
 
 current = state / "current.json"
-if not current.is_file():
-    raise SystemExit("Backend-only deployment requires an existing release with verified Web metadata")
-baseline = json.loads(current.read_bytes())
-web = baseline.get("web")
+if current.exists():
+    baseline = json.loads(current.read_bytes())
+    web = baseline.get("web")
+    first_install = False
+else:
+    # First Production installation has no previous Backend/Web release to preserve.
+    # release_host.py independently verifies the target is empty before creating resources.
+    baseline = None
+    web = None
+    first_install = True
 env_file = base / "deploy" / (".env." + target)
 if not env_file.is_file():
     raise SystemExit("Backend environment file is missing")
 approval = {{
     "project": target,
     "baseline": baseline,
-    "first_install": False,
+    "first_install": first_install,
     "schema_compatible": True,
     "sha256": digest,
     "infra_sha": meta["infra_sha"],
@@ -136,7 +142,7 @@ approval = {{
     "workflow": {py(workflow)},
     "run_id": {int(env['RUN_ID'])},
     "run_attempt": {int(env['RUN_ATTEMPT'])},
-    "previous_web": web,
+    "previous_web": baseline.get("web") if baseline else None,
     "web": web,
 }}
 temp = approval_path.with_suffix(".tmp")
