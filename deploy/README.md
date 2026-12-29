@@ -48,9 +48,10 @@ Python smoke kiểm Web, backend readiness qua gateway và đường nội bộ 
 
 | Thành phần | Luồng deploy | Approval |
 |---|---|---|
-| Backend Staging | Dùng promote-existing sau khi đủ bằng chứng của chính ứng viên staging và AI đã tương thích. | Không cần phê duyệt thủ công. |
-| Backend Production | Workflow `.github/workflows/production-deploy.yml`; push `main` chỉ chuẩn bị/kiểm chứng release, deploy thực tế phải dispatch với `confirm_production=DEPLOY-PRODUCTION`. | GitHub Environment `production` phải cấu hình Required reviewers. |
-| AI Service dùng chung | CI chỉ build/publish ứng viên. Deploy runtime bằng workflow `.github/workflows/ai-service-deploy.yml` với release ID cụ thể. | GitHub Environment `production` phải cấu hình Required reviewers. |
+| Backend Staging | Workflow `.github/workflows/staging-backend-deploy.yml`; chỉ triển khai Backend Staging. | Không cần phê duyệt thủ công. |
+| Backend Production | Workflow `.github/workflows/production-backend-deploy.yml`; xác minh Backend SHA/image riêng và deploy qua SSM. | GitHub Environment `production` có Required reviewers. |
+| AI Staging | Candidate `.github/workflows/staging-ai-candidate.yml` → runtime `.github/workflows/staging-ai-runtime-deploy.yml`; chỉ cập nhật AI Staging. | Staging workflow gate riêng. |
+| AI Production | Candidate `.github/workflows/production-ai-candidate.yml` → runtime `.github/workflows/production-ai-runtime-deploy.yml`; chỉ cập nhật AI Production. | GitHub Environment `production` có Required reviewers. |
 
 CI/deploy của mỗi khối chỉ được cập nhật đúng runtime tương ứng. Backend Staging không kéo image AI; Backend Production không kéo image AI; AI Staging không restart Backend hoặc AI Production; AI Production không restart Backend hoặc AI Staging.
 
@@ -113,7 +114,7 @@ Smoke kiểm tra:
 
 Backend adapter hiện gửi Bearer nhưng chưa cấu hình header `X-SupportFlow-Classifier`; do đó luồng phân loại Backend mặc định dùng provider Staging đã cấu hình (ML). Rule vẫn được expose và kiểm thử trực tiếp qua header ở runtime; nếu yêu cầu nghiệp vụ là Backend chọn Rule/ML theo từng use case thì cần thay đổi riêng ở repo Backend trước khi tuyên bố luồng đó đã được tích hợp.
 
-Production non-regression phải đối chiếu trước/sau: image digest của Production API/Worker, env hash không chứa giá trị secret, network membership chỉ còn `supportflow-production-ai-network` cho AI, endpoint và bearer identity giữ nguyên; Production containers và shared runtime không được recreate. Chỉ sau khi các đối chiếu này cùng smoke Staging đạt mới ghi nhận tách môi trường hoàn tất.
+Production non-regression phải đối chiếu trước/sau: image digest của Production API/Worker, env hash không chứa giá trị secret, network membership chỉ còn `supportflow-production-ai-network` cho AI Production, endpoint và bearer identity giữ nguyên; Backend Production và AI Production containers không được recreate khi deploy Staging. Chỉ sau khi các đối chiếu này cùng smoke Staging đạt mới ghi nhận tách môi trường hoàn tất.
 
 **Release gate hiện tại vẫn khóa deploy** theo [P0 candidate gate](P0-candidate.md). Các lệnh trên là runbook cho sau khi gate được mở; không dùng thay thế hoặc bypass xác minh runtime, staging receipt, ACK và candidate evidence.
 
