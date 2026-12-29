@@ -63,9 +63,13 @@ class R2BackupScriptTests(unittest.TestCase):
         self.assertIn('[[ "$USER_TABLE_COUNT" == "0" ]]', self.restore)
 
     def test_restore_verifies_both_hashes_before_any_database_write(self):
+        source_check = self.restore.index('${RESTORE_POSTGRES_DB,,}" == "${SOURCE_DATABASE,,}')
+        archive_download = self.restore.index('--key "$ARCHIVE_KEY" "$ENCRYPTED_FILE"')
         plain_check = self.restore.index("ACTUAL_PLAIN_SHA")
         empty_check = self.restore.index("USER_TABLE_COUNT")
         restore_call = self.restore.index('pg_restore -U "$RESTORE_POSTGRES_USER" -d "$RESTORE_POSTGRES_DB"')
+        self.assertLess(source_check, archive_download)
+        self.assertLess(archive_download, plain_check)
         self.assertLess(plain_check, empty_check)
         self.assertLess(empty_check, restore_call)
         self.assertIn("--single-transaction --exit-on-error --no-owner --no-privileges", self.restore)
@@ -333,6 +337,64 @@ PY
             self.assertEqual(ok_restore.returncode, 0, ok_restore.stderr)
             self.assertEqual(restored_out.read_bytes(), binary_dump)
             self.assertNotIn("exec -T", docker_log.read_text(encoding="utf-8"))
+
+            # 5. Source DB matching manifest database MUST be refused even with valid restore_ prefix.
+            src_prefixed_env = {**base_env, "POSTGRES_DB": "restore_source", "BACKUP_ID": "test-src-prefixed"}
+            ok_src_bk = subprocess.run(
+                ["bash", str(ROOT / "scripts/backup_postgres_r2.sh")],
+                env=src_prefixed_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok_src_bk.returncode, 0, ok_src_bk.stderr)
+            src_manifest_key = "postgres/restore_source/test-src-prefixed.dump.age.manifest.json"
+            for bad_target in ("restore_source", "restore_Source"):
+                with self.subTest(same_as_source=bad_target):
+                    (state_dir / "psql_calls").unlink(missing_ok=True)
+                    restored_out.unlink(missing_ok=True)
+                    docker_log.write_text("", encoding="utf-8")
+                    proc = run_script(
+                        "restore_postgres_r2_disposable.sh",
+                        {**restore_env, "BACKUP_MANIFEST_KEY": src_manifest_key, "RESTORE_POSTGRES_DB": bad_target},
+                    )
+                    self.assertNotEqual(proc.returncode, 0, bad_target)
+                    self.assertIn("matches source database from manifest", proc.stderr, bad_target)
+                    self.assertFalse(restored_out.exists(), bad_target)
+                    self.assertEqual(docker_log.read_text(encoding="utf-8"), "", bad_target)
+
+            # 6. Malformed or missing manifest database metadata MUST be refused before any DB call.
+            valid_manifest = json.loads(
+                (store_dir / "fake-backup-bucket" / src_manifest_key).read_text(encoding="utf-8")
+            )
+            for label, mut in (
+                ("missing_database", lambda m: m.pop("database", None)),
+                ("empty_database", lambda m: m.__setitem__("database", "")),
+                ("nonstring_database", lambda m: m.__setitem__("database", 123)),
+                ("ambiguous_database", lambda m: m.__setitem__("database", "restore_a;drop")),
+                ("bool_size", lambda m: m["plaintext"].__setitem__("sizeBytes", True)),
+            ):
+                with self.subTest(bad_manifest=label):
+                    bad_m = json.loads(json.dumps(valid_manifest))
+                    mut(bad_m)
+                    bad_key = f"postgres/restore_source/{label}.dump.age.manifest.json"
+                    (store_dir / "fake-backup-bucket" / bad_key).write_text(json.dumps(bad_m), encoding="utf-8")
+                    docker_log.write_text("", encoding="utf-8")
+                    restored_out.unlink(missing_ok=True)
+                    proc = run_script(
+                        "restore_postgres_r2_disposable.sh",
+                        {**restore_env, "BACKUP_MANIFEST_KEY": bad_key, "RESTORE_POSTGRES_DB": "restore_target_ci"},
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertFalse(restored_out.exists(), label)
+                    self.assertEqual(docker_log.read_text(encoding="utf-8"), "", label)
+
+            # 7. Positive control: restore_source backup restores cleanly into a DIFFERENT empty DB.
+            (state_dir / "psql_calls").unlink(missing_ok=True)
+            restored_out.unlink(missing_ok=True)
+            ok_diff_target = run_script(
+                "restore_postgres_r2_disposable.sh",
+                {**restore_env, "BACKUP_MANIFEST_KEY": src_manifest_key, "RESTORE_POSTGRES_DB": "restore_target_ci"},
+            )
+            self.assertEqual(ok_diff_target.returncode, 0, ok_diff_target.stderr)
+            self.assertEqual(restored_out.read_bytes(), binary_dump)
 
 
 if __name__ == "__main__":
