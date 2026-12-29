@@ -1,6 +1,5 @@
-# One shared AI runtime on the Backend EC2 host.
-# The runtime is reachable only from Backend containers attached to supportflow-ai-network.
-name: supportflow-ai-runtime
+# One isolated AI runtime per environment on the shared EC2 host.
+name: supportflow-ai-${AI_ENVIRONMENT:?Set AI_ENVIRONMENT to staging or production}
 services:
   ai-service:
     image: ${AI_IMAGE:?Set immutable AI_IMAGE from an approved release}
@@ -14,10 +13,9 @@ services:
     cap_drop:
       - ALL
     environment:
-      SUPPORTFLOW_AI_ENVIRONMENT: production
+      SUPPORTFLOW_AI_ENVIRONMENT: ${AI_ENVIRONMENT:?Set AI_ENVIRONMENT}
       SUPPORTFLOW_AI_AUTH_ENABLED: "true"
-      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_STAGING_S2S_TOKEN:?Set the Staging S2S token}
-      SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN: ${AI_PRODUCTION_S2S_TOKEN:?Set the Production S2S token}
+      SUPPORTFLOW_AI_SERVICE_TOKEN: ${AI_S2S_BEARER_TOKEN:?Set environment-specific AI S2S token}
       SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${AI_CLASSIFIER_PROVIDER:-rule}
       SUPPORTFLOW_AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-local-e5}
       SUPPORTFLOW_AI_EMBEDDING_CACHE_DIR: /opt/models
@@ -32,7 +30,9 @@ services:
       retries: 5
       start_period: 180s
     networks:
-      - ai-runtime
+      ai-runtime:
+        aliases:
+          - ai-service
     logging:
       driver: json-file
       options:
@@ -42,4 +42,4 @@ services:
 networks:
   ai-runtime:
     external: true
-    name: supportflow-ai-network
+    name: supportflow-ai-${AI_ENVIRONMENT}-network
