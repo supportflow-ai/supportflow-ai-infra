@@ -2,6 +2,7 @@
 """Collect filtered staging Backend/AI/PostgreSQL audit metadata without writes."""
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -26,6 +27,14 @@ API_1_CONTAINER = "supportflow-staging-api-1-1"
 API_2_CONTAINER = "supportflow-staging-api-2-1"
 CLAMAV_CONTAINER = "supportflow-staging-clamav-1"
 POOL_FILE = Path("/var/lib/supportflow/pools/staging.inc")
+GATEWAY_POOLS_HOST_DIR = "/var/lib/supportflow/pools"
+GATEWAY_AVAILABILITY_HOST_DIR = "/var/lib/supportflow/availability"
+WORKER_CONTAINER = "supportflow-staging-worker-1"
+BACKEND_COMPOSE_PROJECT = "supportflow-staging"
+CONNECTION_STRING_KEYS = (
+    "APP_DATABASE_CONNECTION_STRING",
+    "MIGRATOR_DATABASE_CONNECTION_STRING",
+)
 POSTGRES_CONTAINER = "supportflow-staging-postgres-1"
 POSTGRES_VOLUME = "supportflow-staging-postgres-data"
 POSTGRES_DESTINATION = "/var/lib/postgresql/data"
@@ -66,6 +75,7 @@ STAGING_REQUIRED_ENV_KEYS = (
     "ASPNETCORE_ENVIRONMENT",
     "DOTNET_ENVIRONMENT",
 )
+KNOWN_ENV_KEYS = frozenset(REQUIRED_COMPOSE_ENV_KEYS) | frozenset(STAGING_REQUIRED_ENV_KEYS)
 # Exact [Migration("...")] IDs for ApplicationDbContext at ai-it-service-desk@7d942217.
 EXPECTED_MIGRATIONS = (
     "20260918143000_AddTicketTable",
@@ -908,7 +918,69 @@ def _audit_database(runner, container=POSTGRES_CONTAINER):
     return _audit_database_with_context(runner, container=container)[0]
 
 
-def _audit_deploy_env(base):
+def _parse_compose_env_assignment(raw_line):
+    if any(ord(ch) < 32 and ch != "\t" for ch in raw_line):
+        return None
+    if raw_line.startswith("\ufeff"):
+        return None
+    stripped = raw_line.strip()
+    eq_idx = stripped.find("=")
+    col_idx = stripped.find(":")
+    if eq_idx != -1 and (col_idx == -1 or eq_idx < col_idx):
+        key = stripped[:eq_idx].strip()
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            return key, stripped[eq_idx + 1:].strip(), "equals"
+        return None
+    if col_idx != -1:
+        key = stripped[:col_idx].strip()
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            return key, stripped[col_idx + 1:].strip(), "colon"
+        return None
+    return None
+
+
+def _classify_malformed_env_line(raw_line):
+    if any(ord(ch) < 32 and ch != "\t" for ch in raw_line):
+        return "control_character"
+    if raw_line.startswith("\ufeff"):
+        return "utf8_bom_prefix"
+    stripped = raw_line.strip()
+    if stripped.startswith("export ") and "=" in stripped[7:]:
+        key = stripped[7:].split("=", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            return "export_prefix"
+        return "invalid_key_syntax"
+    # Check valid KEY=val (e.g. lowercase key with URL colon in value) before colon syntax.
+    if "=" in stripped:
+        eq_key = stripped.split("=", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", eq_key):
+            return "lowercase_or_mixed_key"
+    # Check Compose YAML-like VAR: value before rejecting '=' inside connection-string values.
+    if ":" in stripped:
+        colon_key = stripped.split(":", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", colon_key):
+            return "yaml_colon_syntax"
+        if re.fullmatch(r"[A-Za-z0-9_.-]+", colon_key) and (": " in stripped or stripped.endswith(":")):
+            return "invalid_key_syntax"
+    if "=" not in stripped:
+        return "missing_equals"
+    return "invalid_key_syntax"
+
+
+def _strip_matching_quotes(value):
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _all_bytes_equal(items):
+    if len(items) <= 1:
+        return True
+    first = items[0]
+    return all(hmac.compare_digest(first, other) for other in items[1:])
+
+
+def _audit_deploy_env_with_context(base):
     env_path = base / DEPLOY_ENV_FILE.relative_to(BASE)
     legacy_path = base / LEGACY_DOTENV_FILE.relative_to(BASE)
     raw, read_status = _read_state(env_path)
@@ -923,27 +995,51 @@ def _audit_deploy_env(base):
                 "legacy_dotenv_present": legacy_present,
             },
             None,
+            None,
         )
 
     values = {}
+    occurrences = {}
     duplicates = set()
     malformed = 0
+    malformed_classes = {}
+    colon_syntax_count = 0
     for line in raw.decode("utf-8", "replace").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if "=" not in stripped:
+        parsed = _parse_compose_env_assignment(line)
+        if parsed is None:
             malformed += 1
+            cls = _classify_malformed_env_line(line)
+            malformed_classes[cls] = malformed_classes.get(cls, 0) + 1
             continue
-        key, value = stripped.split("=", 1)
-        key = key.strip()
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
-            malformed += 1
-            continue
+        key, clean_val, syntax = parsed
+        if syntax == "colon":
+            colon_syntax_count += 1
         if key in values:
             duplicates.add(key)
-        values[key] = value.strip()
+        values[key] = _strip_matching_quotes(clean_val)
+        occurrences.setdefault(key, []).append(clean_val)
 
+    duplicate_key_status = {}
+    for key in sorted(duplicates):
+        if key not in KNOWN_ENV_KEYS:
+            continue
+        raw_items = occurrences[key]
+        raw_bytes = [item.encode("utf-8") for item in raw_items]
+        unquoted_bytes = [_strip_matching_quotes(item).encode("utf-8") for item in raw_items]
+        duplicate_key_status[key] = {
+            "occurrence_count": len(raw_items),
+            "all_identical": _all_bytes_equal(raw_bytes),
+            "all_identical_unquoted": _all_bytes_equal(unquoted_bytes),
+            "has_empty_occurrence": any(not _strip_matching_quotes(item) for item in raw_items),
+        }
+
+    compose_syntax_likely = sum(
+        malformed_classes.get(cls, 0)
+        for cls in ("export_prefix", "utf8_bom_prefix", "lowercase_or_mixed_key", "yaml_colon_syntax")
+    )
     missing_required = sorted(k for k in REQUIRED_COMPOSE_ENV_KEYS if k not in values)
     empty_required = sorted(
         k for k in REQUIRED_COMPOSE_ENV_KEYS if k in values and not values[k]
@@ -958,6 +1054,12 @@ def _audit_deploy_env(base):
         status = "incomplete"
     else:
         status = "ok"
+    env_context = {
+        "connection_occurrences": {
+            key: list(occurrences.get(key, ()))
+            for key in CONNECTION_STRING_KEYS
+        }
+    }
     return (
         {
             "status": status,
@@ -970,14 +1072,445 @@ def _audit_deploy_env(base):
             "missing_staging_keys": missing_staging,
             "empty_staging_keys": empty_staging,
             "duplicate_keys": sorted(duplicates),
+            "duplicate_key_status": duplicate_key_status,
+            "colon_syntax_key_count": colon_syntax_count,
             "malformed_line_count": malformed,
+            "malformed_line_classes": dict(sorted(malformed_classes.items())),
+            "malformed_compose_syntax_likely_count": compose_syntax_likely,
             "legacy_dotenv_present": legacy_present,
         },
         values,
+        env_context,
     )
 
 
-def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
+def _audit_deploy_env(base):
+    report, values, _ = _audit_deploy_env_with_context(base)
+    return report, values
+
+
+def _classify_ingress_offset(ip_text, expected_ip, subnet, upper_range):
+    if not ip_text:
+        return "unattached"
+    try:
+        addr = ipaddress.IPv4Address(ip_text)
+    except ValueError:
+        return "invalid_ip"
+    if str(addr) == expected_ip:
+        return "expected_offset"
+    if addr in upper_range:
+        return "dynamic_upper_half"
+    if addr in subnet:
+        return "other_lower_half"
+    return "outside_subnet"
+
+
+def _classify_mount_status(mounts, destination, expected_source):
+    matches = [m for m in mounts if m.get("Destination") == destination]
+    if not matches:
+        return "missing"
+    if len(matches) != 1:
+        return "ambiguous"
+    entry = matches[0]
+    source = entry.get("Source")
+    rw = entry.get("RW")
+    if not isinstance(source, str) or not isinstance(rw, bool):
+        return "unavailable"
+    if source == expected_source:
+        return "contract_ro" if not rw else "contract_rw"
+    return "other_host_path_ro" if not rw else "other_host_path_rw"
+
+
+def _classify_pool_contents(text, expected_api_ips):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return "invalid", False, set()
+    if lines == ["server 127.0.0.1:1;"]:
+        return "placeholder_closed", False, set()
+    parsed_ips = []
+    has_dns = False
+    for line in lines:
+        match = re.fullmatch(r"server\s+([^\s:;]+):([0-9]{1,5});", line)
+        if not match:
+            return "invalid", False, set()
+        host = match.group(1)
+        port = match.group(2)
+        if port != "8080":
+            return "mismatch", False, set()
+        try:
+            ipaddress.IPv4Address(host)
+            parsed_ips.append(host)
+        except ValueError:
+            has_dns = True
+    if has_dns:
+        return "dns_upstream_entry", False, set()
+    matches = parsed_ips == list(expected_api_ips)
+    return ("matches_expected" if matches else "mismatch"), matches, set(parsed_ips)
+
+
+def _strip_nginx_comments(config_text):
+    out = []
+    in_quote = None
+    escaped = False
+    i = 0
+    n = len(config_text)
+    while i < n:
+        ch = config_text[i]
+        if in_quote:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            i += 1
+        elif ch in ("'", '"'):
+            in_quote = ch
+            out.append(ch)
+            i += 1
+        elif ch == "#":
+            while i < n and config_text[i] != "\n":
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _iter_nginx_blocks(text, target_keywords):
+    # Brace-depth parser handling arbitrary nesting (http -> server -> location -> if).
+    cleaned = _strip_nginx_comments(text)
+    n = len(cleaned)
+    i = 0
+    in_quote = None
+    escaped = False
+    stack = []  # list of (header, start_idx, is_match)
+    header_start = 0
+    while i < n:
+        ch = cleaned[i]
+        if in_quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            header_start = i + 1
+            i += 1
+            continue
+        if ch == "{":
+            header = cleaned[header_start:i].strip()
+            keyword = header.split(None, 1)[0] if header else ""
+            parent_ok = (not stack) or all(item[0].split(None, 1)[0] == "http" for item in stack)
+            is_match = parent_ok and keyword in target_keywords
+            stack.append((header, i + 1, is_match))
+            header_start = i + 1
+            i += 1
+            continue
+        if ch == "}":
+            if stack:
+                header, body_start, is_match = stack.pop()
+                if is_match:
+                    yield header, cleaned[body_start:i]
+            header_start = i + 1
+            i += 1
+            continue
+        i += 1
+
+
+def _classify_nginx_staging_config(config_text):
+    # Parse in memory only; return fixed enums, never raw config, paths, hostnames, or IPs.
+    blocks = []
+    upstream_names = set()
+    staging_servers = []
+    for header, body in _iter_nginx_blocks(config_text, {"upstream", "server"}):
+        parts = header.split()
+        if len(parts) >= 2 and parts[0] == "upstream":
+            name = parts[1]
+            upstream_names.add(name)
+            if name == "staging_api":
+                blocks.append(body)
+        elif parts and parts[0] == "server":
+            for match in re.finditer(r"(?:^|[;\s])server_name\s+([^;]+);", body):
+                tokens = match.group(1).split()
+                if any(tok.startswith("api-staging.") for tok in tokens):
+                    staging_servers.append(body)
+                    break
+
+    if not blocks:
+        upstream_mode = "missing_upstream"
+    elif len(blocks) > 1:
+        upstream_mode = "ambiguous"
+    else:
+        body = blocks[0]
+        includes = [
+            _strip_matching_quotes(p)
+            for p in re.findall(r"(?:^|[;\s])include\s+([^;\s]+)\s*;", body)
+        ]
+        servers = re.findall(r"(?:^|[;\s])server\s+([^;\s:]+)(?::[0-9]+)?[^;]*;", body)
+        if includes and servers:
+            upstream_mode = "ambiguous"
+        elif includes:
+            if includes == ["/etc/nginx/pools/staging.inc"]:
+                upstream_mode = "pool_include_contract"
+            else:
+                upstream_mode = "pool_include_other"
+        elif servers:
+            ip_count = 0
+            dns_count = 0
+            for host in servers:
+                try:
+                    ipaddress.IPv4Address(host)
+                    ip_count += 1
+                except ValueError:
+                    dns_count += 1
+            if ip_count and dns_count:
+                upstream_mode = "ambiguous"
+            elif dns_count:
+                upstream_mode = "dns_upstream"
+            else:
+                upstream_mode = "static_ip_upstream"
+        else:
+            upstream_mode = "ambiguous"
+
+    proxy_targets = []
+    for server_block in staging_servers:
+        proxy_targets.extend(
+            re.findall(r"(?:^|[;\s])proxy_pass\s+https?://([^/;\s]+)", server_block)
+        )
+    if not proxy_targets:
+        proxy_mode = "missing"
+    elif len(set(proxy_targets)) > 1:
+        proxy_mode = "ambiguous"
+    else:
+        target = proxy_targets[0]
+        if target == "staging_api":
+            proxy_mode = "upstream_staging_api"
+        elif target in upstream_names:
+            proxy_mode = "wrong_upstream_alias"
+        else:
+            try:
+                ipaddress.IPv4Address(target.split(":", 1)[0])
+                proxy_mode = "direct_ip"
+            except ValueError:
+                proxy_mode = "direct_dns"
+    return upstream_mode, proxy_mode
+
+
+def _match_live_db_conn(container_env_list, app_occurrences):
+    if not app_occurrences:
+        return {"status": "no_env_occurrence", "matched_any": False, "matched_count": 0}
+    live_conn = None
+    for item in container_env_list or ():
+        if isinstance(item, str) and item.startswith("Database__ConnectionString="):
+            live_conn = item.split("=", 1)[1]
+            break
+    if live_conn is None:
+        return {"status": "missing_in_container", "matched_any": False, "matched_count": 0}
+    live_bytes = live_conn.encode("utf-8")
+    matched = sum(
+        1
+        for occ in app_occurrences
+        if hmac.compare_digest(live_bytes, _strip_matching_quotes(occ).encode("utf-8"))
+        or hmac.compare_digest(live_bytes, occ.encode("utf-8"))
+    )
+    return {
+        "status": "matched" if matched else "mismatch",
+        "matched_any": matched > 0,
+        "matched_count": matched,
+    }
+
+
+def _audit_gateway_and_apis(
+    runner,
+    subnet,
+    upper_range,
+    expected_api_1,
+    expected_api_2,
+    owners,
+    app_occurrences,
+):
+    gw_raw, gw_error = _call(["docker", "inspect", GATEWAY_CONTAINER], runner)
+    if gw_error:
+        gateway_diag = {
+            "container_status": gw_error,
+            "pools_mount_status": "unavailable",
+            "availability_mount_status": "unavailable",
+            "ready_flag_status": "unavailable",
+            "pool_file_status": "unavailable",
+            "pool_matches_expected": False,
+            "upstream_mode": "unavailable",
+            "staging_proxy_mode": "unavailable",
+        }
+        gw_pool_ips = set()
+    else:
+        gw_pool_ips = set()
+        try:
+            gw_obj = json.loads(gw_raw)[0]
+            gw_state = ((gw_obj.get("State") or {}).get("Status")) or "unknown"
+            if gw_state not in {
+                "created", "running", "paused", "restarting", "removing", "exited", "dead"
+            }:
+                gw_state = "unknown"
+            gw_mounts = gw_obj.get("Mounts") or []
+            pools_mount = _classify_mount_status(
+                gw_mounts, "/etc/nginx/pools", GATEWAY_POOLS_HOST_DIR
+            )
+            avail_mount = _classify_mount_status(
+                gw_mounts, "/etc/nginx/availability", GATEWAY_AVAILABILITY_HOST_DIR
+            )
+        except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
+            gw_state = "invalid_metadata"
+            pools_mount = "unavailable"
+            avail_mount = "unavailable"
+
+        ready_flag = "unavailable"
+        gw_pool_status = "unavailable"
+        gw_pool_matches = False
+        upstream_mode = "unavailable"
+        proxy_mode = "unavailable"
+        if gw_state == "running":
+            flag_out, flag_err = _call(
+                [
+                    "docker", "exec", GATEWAY_CONTAINER, "sh", "-c",
+                    "if [ -f /etc/nginx/availability/staging.ready ]; then echo PRESENT; else echo MISSING; fi",
+                ],
+                runner,
+            )
+            if not flag_err and flag_out in ("PRESENT", "MISSING"):
+                ready_flag = "present" if flag_out == "PRESENT" else "missing"
+
+            pool_out, pool_err = _call(
+                [
+                    "docker", "exec", GATEWAY_CONTAINER, "sh", "-c",
+                    "if [ -f /etc/nginx/pools/staging.inc ]; then cat /etc/nginx/pools/staging.inc; else echo __MISSING__; fi",
+                ],
+                runner,
+            )
+            if not pool_err:
+                if pool_out == "__MISSING__":
+                    gw_pool_status = "missing"
+                elif len(pool_out) > 16384:
+                    gw_pool_status = "invalid"
+                else:
+                    gw_pool_status, gw_pool_matches, gw_pool_ips = _classify_pool_contents(
+                        pool_out, (expected_api_1, expected_api_2)
+                    )
+
+            nginx_out, nginx_err = _call(
+                ["docker", "exec", GATEWAY_CONTAINER, "nginx", "-T"],
+                runner,
+                timeout=10,
+            )
+            if not nginx_err and nginx_out:
+                upstream_mode, proxy_mode = _classify_nginx_staging_config(nginx_out)
+
+        gateway_diag = {
+            "container_status": gw_state,
+            "pools_mount_status": pools_mount,
+            "availability_mount_status": avail_mount,
+            "ready_flag_status": ready_flag,
+            "pool_file_status": gw_pool_status,
+            "pool_matches_expected": gw_pool_matches,
+            "upstream_mode": upstream_mode,
+            "staging_proxy_mode": proxy_mode,
+        }
+
+    api_diagnostics = {}
+    app_conn_matches = {}
+    for label, container_name, service_name, expected_ip in (
+        ("api_1", API_1_CONTAINER, "api-1", expected_api_1),
+        ("api_2", API_2_CONTAINER, "api-2", expected_api_2),
+    ):
+        raw_c, c_err = _call(["docker", "inspect", container_name], runner)
+        if c_err:
+            api_diagnostics[label] = {
+                "container_status": c_err,
+                "compose_labels_match": False,
+                "ingress_offset_status": "unattached",
+                "owner_matches_container": owners.get(expected_ip) == container_name,
+                "matches_gateway_pool_entry": False,
+            }
+            app_conn_matches[label] = {
+                "status": "unavailable",
+                "matched_any": False,
+                "matched_count": 0,
+            }
+            continue
+        try:
+            c_obj = json.loads(raw_c)[0]
+            c_state = ((c_obj.get("State") or {}).get("Status")) or "unknown"
+            if c_state not in {
+                "created", "running", "paused", "restarting", "removing", "exited", "dead"
+            }:
+                c_state = "unknown"
+            cfg = c_obj.get("Config") or {}
+            labels = cfg.get("Labels") or {}
+            labels_ok = (
+                labels.get("com.docker.compose.project") == BACKEND_COMPOSE_PROJECT
+                and labels.get("com.docker.compose.service") == service_name
+            )
+            net_entry = ((c_obj.get("NetworkSettings") or {}).get("Networks") or {}).get(
+                INGRESS_NETWORK
+            )
+            ip_addr = (net_entry or {}).get("IPAddress") or ""
+            offset_status = _classify_ingress_offset(
+                ip_addr, expected_ip, subnet, upper_range
+            )
+            api_diagnostics[label] = {
+                "container_status": c_state,
+                "compose_labels_match": labels_ok,
+                "ingress_offset_status": offset_status,
+                "owner_matches_container": owners.get(expected_ip) == container_name,
+                "matches_gateway_pool_entry": bool(ip_addr) and ip_addr in gw_pool_ips,
+            }
+            app_conn_matches[label] = _match_live_db_conn(cfg.get("Env"), app_occurrences)
+        except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
+            api_diagnostics[label] = {
+                "container_status": "invalid_metadata",
+                "compose_labels_match": False,
+                "ingress_offset_status": "invalid_ip",
+                "owner_matches_container": False,
+                "matches_gateway_pool_entry": False,
+            }
+            app_conn_matches[label] = {
+                "status": "unavailable",
+                "matched_any": False,
+                "matched_count": 0,
+            }
+
+    raw_w, w_err = _call(["docker", "inspect", WORKER_CONTAINER], runner)
+    if w_err:
+        app_conn_matches["worker"] = {
+            "status": "unavailable",
+            "matched_any": False,
+            "matched_count": 0,
+        }
+    else:
+        try:
+            w_cfg = json.loads(raw_w)[0].get("Config") or {}
+            app_conn_matches["worker"] = _match_live_db_conn(
+                w_cfg.get("Env"), app_occurrences
+            )
+        except (json.JSONDecodeError, IndexError, TypeError, AttributeError):
+            app_conn_matches["worker"] = {
+                "status": "unavailable",
+                "matched_any": False,
+                "matched_count": 0,
+            }
+
+    return gateway_diag, api_diagnostics, app_conn_matches
+
+
+def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE, env_context=None):
     raw_net, net_error = _call(
         ["docker", "network", "inspect", INGRESS_NETWORK],
         runner,
@@ -996,9 +1529,10 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
     try:
         subnet = ipaddress.ip_network(ipam[0]["Subnet"])
         ip_range = ipam[0].get("IPRange")
-    except (KeyError, ValueError, TypeError):
+        upper_range = list(subnet.subnets())[1]
+    except (KeyError, ValueError, TypeError, IndexError):
         return {"status": "invalid_network_metadata", "evidence_status": "partial"}
-    if subnet.version != 4 or subnet.prefixlen != 28 or ip_range != str(list(subnet.subnets())[1]):
+    if subnet.version != 4 or subnet.prefixlen != 28 or ip_range != str(upper_range):
         return {
             "status": "invalid_ipam",
             "evidence_status": "complete",
@@ -1008,12 +1542,28 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
     expected_api_1 = str(subnet[3])
     expected_api_2 = str(subnet[4])
     owners = {}
+    duplicate_ip_owner = False
+    unexpected_containers = 0
+    expected_names = {GATEWAY_CONTAINER, API_1_CONTAINER, API_2_CONTAINER}
     for entry in (net.get("Containers") or {}).values():
         addr = (entry.get("IPv4Address") or "").split("/", 1)[0]
         name = entry.get("Name")
+        if name and name not in expected_names:
+            unexpected_containers += 1
         if addr and name:
+            if addr in owners and owners[addr] != name:
+                duplicate_ip_owner = True
             owners[addr] = name
     by_name = {name: ip for ip, name in owners.items()}
+
+    expected_ip_conflict = any(
+        owners.get(ip) is not None and owners.get(ip) != cname
+        for ip, cname in (
+            (expected_gateway, GATEWAY_CONTAINER),
+            (expected_api_1, API_1_CONTAINER),
+            (expected_api_2, API_2_CONTAINER),
+        )
+    )
 
     live_gateway = by_name.get(GATEWAY_CONTAINER)
     live_api_1 = by_name.get(API_1_CONTAINER)
@@ -1048,6 +1598,21 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
         if pool_valid:
             pool_ips = parsed_ips
 
+    app_occurrences = (
+        (env_context or {}).get("connection_occurrences", {}).get(
+            "APP_DATABASE_CONNECTION_STRING", ()
+        )
+    )
+    gateway_diag, api_diagnostics, app_conn_matches = _audit_gateway_and_apis(
+        runner,
+        subnet,
+        upper_range,
+        expected_api_1,
+        expected_api_2,
+        owners,
+        app_occurrences,
+    )
+
     gateway_matches = live_gateway == expected_gateway
     api_1_matches = live_api_1 == expected_api_1
     api_2_matches = live_api_2 == expected_api_2
@@ -1066,6 +1631,32 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
         and live_clamav_source is not None
         and env_values.get("CLAMAV_CONFIG_PATH") == live_clamav_source
     )
+    gateway_contract_ok = (
+        gateway_diag["container_status"] == "running"
+        and gateway_diag["pools_mount_status"] == "contract_ro"
+        and gateway_diag["availability_mount_status"] == "contract_ro"
+        and gateway_diag["ready_flag_status"] == "present"
+        and gateway_diag["pool_file_status"] == "matches_expected"
+        and gateway_diag["pool_matches_expected"] is True
+        and gateway_diag["upstream_mode"] == "pool_include_contract"
+        and gateway_diag["staging_proxy_mode"] == "upstream_staging_api"
+    )
+    api_replicas_contract_ok = all(
+        api_diagnostics[label]["container_status"] == "running"
+        and api_diagnostics[label]["compose_labels_match"] is True
+        and api_diagnostics[label]["ingress_offset_status"] == "expected_offset"
+        and api_diagnostics[label]["owner_matches_container"] is True
+        and api_diagnostics[label]["matches_gateway_pool_entry"] is True
+        for label in ("api_1", "api_2")
+    )
+    gateway_evidence_complete = (
+        gateway_diag["pools_mount_status"] != "unavailable"
+        and gateway_diag["availability_mount_status"] != "unavailable"
+        and gateway_diag["ready_flag_status"] != "unavailable"
+        and gateway_diag["pool_file_status"] != "unavailable"
+        and gateway_diag["upstream_mode"] != "unavailable"
+        and gateway_diag["staging_proxy_mode"] != "unavailable"
+    )
     all_ok = (
         gateway_matches
         and api_1_matches
@@ -1075,8 +1666,26 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
         and env_api_1_matches
         and env_api_2_matches
         and env_clamav_matches
+        and not expected_ip_conflict
+        and not duplicate_ip_owner
+        and gateway_contract_ok
+        and api_replicas_contract_ok
     )
-    evidence_complete = pool_ips is not None and live_clamav_source is not None
+    valid_container_states = {
+        "created", "running", "paused", "restarting", "removing", "exited", "dead"
+    }
+    api_replicas_evidence_complete = all(
+        api_diagnostics[label]["container_status"] in valid_container_states
+        for label in ("api_1", "api_2")
+    )
+    worker_evidence_complete = app_conn_matches["worker"]["status"] != "unavailable"
+    evidence_complete = (
+        pool_ips is not None
+        and live_clamav_source is not None
+        and gateway_evidence_complete
+        and api_replicas_evidence_complete
+        and worker_evidence_complete
+    )
     return {
         "status": "ok" if all_ok else "mismatch",
         "evidence_status": "complete" if evidence_complete else "partial",
@@ -1089,6 +1698,14 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
         "env_api_1_matches_live": env_api_1_matches,
         "env_api_2_matches_live": env_api_2_matches,
         "env_clamav_config_matches_live": env_clamav_matches,
+        "expected_ip_conflict": expected_ip_conflict,
+        "duplicate_ip_owner": duplicate_ip_owner,
+        "unexpected_container_count": unexpected_containers,
+        "gateway_contract_ok": gateway_contract_ok,
+        "api_replicas_contract_ok": api_replicas_contract_ok,
+        "gateway": gateway_diag,
+        "api_replicas": api_diagnostics,
+        "app_db_conn_matches_live": app_conn_matches,
     }
 
 
@@ -1263,7 +1880,7 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
     ai = _audit_ai(base, runner)
     postgres_volume = _audit_postgres_volume(runner)
     database, audit_db_name = _audit_database_with_context(runner)
-    deploy_env, env_values = _audit_deploy_env(base)
+    deploy_env, env_values, env_context = _audit_deploy_env_with_context(base)
     if database.get("query_status") != "ok":
         migrator_connection = {
             "status": "not_run",
@@ -1284,7 +1901,9 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
         migrator_connection = _audit_migrator_connection(
             runner, env_values, expected_database=audit_db_name
         )
-    ingress_network = _audit_ingress_network(runner, env_values, pool_file=pool_file)
+    ingress_network = _audit_ingress_network(
+        runner, env_values, pool_file=pool_file, env_context=env_context
+    )
     evidence_complete = all(
         component.get("evidence_status") == "complete"
         for component in (
@@ -1297,7 +1916,8 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
         )
     )
     readiness = (
-        ai.get("status") == "ok"
+        evidence_complete
+        and ai.get("status") == "ok"
         and postgres_volume.get("status") == "ok"
         and postgres_volume.get("mount_status") == "ok"
         and database.get("readiness_status") == "ready"
