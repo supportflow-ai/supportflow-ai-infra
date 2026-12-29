@@ -17,6 +17,20 @@ class HostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate Staging dispatch'):
             h.require_new_backend_source('staging', previous, candidate)
 
+    def test_legacy_adopted_baseline_allows_first_backend_sha_then_blocks_rerun(self):
+        source = 'a' * 40
+        images = {
+            'servicedesk-api': 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'b' * 64,
+            'servicedesk-worker': 'ghcr.io/supportflow-ai/servicedesk-worker@sha256:' + 'c' * 64,
+            'servicedesk-database': 'ghcr.io/supportflow-ai/servicedesk-database@sha256:' + 'd' * 64,
+        }
+        adopted_manifest = {'releaseId': 'baseline-stg-1-1', 'images': images}
+        candidate = {'sources': {'ai-it-service-desk': source}, 'images': images}
+
+        h.require_new_backend_source('staging', adopted_manifest, candidate)
+        with self.assertRaisesRegex(ValueError, 'duplicate Staging dispatch'):
+            h.require_new_backend_source('staging', candidate, candidate)
+
     def test_staging_backend_same_source_cannot_change_immutable_images(self):
         source = 'a' * 40
         previous = {

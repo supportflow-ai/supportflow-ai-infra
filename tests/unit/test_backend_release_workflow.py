@@ -92,8 +92,23 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('current.json', command)
         self.assertIn('previous_web', command)
         self.assertIn('workflow', command)
+        self.assertIn('ARCHIVE="$WORK/payload.tar.gz"', command)
+        self.assertIn('aws s3api get-object', command)
+        self.assertIn(
+            'DEPLOY_ENV=staging RELEASE_ARCHIVE="$ARCHIVE" '
+            'RELEASE_APPROVAL="$WORK/approval.json" '
+            'bash "$WORK/verified/scripts/deploy_release_ec2.sh"',
+            command,
+        )
         payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-backend-ssm-bootstrap>", "exec")
+        self.assertIn('if not current.is_file():', payload)
+        self.assertLess(
+            payload.index('if not current.is_file():'),
+            payload.index('temp = approval_path.with_suffix(".tmp")'),
+        )
+        deploy_script = (ROOT / "scripts/deploy_release_ec2.sh").read_text()
+        self.assertIn('"${RELEASE_ARCHIVE:?}"', deploy_script)
 
     def test_backend_ack_checks_active_ai_runtime_and_web_health(self):
         ack = (ROOT / "scripts/ack_backend_release.py").read_text()
