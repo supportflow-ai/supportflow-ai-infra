@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 
@@ -100,10 +101,112 @@ EXPECTED_MIGRATIONS = (
     "20261226132240_AddArticleVersionVisibility",
 )
 
+# Legacy tables required before upgrading from BE 8f4627ba (22 migrations) to 7d942217 (31 migrations).
+# PostgreSQL requires ownership by servicedesk_migrator for ALTER/INDEX/UPDATE.
+MIGRATION_LEGACY_OWNED_TABLES = (
+    "__EFMigrationsHistory",
+    "articles",
+    "article_versions",
+    "knowledge_index_jobs",
+)
+# Tables created by BE 7d942217 migrations #23..#31; required only after migration completes,
+# but if present early (partial upgrade) they must also be owned by servicedesk_migrator.
+MIGRATION_NEW_OWNED_TABLES = (
+    "article_votes",
+    "category_routing_rules",
+    "email_verification_codes",
+    "mfa_login_challenges",
+    "notification_email_outbox",
+    "notifications",
+    "revoked_access_tokens",
+    "security_audit_logs",
+    "user_mfa_recovery_codes",
+    "user_mfa_settings",
+    "user_profiles",
+)
+MIGRATION_OWNED_TARGET_TABLES = MIGRATION_LEGACY_OWNED_TABLES + MIGRATION_NEW_OWNED_TABLES
+# Existing legacy tables referenced by foreign keys in BE 7d942217 migrations #23..#31.
+# PostgreSQL requires REFERENCES privilege (or ownership) for servicedesk_migrator.
+MIGRATION_LEGACY_FK_TABLES = (
+    "AspNetUsers",
+    "departments",
+    "support_teams",
+)
+MIGRATION_FK_TARGET_TABLES = MIGRATION_LEGACY_FK_TABLES
+DATABASE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,63}$")
+
+
+def _target_tables_sql_expr():
+    entries = []
+    for table in MIGRATION_OWNED_TARGET_TABLES:
+        reg = f"public.\"{table}\""
+        entries.append(
+            f"'{table}', json_build_object("
+            f"'exists', to_regclass('{reg}') IS NOT NULL, "
+            f"'owner_ok', COALESCE((SELECT pg_get_userbyid(c.relowner) = 'servicedesk_migrator' "
+            f"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = 'public' AND c.relname = '{table}'), false))"
+        )
+    for table in MIGRATION_FK_TARGET_TABLES:
+        reg = f"public.\"{table}\""
+        entries.append(
+            f"'{table}', json_build_object("
+            f"'exists', to_regclass('{reg}') IS NOT NULL, "
+            f"'owner_ok', COALESCE((SELECT pg_get_userbyid(c.relowner) = 'servicedesk_migrator' "
+            f"FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = 'public' AND c.relname = '{table}'), false), "
+            f"'references_ok', CASE WHEN to_regclass('{reg}') IS NOT NULL "
+            f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator') "
+            f"THEN has_table_privilege('servicedesk_migrator', '{reg}', 'REFERENCES') ELSE false END)"
+        )
+    return "json_build_object(" + ", ".join(entries) + ")::text"
+
+
 READ_ONLY_SQL = """BEGIN READ ONLY;
 SET LOCAL statement_timeout = '3s';
+SELECT 'AUDIT_DB|' || current_database();
 SELECT 'VECTOR|' || COALESCE((SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'), 'NOT_INSTALLED');
 SELECT 'UNACCENT|' || COALESCE((SELECT e.extversion || '|' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'unaccent'), 'NOT_INSTALLED');
+SELECT 'IMMUTABLE_UNACCENT|' || json_build_object(
+    'exists', EXISTS (
+        SELECT 1 FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname = 'immutable_unaccent' AND n.nspname = 'public'
+          AND pg_get_function_identity_arguments(p.oid) = 'text'
+    ),
+    'wrong_schema_count', (
+        SELECT count(*)::int FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname = 'immutable_unaccent' AND n.nspname <> 'public'
+    ),
+    'wrong_signature_count', (
+        SELECT count(*)::int FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname = 'immutable_unaccent' AND n.nspname = 'public'
+          AND pg_get_function_identity_arguments(p.oid) <> 'text'
+    ),
+    'signature_ok', COALESCE((
+        SELECT format_type(p.prorettype, NULL) = 'text'
+           AND l.lanname = 'sql'
+           AND p.provolatile = 'i'
+           AND p.proparallel = 's'
+           AND p.proisstrict = true
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_language l ON l.oid = p.prolang
+        WHERE p.proname = 'immutable_unaccent' AND n.nspname = 'public'
+          AND pg_get_function_identity_arguments(p.oid) = 'text'
+        LIMIT 1
+    ), false),
+    'owner_ok', COALESCE((
+        SELECT pg_get_userbyid(p.proowner) = 'servicedesk_migrator'
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proname = 'immutable_unaccent' AND n.nspname = 'public'
+          AND pg_get_function_identity_arguments(p.oid) = 'text'
+        LIMIT 1
+    ), false)
+)::text;
 SELECT 'MIGRATOR_ROLE|' || json_build_object(
     'exists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator'),
     'super', COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = 'servicedesk_migrator'), false),
@@ -117,6 +220,7 @@ SELECT 'MIGRATOR_ROLE|' || json_build_object(
     'public_schema_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
         THEN has_schema_privilege('servicedesk_migrator', 'public', 'CREATE') ELSE false END
 )::text;
+SELECT 'TARGET_TABLES|' || """ + _target_tables_sql_expr() + """;
 SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS history_exists \\gset
 \\if :history_exists
 SELECT 'MIGRATION_COUNT|' || count(*)::text FROM public."__EFMigrationsHistory";
@@ -450,23 +554,32 @@ def _audit_postgres_volume(runner):
     return result
 
 
-def _parse_database_output(stdout):
+def _parse_database_output_with_context(stdout):
     def invalid_metadata():
-        return {
-            "status": "invalid_database_metadata",
-            "query_status": "ok",
-            "evidence_status": "failed",
-            "readiness_status": "not_ready",
-        }
+        return (
+            {
+                "status": "invalid_database_metadata",
+                "query_status": "ok",
+                "evidence_status": "failed",
+                "readiness_status": "not_ready",
+            },
+            None,
+        )
 
     records = {}
     for line in stdout.splitlines():
-        if line.startswith("VECTOR|"):
+        if line.startswith("AUDIT_DB|"):
+            key = "audit_db"
+        elif line.startswith("VECTOR|"):
             key = "vector"
         elif line.startswith("UNACCENT|"):
             key = "unaccent"
+        elif line.startswith("IMMUTABLE_UNACCENT|"):
+            key = "immutable_unaccent"
         elif line.startswith("MIGRATOR_ROLE|"):
             key = "migrator_role"
+        elif line.startswith("TARGET_TABLES|"):
+            key = "target_tables"
         elif line.startswith("MIGRATION_COUNT|"):
             key = "migration_count"
         elif line.startswith("MIGRATIONS|"):
@@ -477,7 +590,20 @@ def _parse_database_output(stdout):
             return invalid_metadata()
         records[key] = line.partition("|")[2]
 
-    if not {"vector", "unaccent", "migrator_role", "migrations"}.issubset(records):
+    required_keys = {
+        "audit_db",
+        "vector",
+        "unaccent",
+        "immutable_unaccent",
+        "migrator_role",
+        "target_tables",
+        "migrations",
+    }
+    if not required_keys.issubset(records):
+        return invalid_metadata()
+
+    audit_db_name = records["audit_db"]
+    if not DATABASE_NAME.fullmatch(audit_db_name):
         return invalid_metadata()
 
     def parse_extension(raw):
@@ -498,6 +624,20 @@ def _parse_database_output(stdout):
     unaccent_status, unaccent_version, unaccent_schema = parse_extension(records["unaccent"])
     if unaccent_status is None:
         return invalid_metadata()
+
+    try:
+        imm_raw = json.loads(records["immutable_unaccent"])
+    except json.JSONDecodeError:
+        return invalid_metadata()
+    imm_bool_fields = ("exists", "signature_ok", "owner_ok")
+    imm_int_fields = ("wrong_schema_count", "wrong_signature_count")
+    if not isinstance(imm_raw, dict) or set(imm_raw) != set(imm_bool_fields) | set(imm_int_fields):
+        return invalid_metadata()
+    if not all(isinstance(imm_raw[f], bool) for f in imm_bool_fields):
+        return invalid_metadata()
+    if not all(type(imm_raw[f]) is int and imm_raw[f] >= 0 for f in imm_int_fields):
+        return invalid_metadata()
+    immutable_unaccent = {f: imm_raw[f] for f in (*imm_bool_fields, *imm_int_fields)}
 
     try:
         role_raw = json.loads(records["migrator_role"])
@@ -526,6 +666,42 @@ def _parse_database_output(stdout):
         and migrator_role["public_schema_create"]
     )
 
+    try:
+        tables_raw = json.loads(records["target_tables"])
+    except json.JSONDecodeError:
+        return invalid_metadata()
+    expected_tables = set(MIGRATION_OWNED_TARGET_TABLES) | set(MIGRATION_FK_TARGET_TABLES)
+    if not isinstance(tables_raw, dict) or set(tables_raw) != expected_tables:
+        return invalid_metadata()
+    target_tables = {}
+    unowned_target_tables = []
+    missing_fk_privilege_tables = []
+    for table in MIGRATION_OWNED_TARGET_TABLES:
+        entry = tables_raw[table]
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"exists", "owner_ok"}
+            or not all(isinstance(entry[k], bool) for k in ("exists", "owner_ok"))
+        ):
+            return invalid_metadata()
+        target_tables[table] = {"exists": entry["exists"], "owner_ok": entry["owner_ok"]}
+        if entry["exists"] and not entry["owner_ok"]:
+            unowned_target_tables.append(table)
+    for table in MIGRATION_FK_TARGET_TABLES:
+        entry = tables_raw[table]
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"exists", "owner_ok", "references_ok"}
+            or not all(isinstance(entry[k], bool) for k in ("exists", "owner_ok", "references_ok"))
+        ):
+            return invalid_metadata()
+        target_tables[table] = {
+            "exists": entry["exists"],
+            "owner_ok": entry["owner_ok"],
+            "references_ok": entry["references_ok"],
+        }
+        if entry["exists"] and not (entry["owner_ok"] or entry["references_ok"]):
+            missing_fk_privilege_tables.append(table)
     expected = set(EXPECTED_MIGRATIONS)
     if records["migrations"] == "TABLE_MISSING":
         if "migration_count" in records:
@@ -580,10 +756,56 @@ def _parse_database_output(stdout):
         else:
             history_status = "complete"
 
+    if history_status in ("table_missing", "empty"):
+        target_table_phase = "pre_init"
+        required_existing_tables = set()
+    elif history_status == "missing_expected":
+        target_table_phase = "pre_upgrade"
+        required_existing_tables = set(MIGRATION_LEGACY_OWNED_TABLES) | set(MIGRATION_LEGACY_FK_TABLES)
+    else:
+        target_table_phase = "post_migration"
+        required_existing_tables = (
+            set(MIGRATION_LEGACY_OWNED_TABLES)
+            | set(MIGRATION_NEW_OWNED_TABLES)
+            | set(MIGRATION_LEGACY_FK_TABLES)
+        )
+
+    missing_required_target_tables = sorted(
+        table for table in required_existing_tables if not target_tables[table]["exists"]
+    )
+    target_tables_ready = (
+        not missing_required_target_tables
+        and not unowned_target_tables
+        and not missing_fk_privilege_tables
+    )
+
+    imm_no_conflicts = (
+        immutable_unaccent["wrong_schema_count"] == 0
+        and immutable_unaccent["wrong_signature_count"] == 0
+    )
+    if target_table_phase == "post_migration":
+        immutable_unaccent_ready = (
+            immutable_unaccent["exists"]
+            and immutable_unaccent["signature_ok"]
+            and immutable_unaccent["owner_ok"]
+            and imm_no_conflicts
+        )
+    else:
+        # Before migration #24 runs, public.immutable_unaccent(text) need not exist yet;
+        # if it already exists, it must match the BE schema, signature, and ownership contract.
+        immutable_unaccent_ready = imm_no_conflicts and (
+            not immutable_unaccent["exists"]
+            or (immutable_unaccent["signature_ok"] and immutable_unaccent["owner_ok"])
+        )
+
     vector_schema_ok = vector_status == "installed" and vector_schema == "public"
     unaccent_schema_ok = unaccent_status == "installed" and unaccent_schema == "public"
     bootstrap_prerequisites_ready = (
-        vector_schema_ok and unaccent_schema_ok and migrator_ready
+        vector_schema_ok
+        and unaccent_schema_ok
+        and migrator_ready
+        and target_tables_ready
+        and immutable_unaccent_ready
     )
     schema_migrated = history_status == "complete"
     readiness_status = (
@@ -595,6 +817,7 @@ def _parse_database_output(stdout):
         "status": "ok",
         "query_status": "ok",
         "evidence_status": "complete",
+        "target_table_phase": target_table_phase,
         "bootstrap_prerequisites_ready": bootstrap_prerequisites_ready,
         "schema_migrated": schema_migrated,
         "readiness_status": readiness_status,
@@ -602,8 +825,15 @@ def _parse_database_output(stdout):
         "vector_schema_ok": vector_schema_ok,
         "unaccent_status": unaccent_status,
         "unaccent_schema_ok": unaccent_schema_ok,
+        "immutable_unaccent": immutable_unaccent,
+        "immutable_unaccent_ready": immutable_unaccent_ready,
         "migrator_role": migrator_role,
         "migrator_ready": migrator_ready,
+        "target_tables": target_tables,
+        "target_tables_ready": target_tables_ready,
+        "missing_required_target_tables": missing_required_target_tables,
+        "unowned_target_tables": sorted(unowned_target_tables),
+        "missing_fk_privilege_tables": sorted(missing_fk_privilege_tables),
         "migration_history_status": history_status,
         "expected_migrations": list(EXPECTED_MIGRATIONS),
         "missing_expected_migrations": missing_expected,
@@ -618,28 +848,38 @@ def _parse_database_output(stdout):
     if unaccent_status == "installed":
         result["unaccent_version"] = unaccent_version
         result["unaccent_schema"] = unaccent_schema
-    return result
+    return result, audit_db_name
 
 
-def _audit_database(runner, container=POSTGRES_CONTAINER):
+def _parse_database_output(stdout):
+    return _parse_database_output_with_context(stdout)[0]
+
+
+def _audit_database_with_context(runner, container=POSTGRES_CONTAINER):
     container_status, container_error = _call(
         ["docker", "inspect", "--format", "{{.State.Status}}", container],
         runner,
     )
     if container_error:
-        return {
-            "status": container_error,
-            "query_status": "not_run",
-            "evidence_status": "partial",
-            "readiness_status": "not_ready",
-        }
+        return (
+            {
+                "status": container_error,
+                "query_status": "not_run",
+                "evidence_status": "partial",
+                "readiness_status": "not_ready",
+            },
+            None,
+        )
     if container_status != "running":
-        return {
-            "status": "container_not_running",
-            "query_status": "not_run",
-            "evidence_status": "partial",
-            "readiness_status": "not_ready",
-        }
+        return (
+            {
+                "status": "container_not_running",
+                "query_status": "not_run",
+                "evidence_status": "partial",
+                "readiness_status": "not_ready",
+            },
+            None,
+        )
 
     command = [
         "docker",
@@ -652,13 +892,20 @@ def _audit_database(runner, container=POSTGRES_CONTAINER):
     ]
     stdout, error = _call(command, runner, input_text=READ_ONLY_SQL, timeout=10)
     if error:
-        return {
-            "status": error,
-            "query_status": "failed",
-            "evidence_status": "partial",
-            "readiness_status": "not_ready",
-        }
-    return _parse_database_output(stdout)
+        return (
+            {
+                "status": error,
+                "query_status": "failed",
+                "evidence_status": "partial",
+                "readiness_status": "not_ready",
+            },
+            None,
+        )
+    return _parse_database_output_with_context(stdout)
+
+
+def _audit_database(runner, container=POSTGRES_CONTAINER):
+    return _audit_database_with_context(runner, container=container)[0]
 
 
 def _audit_deploy_env(base):
@@ -845,21 +1092,216 @@ def _audit_ingress_network(runner, env_values, pool_file=POOL_FILE):
     }
 
 
+def _parse_migrator_connection_string(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None, "missing_connection_string"
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return None, "invalid_connection_string"
+    aliases = {
+        "host": "host",
+        "server": "host",
+        "port": "port",
+        "database": "database",
+        "initial catalog": "database",
+        "username": "username",
+        "user id": "username",
+        "userid": "username",
+        "uid": "username",
+        "password": "password",
+        "pwd": "password",
+    }
+    parsed = {}
+    for segment in raw.split(";"):
+        piece = segment.strip()
+        if not piece:
+            continue
+        if "=" not in piece:
+            return None, "invalid_connection_string"
+        key, val = piece.split("=", 1)
+        canonical = aliases.get(key.strip().lower())
+        if canonical is None:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if canonical in parsed:
+            return None, "invalid_connection_string"
+        parsed[canonical] = val
+    host = parsed.get("host", "")
+    database = parsed.get("database", "")
+    username = parsed.get("username", "")
+    password = parsed.get("password", "")
+    port_text = parsed.get("port", "5432")
+    if not host or not database or not username or not password:
+        return None, "invalid_connection_string"
+    if host != "postgres":
+        return None, "unexpected_host"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", database):
+        return None, "invalid_connection_string"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", username):
+        return None, "invalid_connection_string"
+    if not re.fullmatch(r"[0-9]{1,5}", port_text) or not (1 <= int(port_text) <= 65535):
+        return None, "invalid_connection_string"
+    return {
+        "host": host,
+        "port": int(port_text),
+        "database": database,
+        "username": username,
+        "password": password,
+    }, None
+
+
+def _audit_migrator_connection(
+    runner, env_values, container=POSTGRES_CONTAINER, expected_database=None
+):
+    if not isinstance(expected_database, str) or not DATABASE_NAME.fullmatch(expected_database):
+        return {
+            "status": "database_unverified",
+            "evidence_status": "partial",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    configured_env_db = (env_values or {}).get("POSTGRES_DB")
+    if configured_env_db and configured_env_db != expected_database:
+        return {
+            "status": "database_mismatch",
+            "evidence_status": "complete",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    conn_str = (env_values or {}).get("MIGRATOR_DATABASE_CONNECTION_STRING")
+    parsed, parse_error = _parse_migrator_connection_string(conn_str)
+    if parse_error:
+        return {
+            "status": parse_error,
+            "evidence_status": "complete" if env_values is not None else "partial",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    if parsed["username"] != "servicedesk_migrator":
+        return {
+            "status": "username_mismatch",
+            "evidence_status": "complete",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": parsed["database"] == expected_database,
+            "identity_verified": False,
+        }
+    if parsed["database"] != expected_database:
+        return {
+            "status": "database_mismatch",
+            "evidence_status": "complete",
+            "configured_user_is_migrator": True,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    # Pass password only as the first line on stdin so it never appears in argv, env, or logs.
+    shell_script = (
+        "IFS= read -r pw; "
+        "PGPASSWORD=\"$pw\" exec psql --no-psqlrc -h 127.0.0.1 "
+        f"-p {parsed['port']} -U servicedesk_migrator -d {shlex.quote(parsed['database'])} "
+        "-X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate <<'SQL'\n"
+        "BEGIN READ ONLY;\n"
+        "SET LOCAL statement_timeout = '3s';\n"
+        "SELECT 'IDENTITY|' || current_user || '|' || session_user || '|' || current_database();\n"
+        "ROLLBACK;\n"
+        "SQL"
+    )
+    command = ["docker", "exec", "--interactive", container, "sh", "-c", shell_script]
+    stdout, error = _call(command, runner, input_text=parsed["password"] + "\n", timeout=10)
+    if error:
+        return {
+            "status": error,
+            "evidence_status": "partial",
+            "configured_user_is_migrator": True,
+            "configured_db_matches_audit_db": True,
+            "identity_verified": False,
+        }
+    lines = [line for line in stdout.splitlines() if line]
+    if len(lines) != 1 or not lines[0].startswith("IDENTITY|"):
+        return {
+            "status": "invalid_identity_metadata",
+            "evidence_status": "failed",
+            "configured_user_is_migrator": True,
+            "configured_db_matches_audit_db": True,
+            "identity_verified": False,
+        }
+    parts = lines[0].split("|")
+    if len(parts) != 4:
+        return {
+            "status": "invalid_identity_metadata",
+            "evidence_status": "failed",
+            "configured_user_is_migrator": True,
+            "configured_db_matches_audit_db": True,
+            "identity_verified": False,
+        }
+    current_user_ok = parts[1] == "servicedesk_migrator"
+    session_user_ok = parts[2] == "servicedesk_migrator"
+    actual_db_ok = parts[3] == expected_database
+    verified = current_user_ok and session_user_ok and actual_db_ok
+    if verified:
+        status = "ok"
+    elif not actual_db_ok:
+        status = "database_mismatch"
+    else:
+        status = "identity_mismatch"
+    return {
+        "status": status,
+        "evidence_status": "complete",
+        "configured_user_is_migrator": True,
+        "configured_db_matches_audit_db": True,
+        "current_user_is_migrator": current_user_ok,
+        "session_user_is_migrator": session_user_ok,
+        "actual_db_matches_audit_db": actual_db_ok,
+        "identity_verified": verified,
+    }
+
+
 def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
     ai = _audit_ai(base, runner)
     postgres_volume = _audit_postgres_volume(runner)
-    database = _audit_database(runner)
+    database, audit_db_name = _audit_database_with_context(runner)
     deploy_env, env_values = _audit_deploy_env(base)
+    if database.get("query_status") != "ok":
+        migrator_connection = {
+            "status": "not_run",
+            "evidence_status": "partial",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    elif "MIGRATOR_DATABASE_CONNECTION_STRING" in deploy_env.get("duplicate_keys", []):
+        migrator_connection = {
+            "status": "ambiguous_connection_string",
+            "evidence_status": "complete",
+            "configured_user_is_migrator": False,
+            "configured_db_matches_audit_db": False,
+            "identity_verified": False,
+        }
+    else:
+        migrator_connection = _audit_migrator_connection(
+            runner, env_values, expected_database=audit_db_name
+        )
     ingress_network = _audit_ingress_network(runner, env_values, pool_file=pool_file)
     evidence_complete = all(
         component.get("evidence_status") == "complete"
-        for component in (ai, postgres_volume, database, deploy_env, ingress_network)
+        for component in (
+            ai,
+            postgres_volume,
+            database,
+            migrator_connection,
+            deploy_env,
+            ingress_network,
+        )
     )
     readiness = (
         ai.get("status") == "ok"
         and postgres_volume.get("status") == "ok"
         and postgres_volume.get("mount_status") == "ok"
         and database.get("readiness_status") == "ready"
+        and migrator_connection.get("identity_verified") is True
         and deploy_env.get("status") == "ok"
         and ingress_network.get("status") == "ok"
     )
@@ -872,6 +1314,7 @@ def collect(base=BASE, runner=subprocess.run, pool_file=POOL_FILE):
         "ai_runtime": ai,
         "postgres_volume": postgres_volume,
         "database": database,
+        "migrator_connection": migrator_connection,
         "deploy_env": deploy_env,
         "ingress_network": ingress_network,
     }

@@ -36,10 +36,38 @@ def migrator_role_line(**overrides):
     return "MIGRATOR_ROLE|" + json.dumps(data)
 
 
+def immutable_unaccent_line(**overrides):
+    data = {
+        "exists": True,
+        "wrong_schema_count": 0,
+        "wrong_signature_count": 0,
+        "signature_ok": True,
+        "owner_ok": True,
+    }
+    data.update(overrides)
+    return "IMMUTABLE_UNACCENT|" + json.dumps(data)
+
+
+def target_tables_line(all_exists=True, **overrides):
+    data = {
+        table: {"exists": all_exists, "owner_ok": all_exists}
+        for table in audit.MIGRATION_OWNED_TARGET_TABLES
+    }
+    for table in audit.MIGRATION_FK_TARGET_TABLES:
+        data[table] = {"exists": all_exists, "owner_ok": all_exists, "references_ok": all_exists}
+    for table, value in overrides.items():
+        data[table] = value
+    return "TARGET_TABLES|" + json.dumps(data)
+
+
 def valid_env_text(**overrides):
     values = {k: f"fixture-val-{k.lower()}" for k in audit.REQUIRED_COMPOSE_ENV_KEYS}
     values.update(
         {
+            "MIGRATOR_DATABASE_CONNECTION_STRING": (
+                "Host=postgres;Port=5432;Database=servicedesk;"
+                "Username=servicedesk_migrator;Password=fixture-mig-pw-0000"
+            ),
             "API_1_IPV4": "192.0.2.3",
             "API_2_IPV4": "192.0.2.4",
             "REVERSE_PROXY_GATEWAY_IPV4": "192.0.2.2",
@@ -119,11 +147,17 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.ingress_result = self.ok(valid_ingress_json())
         self.database_status_result = self.ok("running")
         self.db_result = self.ok(
+            "AUDIT_DB|servicedesk\n"
             "VECTOR|0.8.0|public\n"
             "UNACCENT|1.1|public\n"
+            f"{immutable_unaccent_line()}\n"
             f"{migrator_role_line()}\n"
+            f"{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
+        )
+        self.migrator_conn_result = self.ok(
+            "IDENTITY|servicedesk_migrator|servicedesk_migrator|servicedesk"
         )
         self.commands = []
 
@@ -157,6 +191,10 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         if argv[:2] == ["docker", "inspect"]:
             return self.database_status_result
         if argv[:2] == ["docker", "exec"]:
+            if "IDENTITY|" in argv[-1]:
+                self.migrator_conn_argv = argv
+                self.migrator_conn_input = kwargs.get("input")
+                return self.migrator_conn_result
             self.database_input = kwargs.get("input")
             return self.db_result
         self.fail(f"unexpected command: {argv!r}")
@@ -209,6 +247,20 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertTrue(database["unaccent_schema_ok"])
         self.assertTrue(database["bootstrap_prerequisites_ready"])
         self.assertTrue(database["schema_migrated"])
+        self.assertTrue(database["target_tables_ready"])
+        self.assertEqual(database["target_table_phase"], "post_migration")
+        self.assertEqual(database["missing_required_target_tables"], [])
+        self.assertEqual(database["unowned_target_tables"], [])
+        self.assertEqual(database["missing_fk_privilege_tables"], [])
+        self.assertTrue(database["immutable_unaccent_ready"])
+        self.assertTrue(result["migrator_connection"]["identity_verified"])
+        self.assertTrue(result["migrator_connection"]["configured_db_matches_audit_db"])
+        self.assertTrue(result["migrator_connection"]["actual_db_matches_audit_db"])
+        self.assertEqual(result["migrator_connection"]["status"], "ok")
+        self.assertNotIn("fixture-mig-pw-0000", " ".join(self.migrator_conn_argv))
+        self.assertNotIn("fixture-mig-pw-0000", json.dumps(result))
+        self.assertNotIn("AUDIT_DB", json.dumps(result))
+        self.assertNotIn("audit_db_name", json.dumps(result))
 
         sql = self.database_input
         self.assertIn("BEGIN READ ONLY;", sql)
@@ -335,14 +387,25 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
 
     def test_missing_expected_migrations_and_vector_are_incomplete(self):
         legacy_22 = audit.EXPECTED_MIGRATIONS[:22]
+        legacy_tables = {
+            table: {"exists": False, "owner_ok": False}
+            for table in audit.MIGRATION_NEW_OWNED_TABLES
+        }
         self.db_result = self.ok(
+            "AUDIT_DB|servicedesk\n"
             "VECTOR|NOT_INSTALLED\n"
             "UNACCENT|NOT_INSTALLED\n"
+            f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
             f"{migrator_role_line()}\n"
+            f"{target_tables_line(**legacy_tables)}\n"
             "MIGRATION_COUNT|22\n"
             f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
         )
         result = self.collect()["database"]
+        self.assertEqual(result["target_table_phase"], "pre_upgrade")
+        self.assertTrue(result["target_tables_ready"])
+        self.assertEqual(result["missing_required_target_tables"], [])
+        self.assertTrue(result["immutable_unaccent_ready"])
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["query_status"], "ok")
         self.assertEqual(result["evidence_status"], "complete")
@@ -364,10 +427,20 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertTrue(audit.is_valid_audit_output(json.dumps(collected), "complete"))
 
     def test_missing_table_empty_and_product_versions_do_not_conflate_readiness(self):
-        self.db_result = self.ok(f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\nMIGRATIONS|TABLE_MISSING")
+        imm = immutable_unaccent_line()
+        imm_absent = immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)
+        tables = target_tables_line()
+        tables_none = target_tables_line(all_exists=False)
+        self.db_result = self.ok(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm_absent}\n"
+            f"{migrator_role_line()}\n{tables_none}\nMIGRATIONS|TABLE_MISSING"
+        )
         missing = self.collect()["database"]
         self.assertEqual(missing["query_status"], "ok")
         self.assertEqual(missing["evidence_status"], "complete")
+        self.assertEqual(missing["target_table_phase"], "pre_init")
+        self.assertTrue(missing["target_tables_ready"])
+        self.assertTrue(missing["immutable_unaccent_ready"])
         self.assertTrue(missing["bootstrap_prerequisites_ready"])
         self.assertFalse(missing["schema_migrated"])
         self.assertEqual(missing["migration_history_status"], "table_missing")
@@ -375,9 +448,11 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(missing["readiness_status"], "not_ready")
 
         self.db_result = self.ok(
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm_absent}\n"
+            f"{migrator_role_line()}\n{tables_none}\nMIGRATION_COUNT|0\nMIGRATIONS|[]"
         )
         empty = self.collect()["database"]
+        self.assertEqual(empty["target_table_phase"], "pre_init")
         self.assertTrue(empty["bootstrap_prerequisites_ready"])
         self.assertFalse(empty["schema_migrated"])
         self.assertEqual(empty["migration_history_status"], "empty")
@@ -389,7 +464,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
             for idx, mid in enumerate(audit.EXPECTED_MIGRATIONS)
         ]
         self.db_result = self.ok(
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(variant_rows)}\n"
             f"MIGRATIONS|{json.dumps(variant_rows)}"
         )
@@ -400,7 +476,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(version_variants["readiness_status"], "ready")
 
         self.db_result = self.ok(
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{migrator_role_line()}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n{tables}\n"
             "MIGRATION_COUNT|1\n"
             f'MIGRATIONS|[{{"migration_id":"{audit.EXPECTED_MIGRATIONS[0]}","product_version":"9.0.11"}}]'
         )
@@ -413,20 +490,29 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(partial["readiness_status"], "not_ready")
 
     def test_database_parser_rejects_duplicate_conflicting_and_unexpected_rows(self):
+        imm = immutable_unaccent_line()
         role = migrator_role_line()
+        tables = target_tables_line()
+        prefix = f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\n"
         cases = (
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nVECTOR|0.8.1|public\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|0\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|0\nMIGRATION_COUNT|3\nMIGRATIONS|[]",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING\nUNEXPECTED_NOISE",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\nMIGRATION_COUNT|31\nMIGRATIONS|[]\nNOISE",
-            f"VECTOR|0.8.0|public\n{role}\nMIGRATIONS|TABLE_MISSING",
-            "VECTOR|0.8.0|public\nUNACCENT|1.1|public\nMIGRATIONS|TABLE_MISSING",
-            "VECTOR|0.8.0|public\nUNACCENT|1.1|public\nMIGRATOR_ROLE|{}\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1\n{role}\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0|bad schema\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING",
-            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public|extra\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"{prefix}VECTOR|0.8.1|public\nMIGRATIONS|TABLE_MISSING",
+            f"{prefix}MIGRATION_COUNT|0\nMIGRATIONS|TABLE_MISSING",
+            f"{prefix}MIGRATION_COUNT|0\nMIGRATION_COUNT|3\nMIGRATIONS|[]",
+            f"{prefix}MIGRATIONS|TABLE_MISSING\nUNEXPECTED_NOISE",
+            f"{prefix}MIGRATION_COUNT|31\nMIGRATIONS|[]\nNOISE",
+            f"VECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|bad db name\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\nIMMUTABLE_UNACCENT|{{}}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\nMIGRATOR_ROLE|{{}}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public\n{imm}\n{role}\nTARGET_TABLES|{{}}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|bad schema\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.0|public\nUNACCENT|1.1|public|extra\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING",
         )
         for output in cases:
             with self.subTest(output=output):
@@ -436,9 +522,11 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 )
 
     def test_vector_prerelease_is_accepted_and_duplicate_migration_ids_are_rejected(self):
+        imm = immutable_unaccent_line()
         role = migrator_role_line()
+        tables = target_tables_line(all_exists=False)
         result = audit._parse_database_output(
-            f"VECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{role}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\n"
             "MIGRATION_COUNT|2\n"
             "MIGRATIONS|["
             '{"migration_id":"20261219080424_AddKnowledgeRagVectorIndex","product_version":"10.0.16"},'
@@ -446,7 +534,7 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "invalid_database_metadata")
         accepted = audit._parse_database_output(
-            f"VECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{role}\nMIGRATIONS|TABLE_MISSING"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1-rc1+build.4|public\nUNACCENT|1.1|public\n{imm}\n{role}\n{tables}\nMIGRATIONS|TABLE_MISSING"
         )
         self.assertEqual(accepted["vector_status"], "installed")
         self.assertEqual(accepted["vector_schema"], "public")
@@ -483,6 +571,18 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertTrue(env["legacy_dotenv_present"])
         self.assertEqual(result["readiness_status"], "not_ready")
 
+        # Duplicate MIGRATOR_DATABASE_CONNECTION_STRING must fail closed without verifying identity.
+        dup_mig_text = valid_env_text() + (
+            "MIGRATOR_DATABASE_CONNECTION_STRING="
+            "Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=placeholder-dup\n"
+        )
+        env_path.write_text(dup_mig_text, encoding="utf-8")
+        dup_res = self.collect()
+        self.assertEqual(dup_res["migrator_connection"]["status"], "ambiguous_connection_string")
+        self.assertFalse(dup_res["migrator_connection"]["identity_verified"])
+        self.assertEqual(dup_res["readiness_status"], "not_ready")
+        self.assertNotIn("placeholder-dup", json.dumps(dup_res))
+
     def test_ingress_mismatch_and_ambiguous_ipam_fail_closed(self):
         self.pool_file.write_text("server 192.0.2.9:8080;\n", encoding="utf-8")
         result = self.collect()
@@ -508,9 +608,11 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(ambiguous["readiness_status"], "not_ready")
 
     def test_missing_unaccent_and_unready_migrator_mark_database_not_ready(self):
+        imm = immutable_unaccent_line()
+        tables = target_tables_line()
         self.db_result = self.ok(
-            "VECTOR|0.8.1|public\nUNACCENT|NOT_INSTALLED\n"
-            f"{migrator_role_line()}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|NOT_INSTALLED\n{imm}\n"
+            f"{migrator_role_line()}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -523,8 +625,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(missing_unaccent["readiness_status"], "not_ready")
 
         self.db_result = self.ok(
-            "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
-            f"{migrator_role_line(public_schema_create=False)}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line(public_schema_create=False)}\n{tables}\n"
             f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
             f"MIGRATIONS|{full_migrations_json()}"
         )
@@ -534,6 +636,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         self.assertEqual(bad_role["database"]["readiness_status"], "not_ready")
 
     def test_migrator_role_contract_and_extension_schema_regressions(self):
+        imm = immutable_unaccent_line()
+        tables = target_tables_line()
         for overrides in (
             {"super": True},
             {"public_owner": False},
@@ -544,8 +648,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ):
             with self.subTest(role_override=overrides):
                 self.db_result = self.ok(
-                    "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
-                    f"{migrator_role_line(**overrides)}\n"
+                    f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+                    f"{migrator_role_line(**overrides)}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -561,8 +665,8 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
         ):
             with self.subTest(vector=vector_raw, unaccent=unaccent_raw):
                 self.db_result = self.ok(
-                    f"VECTOR|{vector_raw}\nUNACCENT|{unaccent_raw}\n"
-                    f"{migrator_role_line()}\n"
+                    f"AUDIT_DB|servicedesk\nVECTOR|{vector_raw}\nUNACCENT|{unaccent_raw}\n{imm}\n"
+                    f"{migrator_role_line()}\n{tables}\n"
                     f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
                     f"MIGRATIONS|{full_migrations_json()}"
                 )
@@ -573,11 +677,171 @@ class StagingReadOnlyAuditTests(unittest.TestCase):
                 self.assertEqual(result["database"]["readiness_status"], "not_ready")
                 self.assertEqual(result["readiness_status"], "not_ready")
 
+    def test_target_table_ownership_fk_privileges_and_migrator_connection_identity(self):
+        imm = immutable_unaccent_line()
+        # Bug 1 regression: 31 migrations complete with ALL target tables missing must NOT be ready.
+        self.db_result = self.ok(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n{target_tables_line(all_exists=False)}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        all_missing = self.collect()
+        self.assertEqual(all_missing["database"]["target_table_phase"], "post_migration")
+        self.assertFalse(all_missing["database"]["target_tables_ready"])
+        self.assertEqual(
+            set(all_missing["database"]["missing_required_target_tables"]),
+            set(audit.MIGRATION_OWNED_TARGET_TABLES) | set(audit.MIGRATION_FK_TARGET_TABLES),
+        )
+        self.assertFalse(all_missing["database"]["bootstrap_prerequisites_ready"])
+        self.assertEqual(all_missing["readiness_status"], "not_ready")
+
+        # Legacy #22 missing a required legacy table fails closed; missing new #23..#31 table is allowed.
+        legacy_22 = audit.EXPECTED_MIGRATIONS[:22]
+        missing_legacy_article = {
+            t: {"exists": False, "owner_ok": False}
+            for t in (*audit.MIGRATION_NEW_OWNED_TABLES, "articles")
+        }
+        self.db_result = self.ok(
+            "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+            f"{immutable_unaccent_line(exists=False, signature_ok=False, owner_ok=False)}\n"
+            f"{migrator_role_line()}\n{target_tables_line(**missing_legacy_article)}\n"
+            "MIGRATION_COUNT|22\n"
+            f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
+        )
+        pre_missing = self.collect()["database"]
+        self.assertEqual(pre_missing["target_table_phase"], "pre_upgrade")
+        self.assertFalse(pre_missing["target_tables_ready"])
+        self.assertEqual(pre_missing["missing_required_target_tables"], ["articles"])
+        self.assertTrue(pre_missing["immutable_unaccent_ready"])
+
+        # Unowned existing target table fails closed.
+        for table in ("articles", "article_versions", "knowledge_index_jobs", "user_profiles", "__EFMigrationsHistory"):
+            with self.subTest(unowned=table):
+                self.db_result = self.ok(
+                    f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+                    f"{migrator_role_line()}\n"
+                    f"{target_tables_line(**{table: {'exists': True, 'owner_ok': False}})}\n"
+                    f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+                    f"MIGRATIONS|{full_migrations_json()}"
+                )
+                res = self.collect()
+                self.assertFalse(res["database"]["target_tables_ready"])
+                self.assertEqual(res["database"]["unowned_target_tables"], [table])
+                self.assertFalse(res["database"]["bootstrap_prerequisites_ready"])
+                self.assertEqual(res["readiness_status"], "not_ready")
+
+        # FK principal table with REFERENCES privilege passes even without ownership.
+        self.db_result = self.ok(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n"
+            f"{target_tables_line(AspNetUsers={'exists': True, 'owner_ok': False, 'references_ok': True})}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        ref_ok = self.collect()
+        self.assertTrue(ref_ok["database"]["target_tables_ready"])
+        self.assertEqual(ref_ok["readiness_status"], "ready")
+
+        # FK principal table lacking BOTH ownership and REFERENCES fails closed.
+        self.db_result = self.ok(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n"
+            f"{target_tables_line(support_teams={'exists': True, 'owner_ok': False, 'references_ok': False})}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        ref_bad = self.collect()
+        self.assertFalse(ref_bad["database"]["target_tables_ready"])
+        self.assertEqual(ref_bad["database"]["missing_fk_privilege_tables"], ["support_teams"])
+        self.assertEqual(ref_bad["readiness_status"], "not_ready")
+
+        # Bug 2 regression: wrong current_user/session_user OR wrong database fails closed without leaking names.
+        self.db_result = self.ok(
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{imm}\n"
+            f"{migrator_role_line()}\n{target_tables_line()}\n"
+            f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+            f"MIGRATIONS|{full_migrations_json()}"
+        )
+        self.migrator_conn_result = self.ok("IDENTITY|servicedesk|servicedesk|servicedesk")
+        wrong_id = self.collect()
+        self.assertFalse(wrong_id["migrator_connection"]["identity_verified"])
+        self.assertEqual(wrong_id["migrator_connection"]["status"], "identity_mismatch")
+        self.assertEqual(wrong_id["readiness_status"], "not_ready")
+
+        self.migrator_conn_result = self.ok(
+            "IDENTITY|servicedesk_migrator|servicedesk_migrator|other_fixture_db"
+        )
+        wrong_actual_db = self.collect()
+        self.assertFalse(wrong_actual_db["migrator_connection"]["identity_verified"])
+        self.assertFalse(wrong_actual_db["migrator_connection"]["actual_db_matches_audit_db"])
+        self.assertEqual(wrong_actual_db["migrator_connection"]["status"], "database_mismatch")
+        self.assertNotIn("other_fixture_db", json.dumps(wrong_actual_db))
+        self.assertEqual(wrong_actual_db["readiness_status"], "not_ready")
+
+        # Wrong DB in DSN, missing expected_database, wrong username, unexpected host all fail closed without leaks.
+        for conn, exp_db, expected_status in (
+            ("Host=postgres;Port=5432;Database=other_fixture_db;Username=servicedesk_migrator;Password=placeholder-pw", "servicedesk", "database_mismatch"),
+            ("Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=placeholder-pw", None, "database_unverified"),
+            ("Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk;Password=placeholder-pw", "servicedesk", "username_mismatch"),
+            ("Host=other.invalid;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=placeholder-pw", "servicedesk", "unexpected_host"),
+        ):
+            res = audit._audit_migrator_connection(
+                self.runner,
+                {"MIGRATOR_DATABASE_CONNECTION_STRING": conn},
+                expected_database=exp_db,
+            )
+            self.assertEqual(res["status"], expected_status)
+            self.assertFalse(res["identity_verified"])
+            serialized = json.dumps(res)
+            self.assertNotIn("placeholder-pw", serialized)
+            self.assertNotIn("other_fixture_db", serialized)
+            self.assertNotIn("servicedesk", serialized)
+
+        # Bug 3 regression: immutable_unaccent contract pre- and post-migration.
+        for overrides in (
+            {"exists": False, "signature_ok": False, "owner_ok": False},
+            {"signature_ok": False},
+            {"owner_ok": False},
+            {"wrong_schema_count": 1},
+            {"wrong_signature_count": 1},
+        ):
+            with self.subTest(post_imm=overrides):
+                self.db_result = self.ok(
+                    "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+                    f"{immutable_unaccent_line(**overrides)}\n"
+                    f"{migrator_role_line()}\n{target_tables_line()}\n"
+                    f"MIGRATION_COUNT|{len(audit.EXPECTED_MIGRATIONS)}\n"
+                    f"MIGRATIONS|{full_migrations_json()}"
+                )
+                res = self.collect()
+                self.assertFalse(res["database"]["immutable_unaccent_ready"])
+                self.assertFalse(res["database"]["bootstrap_prerequisites_ready"])
+                self.assertEqual(res["readiness_status"], "not_ready")
+
+        for pre_overrides in (
+            {"signature_ok": False},
+            {"owner_ok": False},
+            {"wrong_schema_count": 1},
+            {"wrong_signature_count": 1},
+        ):
+            with self.subTest(pre_imm=pre_overrides):
+                self.db_result = self.ok(
+                    "AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
+                    f"{immutable_unaccent_line(**pre_overrides)}\n"
+                    f"{migrator_role_line()}\n{target_tables_line(**{t: {'exists': False, 'owner_ok': False} for t in audit.MIGRATION_NEW_OWNED_TABLES})}\n"
+                    "MIGRATION_COUNT|22\n"
+                    f"MIGRATIONS|{full_migrations_json(subset=legacy_22)}"
+                )
+                res = self.collect()
+                self.assertFalse(res["database"]["immutable_unaccent_ready"])
+                self.assertFalse(res["database"]["bootstrap_prerequisites_ready"])
+
     def test_unexpected_migration_id_is_flagged_not_ready(self):
         with_extra = list(audit.EXPECTED_MIGRATIONS) + ["20261230000000_UnknownMigration"]
         self.db_result = self.ok(
-            "VECTOR|0.8.1|public\nUNACCENT|1.1|public\n"
-            f"{migrator_role_line()}\n"
+            f"AUDIT_DB|servicedesk\nVECTOR|0.8.1|public\nUNACCENT|1.1|public\n{immutable_unaccent_line()}\n"
+            f"{migrator_role_line()}\n{target_tables_line()}\n"
             f"MIGRATION_COUNT|{len(with_extra)}\n"
             f"MIGRATIONS|{full_migrations_json(subset=with_extra)}"
         )

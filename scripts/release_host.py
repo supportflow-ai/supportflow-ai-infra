@@ -15,10 +15,22 @@ import time
 
 if __package__:
     from . import release_bundle as b
-    from .release_gateway import APIS, Gateway, atomic
+    from .release_gateway import (
+        APIS,
+        Gateway,
+        STAGING_INGRESS_KEYS,
+        atomic,
+        resolve_staging_ingress_env,
+    )
 else:
     import release_bundle as b
-    from release_gateway import APIS, Gateway, atomic
+    from release_gateway import (
+        APIS,
+        Gateway,
+        STAGING_INGRESS_KEYS,
+        atomic,
+        resolve_staging_ingress_env,
+    )
 
 require = b.require
 SERVICES = (*APIS, 'worker')
@@ -218,9 +230,15 @@ def verify_storage(config, svc, container):
 
 
 class Version:
-    def __init__(self, root, target, digest, run, ai_network=None):
+    def __init__(self, root, target, digest, run, ai_network=None, extra_env=None):
         self.root, self.target, self.run = root,target,run
         self.project = 'supportflow-'+target
+        self.extra_env = dict(extra_env or {})
+        if self.extra_env:
+            require(
+                target == 'staging' and set(self.extra_env) <= set(STAGING_INGRESS_KEYS),
+                'Chi cho phep truyen tam bien ingress da xac minh cho staging',
+            )
         self.ai_network = ai_network or (
             'supportflow-staging-ai-network' if target == 'staging' else
             'supportflow-production-ai-network' if target == 'production' else None
@@ -293,10 +311,14 @@ class Version:
                         'Production Backend must use its independent Production AI runtime and token')
 
     def compose(self,*args):
+        extra = {'DEPLOY_ENV': self.target}
+        if self.ai_network:
+            extra['AI_RUNTIME_NETWORK_NAME'] = self.ai_network
+        extra.update(getattr(self, 'extra_env', {}))
         return self.run('docker','compose','--project-name',self.project,
                         '--project-directory',str(BASE/'deploy'),
                         '--env-file',str(self.env),'--env-file',str(self.root/'images.env'),
-                        '-f',str(self.file),*args,extra={'DEPLOY_ENV':self.target, **({'AI_RUNTIME_NETWORK_NAME':self.ai_network} if self.ai_network else {})})
+                        '-f',str(self.file),*args,extra=extra)
 
     def image(self,svc):
         return self.config['services'][svc]['image']
@@ -545,11 +567,20 @@ def deploy(target, archive, approval):
     ai = target in (AI, STAGING_AI)
     services = ('ai-service',) if ai else SERVICES
     previous = None
+    verified_staging_ingress = None
     if prior:
         require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}',prior['id']) and
                 re.fullmatch('[0-9a-f]{64}',prior['sha256']), 'Sai tham chiếu A')
+        previous_extra = None
+        if target == 'staging':
+            previous_extra, verified_staging_ingress = resolve_staging_ingress_env(
+                (releases/prior['id']/prior['sha256']/'protected.env').read_bytes(),
+                run,
+                allow_missing_api_containers=False,
+            )
         previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run,
-                           prior.get('ai_network') or 'supportflow-ai-network')
+                           prior.get('ai_network') or 'supportflow-ai-network',
+                           extra_env=previous_extra)
         require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
                 previous.manifest['releaseId']==prior['id'] and
                 all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
@@ -583,9 +614,19 @@ def deploy(target, archive, approval):
     require(b.sha(env)==approval['config_sha256'],'Sai phiên bản cấu hình ngoài Git')
     atomic(root/'protected.env',env)
     atomic(root/'env.sha',b.sha(env).encode())
+    new_extra = None
+    if target == 'staging':
+        new_extra, verified_staging_ingress = resolve_staging_ingress_env(
+            env,
+            run,
+            allow_missing_api_containers=bool(previous),
+            verified_cache=verified_staging_ingress,
+            has_baseline=bool(previous),
+        )
     new = Version(root,target,digest,run,
                   'supportflow-staging-ai-network' if target == 'staging' else
-                  'supportflow-production-ai-network' if target == 'production' else None)
+                  'supportflow-production-ai-network' if target == 'production' else None,
+                  extra_env=new_extra)
     require(new.manifest['releaseId']==rid,'Sai release ID')
     if target == 'staging':
         require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',

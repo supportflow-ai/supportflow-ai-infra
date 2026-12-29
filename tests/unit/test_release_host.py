@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 from scripts import release_host as h
-from scripts.release_gateway import addresses
+from scripts.release_gateway import addresses, resolve_staging_ingress_env
 
 
 class HostTests(unittest.TestCase):
@@ -417,6 +417,228 @@ class HostTests(unittest.TestCase):
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])
         with self.assertRaises(ValueError):
             addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.0/29'})
+
+    def test_resolve_staging_ingress_env_verifies_ephemeral_and_rollback_cases(self):
+        import tempfile
+        from pathlib import Path
+
+        def net_payload(containers=None):
+            if containers is None:
+                containers = {
+                    'gw': {'Name': 'supportflow-gateway-gateway-1', 'IPv4Address': '192.0.2.2/28'},
+                    'a1': {'Name': 'supportflow-staging-api-1-1', 'IPv4Address': '192.0.2.3/28'},
+                    'a2': {'Name': 'supportflow-staging-api-2-1', 'IPv4Address': '192.0.2.4/28'},
+                }
+            return h.json.dumps([
+                {
+                    'IPAM': {'Config': [{'Subnet': '192.0.2.0/28', 'IPRange': '192.0.2.8/29'}]},
+                    'Containers': containers,
+                }
+            ])
+
+        def container_payload(name, ip, project='supportflow-staging', service=None):
+            labels = {}
+            if service:
+                labels = {'com.docker.compose.project': project, 'com.docker.compose.service': service}
+            return h.json.dumps([
+                {
+                    'Name': '/' + name,
+                    'Config': {'Labels': labels},
+                    'NetworkSettings': {'Networks': {'supportflow-staging-ingress': {'IPAddress': ip}}},
+                }
+            ])
+
+        with tempfile.TemporaryDirectory() as td:
+            pool = Path(td) / 'staging.inc'
+            pool.write_text('server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n', encoding='utf-8')
+            env_missing_api1 = (
+                b'REVERSE_PROXY_GATEWAY_IPV4=192.0.2.2\n'
+                b'API_2_IPV4=192.0.2.4\n'
+                b'CLAMAV_CONFIG_PATH=/etc/supportflow/clamav/clamd.conf\n'
+            )
+
+            def live_runner(*args):
+                if args[:3] == ('docker', 'network', 'inspect'):
+                    return net_payload()
+                name = args[2]
+                if name == 'supportflow-gateway-gateway-1':
+                    return container_payload(name, '192.0.2.2')
+                if name == 'supportflow-staging-api-1-1':
+                    return container_payload(name, '192.0.2.3', service='api-1')
+                if name == 'supportflow-staging-api-2-1':
+                    return container_payload(name, '192.0.2.4', service='api-2')
+                raise AssertionError(f'unexpected call: {args!r}')
+
+            overrides, verified = resolve_staging_ingress_env(
+                env_missing_api1, live_runner, pool_path=pool
+            )
+            self.assertEqual(overrides, {'API_1_IPV4': '192.0.2.3'})
+            self.assertEqual(
+                verified,
+                {
+                    'REVERSE_PROXY_GATEWAY_IPV4': '192.0.2.2',
+                    'API_1_IPV4': '192.0.2.3',
+                    'API_2_IPV4': '192.0.2.4',
+                },
+            )
+
+            # Conflict in existing env file must fail closed without printing IP or CIDR.
+            env_conflict = b'API_1_IPV4=192.0.2.9\nAPI_2_IPV4=192.0.2.4\nREVERSE_PROXY_GATEWAY_IPV4=192.0.2.2\n'
+            with self.assertRaises(ValueError) as raised:
+                resolve_staging_ingress_env(env_conflict, live_runner, pool_path=pool)
+            self.assertIn('API_1_IPV4', str(raised.exception))
+            self.assertNotIn('192.0.2.', str(raised.exception))
+            self.assertNotIn('/28', str(raised.exception))
+
+            # Wrong Compose project label must fail closed.
+            def wrong_label_runner(*args):
+                if args[:3] == ('docker', 'network', 'inspect'):
+                    return net_payload()
+                name = args[2]
+                if name == 'supportflow-staging-api-1-1':
+                    return container_payload(name, '192.0.2.3', project='supportflow-production', service='api-1')
+                return live_runner(*args)
+
+            with self.assertRaises(ValueError) as raised:
+                resolve_staging_ingress_env(env_missing_api1, wrong_label_runner, pool_path=pool)
+            self.assertIn('API_1_IPV4', str(raised.exception))
+            self.assertNotIn('192.0.2.', str(raised.exception))
+
+            # Pool mismatch must fail closed.
+            bad_pool = Path(td) / 'bad.inc'
+            bad_pool.write_text('server 192.0.2.9:8080;\nserver 192.0.2.4:8080;\n', encoding='utf-8')
+            with self.assertRaises(ValueError) as raised:
+                resolve_staging_ingress_env(env_missing_api1, live_runner, pool_path=bad_pool)
+            self.assertNotIn('192.0.2.', str(raised.exception))
+
+            # Rollback with missing old api-1 container succeeds ONLY with verified source (cache or pool).
+            pool_only_api2 = Path(td) / 'rolling.inc'
+            pool_only_api2.write_text('server 192.0.2.4:8080;\n', encoding='utf-8')
+
+            def missing_api1_runner(*args):
+                if args[:3] == ('docker', 'network', 'inspect'):
+                    return net_payload({
+                        'gw': {'Name': 'supportflow-gateway-gateway-1', 'IPv4Address': '192.0.2.2/28'},
+                        'a2': {'Name': 'supportflow-staging-api-2-1', 'IPv4Address': '192.0.2.4/28'},
+                    })
+                name = args[2]
+                if name == 'supportflow-staging-api-1-1':
+                    raise h.subprocess.CalledProcessError(1, args, stderr=b'No such object')
+                return live_runner(*args)
+
+            rollback_overrides, _ = resolve_staging_ingress_env(
+                env_missing_api1,
+                missing_api1_runner,
+                pool_path=pool_only_api2,
+                allow_missing_api_containers=True,
+                verified_cache=verified,
+            )
+            self.assertEqual(rollback_overrides, {'API_1_IPV4': '192.0.2.3'})
+
+            # Without cache or pool entry for missing api-1, fail closed.
+            with self.assertRaises(ValueError) as raised:
+                resolve_staging_ingress_env(
+                    env_missing_api1,
+                    missing_api1_runner,
+                    pool_path=pool_only_api2,
+                    allow_missing_api_containers=True,
+                    verified_cache=None,
+                )
+            self.assertIn('API_1_IPV4', str(raised.exception))
+            self.assertNotIn('192.0.2.', str(raised.exception))
+
+            # First install with missing ingress keys refuses to guess.
+            with self.assertRaises(ValueError) as raised:
+                resolve_staging_ingress_env(
+                    env_missing_api1, live_runner, pool_path=pool, has_baseline=False
+                )
+            self.assertIn('API_1_IPV4', str(raised.exception))
+            self.assertNotIn('192.0.2.', str(raised.exception))
+
+    def test_version_compose_passes_verified_staging_ingress_ephemerally(self):
+        version = object.__new__(h.Version)
+        version.project = 'supportflow-staging'
+        version.target = 'staging'
+        version.ai_network = 'supportflow-staging-ai-network'
+        version.extra_env = {'API_1_IPV4': '192.0.2.3'}
+        version.env = h.Path('/tmp/protected.env')
+        version.root = h.Path('/tmp/release')
+        version.file = h.Path('/tmp/compose.yml')
+        version.run = Mock(return_value='{}')
+        version.compose('config')
+        extra = version.run.call_args.kwargs['extra']
+        self.assertEqual(extra['API_1_IPV4'], '192.0.2.3')
+        self.assertEqual(extra['DEPLOY_ENV'], 'staging')
+
+        # Production rejects ephemeral ingress overrides.
+        with self.assertRaises(ValueError):
+            h.Version(
+                h.Path('/tmp/release'), 'production', '0' * 64, Mock(),
+                extra_env={'API_1_IPV4': '192.0.2.3'},
+            )
+
+    def test_ephemeral_api1_ipv4_renders_compose_config_without_modifying_env_file(self):
+        import base64, shutil, tempfile
+        from pathlib import Path
+        if not shutil.which('docker'):
+            self.skipTest('docker CLI unavailable')
+        compose_file = Path(__file__).resolve().parents[2] / 'deploy' / 'compose.release.yml'
+        env_map = {
+            'CLAMAV_CONFIG_PATH': '/etc/supportflow/clamav/clamd.conf',
+            'POSTGRES_PASSWORD': 'fixture-not-a-secret',
+            'MIGRATOR_DATABASE_CONNECTION_STRING': 'Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_migrator;Password=fixture',
+            'APP_DATABASE_CONNECTION_STRING': 'Host=postgres;Port=5432;Database=servicedesk;Username=servicedesk_app;Password=fixture',
+            'API_2_IPV4': '192.0.2.4',
+            'REVERSE_PROXY_GATEWAY_IPV4': '192.0.2.2',
+            'JWT_SECRET_KEY': 'fixture-jwt-not-a-real-secret-key-0123456789',
+            'OTP_KEY': base64.b64encode(b'0' * 32).decode('ascii'),
+            'SMTP_HOST': 'smtp.example.invalid',
+            'SMTP_FROM_ADDRESS': 'noreply@example.invalid',
+            'ALLOWED_ORIGIN': 'https://staging.example.invalid',
+            'R2_ENDPOINT': 'https://example.invalid',
+            'R2_ACCESS_KEY_ID': 'fixture-id',
+            'R2_SECRET_ACCESS_KEY': 'fixture-key',
+            'R2_BUCKET': 'fixture-bucket',
+            'AI_S2S_BEARER_TOKEN': 'fixture-token-not-a-real-secret',
+            'AI_ENABLED': 'true',
+            'KNOWLEDGE_INDEX_ENABLED': 'true',
+            'ASPNETCORE_ENVIRONMENT': 'Staging',
+            'DOTNET_ENVIRONMENT': 'Staging',
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / 'deploy'
+            proj.mkdir()
+            env_file = root / 'protected.env'
+            img_file = root / 'images.env'
+            original_env = '\n'.join(f'{k}={v}' for k, v in env_map.items()) + '\n'
+            env_file.write_text(original_env, encoding='utf-8')
+            img_file.write_text(
+                '\n'.join([
+                    'API_IMAGE=ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'a' * 64,
+                    'WORKER_IMAGE=ghcr.io/supportflow-ai/servicedesk-worker@sha256:' + 'b' * 64,
+                    'DATABASE_IMAGE=ghcr.io/supportflow-ai/servicedesk-database@sha256:' + 'c' * 64,
+                ]) + '\n',
+                encoding='utf-8',
+            )
+            command = h.Commands()
+            command.end = h.time.monotonic() + 30
+            rendered = h.json.loads(command(
+                'docker', 'compose', '--project-name', 'supportflow-staging',
+                '--project-directory', str(proj),
+                '--env-file', str(env_file), '--env-file', str(img_file),
+                '-f', str(compose_file), 'config', '--format', 'json',
+                extra={
+                    'DEPLOY_ENV': 'staging',
+                    'AI_RUNTIME_NETWORK_NAME': 'supportflow-staging-ai-network',
+                    'API_1_IPV4': '192.0.2.3',
+                },
+            ))
+            self.assertEqual(
+                rendered['services']['api-1']['networks']['proxy-ingress']['ipv4_address'],
+                '192.0.2.3',
+            )
+            self.assertEqual(env_file.read_text(encoding='utf-8'), original_env)
 
     def test_rollback_order(self):
         for failed in ['api-1','api-2','worker']:

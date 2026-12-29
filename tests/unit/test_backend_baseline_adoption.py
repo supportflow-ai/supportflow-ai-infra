@@ -127,9 +127,120 @@ class BackendBaselineAdoptionTests(unittest.TestCase):
         self.assertIn("API_1_IPV4", command)
         self.assertIn("supportflow-staging-ingress", command)
         self.assertIn("__ENV_PREFLIGHT__", command)
+        self.assertIn("ephemeral_ingress_keys", command)
+        self.assertIn("unverified_ingress_keys", command)
+        self.assertIn("com.docker.compose.project", command)
+        self.assertIn("pools/staging.inc", command)
         self.assertNotIn("docker compose up", command)
         self.assertNotIn("docker compose down", command)
         self.assertNotIn("rm -rf", command)
+
+    def test_preflight_python_allows_verified_ephemeral_api1_and_rejects_conflict_without_leaking_ips(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from types import SimpleNamespace
+
+        command = adoption_ssm.preflight_command()
+        marker = "python3 -E -s - \"$ENV_FILE\" <<'PY'\n"
+        script = command.split(marker, 1)[1].split("\nPY\n", 1)[0]
+
+        def env_text(**overrides):
+            vals = {k: f"fixture-{k.lower()}" for k in adoption_ssm.REQUIRED_COMPOSE_ENV_KEYS}
+            vals.update({k: "true" for k in adoption_ssm.STAGING_REQUIRED_ENV_KEYS})
+            vals.update({
+                "REVERSE_PROXY_GATEWAY_IPV4": "192.0.2.2",
+                "API_2_IPV4": "192.0.2.4",
+            })
+            vals.pop("API_1_IPV4", None)
+            vals.update(overrides)
+            return "\n".join(f"{k}={v}" for k, v in vals.items()) + "\n"
+
+        def run_preflight(env_path, pool_path, *, api1_project="supportflow-staging", bad_pool=False):
+            script_local = script.replace(
+                "POOL_FILE = Path('/var/lib/supportflow/pools/staging.inc')",
+                f"POOL_FILE = Path({str(pool_path)!r})",
+            )
+            net = json.dumps([{
+                "IPAM": {"Config": [{"Subnet": "192.0.2.0/28", "IPRange": "192.0.2.8/29"}]},
+                "Containers": {
+                    "g": {"Name": "supportflow-gateway-gateway-1", "IPv4Address": "192.0.2.2/28"},
+                    "a1": {"Name": "supportflow-staging-api-1-1", "IPv4Address": "192.0.2.3/28"},
+                    "a2": {"Name": "supportflow-staging-api-2-1", "IPv4Address": "192.0.2.4/28"},
+                },
+            }])
+            if bad_pool:
+                pool_path.write_text("server 192.0.2.9:8080;\n", encoding="utf-8")
+            else:
+                pool_path.write_text("server 192.0.2.3:8080;\nserver 192.0.2.4:8080;\n", encoding="utf-8")
+
+            def fake_run(argv, **kwargs):
+                name = argv[2]
+                ips = {
+                    "supportflow-gateway-gateway-1": ("192.0.2.2", None),
+                    "supportflow-staging-api-1-1": ("192.0.2.3", ("api-1", api1_project)),
+                    "supportflow-staging-api-2-1": ("192.0.2.4", ("api-2", "supportflow-staging")),
+                }
+                ip, meta = ips[name]
+                labels = {}
+                if meta:
+                    labels = {"com.docker.compose.service": meta[0], "com.docker.compose.project": meta[1]}
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps([{
+                        "Config": {"Labels": labels},
+                        "NetworkSettings": {"Networks": {"supportflow-staging-ingress": {"IPAddress": ip}}},
+                    }]),
+                    stderr="",
+                )
+
+            out, err = io.StringIO(), io.StringIO()
+            rc = 0
+            with patch("subprocess.check_output", return_value=net), \
+                 patch("subprocess.run", side_effect=fake_run), \
+                 patch("sys.argv", ["preflight", str(env_path)]), \
+                 redirect_stdout(out), redirect_stderr(err):
+                try:
+                    exec(compile(script_local, "<preflight>", "exec"), {"__name__": "__main__"})
+                except SystemExit as exc:
+                    rc = exc.code if isinstance(exc.code, int) else 1
+            return rc, out.getvalue(), err.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            env_path = Path(td) / ".env.staging"
+            pool_path = Path(td) / "staging.inc"
+
+            env_path.write_text(env_text(), encoding="utf-8")
+            rc, out, err = run_preflight(env_path, pool_path)
+            self.assertEqual(rc, 0, err)
+            report = json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])
+            self.assertEqual(report["ephemeral_ingress_keys"], ["API_1_IPV4"])
+            self.assertEqual(report["unverified_ingress_keys"], [])
+            self.assertEqual(report["ingress_mismatches"], [])
+            self.assertNotIn("192.0.2.", out + err)
+            self.assertNotIn("/28", out + err)
+            self.assertNotIn("fixture-", out + err)
+
+            env_path.write_text(env_text(API_1_IPV4="192.0.2.9"), encoding="utf-8")
+            rc, out, err = run_preflight(env_path, pool_path)
+            self.assertEqual(rc, 1)
+            report = json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])
+            self.assertEqual(report["ingress_mismatches"], ["API_1_IPV4"])
+            self.assertNotIn("192.0.2.", out + err)
+
+            env_path.write_text(env_text(), encoding="utf-8")
+            rc, out, err = run_preflight(env_path, pool_path, api1_project="other-project")
+            self.assertEqual(rc, 1)
+            report = json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])
+            self.assertEqual(report["unverified_ingress_keys"], ["API_1_IPV4"])
+            self.assertNotIn("192.0.2.", out + err)
+
+            rc, out, err = run_preflight(env_path, pool_path, bad_pool=True)
+            self.assertEqual(rc, 1)
+            report = json.loads(out.split("__ENV_PREFLIGHT__", 1)[1])
+            self.assertFalse(report["pool_matches_expected"])
+            self.assertEqual(report["unverified_ingress_keys"], ["API_1_IPV4"])
+            self.assertEqual(report["ingress_mismatches"], ["API_2_IPV4"])
+            self.assertNotIn("192.0.2.", out + err)
 
     def test_adoption_bundle_contains_only_backend_release_assets(self):
         manifest = {
