@@ -13,11 +13,11 @@ import time
 if __package__:
     from . import release_bundle as bundle
     from . import release_host as host
-    from .release_gateway import atomic, resolve_staging_ingress_env
+    from .release_gateway import atomic, resolve_staging_ingress_env, verify_staging_gateway_contract
 else:
     import release_bundle as bundle
     import release_host as host
-    from release_gateway import atomic, resolve_staging_ingress_env
+    from release_gateway import atomic, resolve_staging_ingress_env, verify_staging_gateway_contract
 
 TARGET = "staging"
 IMAGE_KEYS = {
@@ -121,6 +121,26 @@ def adopt(args):
     if meta.get("infra_sha") != args.infra_sha:
         raise ValueError("Baseline bundle does not match the trusted Infra SHA")
 
+    env_file = base / "deploy" / ".env.staging"
+    if not env_file.is_file() or env_file.is_symlink():
+        raise ValueError("Backend protected environment file is missing or unsafe")
+    protected_env = env_file.read_bytes()
+    config_digest = bundle.sha(protected_env)
+
+    # Fail fast BEFORE creating any release directory or writing any state.
+    run = host.Commands()
+    run.end = time.monotonic() + 900
+    ingress_overrides, expected_map = resolve_staging_ingress_env(
+        protected_env,
+        run,
+        allow_missing_api_containers=False,
+        has_baseline=True,
+    )
+    verify_staging_gateway_contract(
+        run,
+        (expected_map["API_1_IPV4"], expected_map["API_2_IPV4"]),
+    )
+
     state.mkdir(parents=True, exist_ok=True)
     releases = state / "releases"
     releases.mkdir(parents=True, exist_ok=True)
@@ -130,11 +150,6 @@ def adopt(args):
         raise ValueError("Baseline release directory already exists; refusing to overwrite")
     release_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-    env_file = base / "deploy" / ".env.staging"
-    if not env_file.is_file() or env_file.is_symlink():
-        raise ValueError("Backend protected environment file is missing or unsafe")
-    protected_env = env_file.read_bytes()
-    config_digest = bundle.sha(protected_env)
     web = {"state": args.web_state, "id": args.web_id, "sha": args.web_sha}
     identity = [
         "supportflow-ai/supportflow-ai-infra",
@@ -151,14 +166,6 @@ def adopt(args):
         (root / "protected.env").write_bytes(protected_env)
         (root / "env.sha").write_text(config_digest, encoding="ascii")
 
-        run = host.Commands()
-        run.end = time.monotonic() + 900
-        ingress_overrides, _ = resolve_staging_ingress_env(
-            protected_env,
-            run,
-            allow_missing_api_containers=False,
-            has_baseline=True,
-        )
         baseline = host.Version(
             root, TARGET, digest, run, "supportflow-staging-ai-network",
             extra_env=ingress_overrides,
@@ -191,6 +198,11 @@ def adopt(args):
             "adopted_from": "verified-live-backend-runtime",
         }
 
+        # Re-verify gateway contract under lock immediately before committing state.
+        verify_staging_gateway_contract(
+            run,
+            (expected_map["API_1_IPV4"], expected_map["API_2_IPV4"]),
+        )
         os.replace(root, final_root)
         atomic(current, json.dumps(record, sort_keys=True).encode("utf-8"))
 

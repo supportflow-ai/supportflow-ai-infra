@@ -740,6 +740,139 @@ jobs:
           assert wrong_db_conn["status"] == "database_mismatch", wrong_db_conn
           assert wrong_db_conn["identity_verified"] is False, wrong_db_conn
           assert "other_fixture_db" not in json.dumps(wrong_db_conn), wrong_db_conn
+          assert mig_conn["role_contract_ok"] is True, mig_conn
+          for k in (
+              "login_ok", "no_super", "no_createdb", "no_createrole", "no_inherit",
+              "no_replication", "no_bypassrls", "no_memberships", "public_owner",
+              "db_connect", "db_temp", "no_db_create", "public_schema_create",
+              "public_schema_usage", "no_public_db_acl", "no_public_schema_acl",
+              "default_acl_no_public", "default_acl_tables_app_ok",
+              "default_acl_sequences_app_ok", "default_acl_functions_app_ok",
+          ):
+              assert mig_conn["role_contract"][k] is True, (k, mig_conn["role_contract"])
+
+          pg = os.environ["PG_CONTAINER"]
+          def admin_sql(sql):
+              proc = subprocess.run(
+                  ["docker", "exec", "-i", pg, "psql", "-U", "servicedesk", "-d", "servicedesk", "-v", "ON_ERROR_STOP=1"],
+                  input=sql, text=True, capture_output=True, check=False,
+              )
+              assert proc.returncode == 0, proc.stderr
+
+          def check_migrator_fail(expected_key):
+              res = audit._audit_migrator_connection(
+                  subprocess.run,
+                  {"MIGRATOR_DATABASE_CONNECTION_STRING": os.environ["MIG_CONN_ENV"]},
+                  container=pg,
+                  expected_database=audit_db_name,
+              )
+              assert res["evidence_status"] == "complete", res
+              assert res["status"] == "role_contract_mismatch", res
+              assert res["identity_verified"] is False, res
+              assert res["role_contract_ok"] is False, res
+              assert res["role_contract"][expected_key] is False, (expected_key, res["role_contract"])
+
+          # Negative PG17 case 1: wrong creator role (admin instead of servicedesk_migrator) for tables.
+          admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public REVOKE DELETE ON TABLES FROM servicedesk_app; ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk IN SCHEMA public GRANT DELETE ON TABLES TO servicedesk_app;")
+          try:
+              check_migrator_fail("default_acl_tables_app_ok")
+          finally:
+              admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk IN SCHEMA public REVOKE DELETE ON TABLES FROM servicedesk_app; ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public GRANT DELETE ON TABLES TO servicedesk_app;")
+
+          # Negative PG17 case 2: global default ACL does NOT satisfy schema public contract for sequences.
+          admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public REVOKE SELECT ON SEQUENCES FROM servicedesk_app; ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator GRANT SELECT ON SEQUENCES TO servicedesk_app;")
+          try:
+              check_migrator_fail("default_acl_sequences_app_ok")
+          finally:
+              admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator REVOKE SELECT ON SEQUENCES FROM servicedesk_app; ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public GRANT SELECT ON SEQUENCES TO servicedesk_app;")
+
+          # Negative PG17 case 3: missing app default EXECUTE on functions in public.
+          admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM servicedesk_app;")
+          try:
+              check_migrator_fail("default_acl_functions_app_ok")
+          finally:
+              admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO servicedesk_app;")
+
+          # Negative PG17 case 4: PUBLIC direct DB ACL, PUBLIC schema public ACL, PUBLIC default ACL.
+          admin_sql("GRANT CONNECT ON DATABASE servicedesk TO PUBLIC;")
+          try:
+              check_migrator_fail("no_public_db_acl")
+          finally:
+              admin_sql("REVOKE ALL ON DATABASE servicedesk FROM PUBLIC;")
+
+          admin_sql("GRANT USAGE ON SCHEMA public TO PUBLIC;")
+          try:
+              check_migrator_fail("no_public_schema_acl")
+          finally:
+              admin_sql("REVOKE ALL ON SCHEMA public FROM PUBLIC;")
+
+          admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;")
+          try:
+              check_migrator_fail("default_acl_no_public")
+          finally:
+              admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk_migrator IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;")
+
+          # Non-tightening check: PUBLIC default ACL for a different creator role is outside verify_postgres_roles.sql contract.
+          admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;")
+          try:
+              ok_other_role = audit._audit_migrator_connection(
+                  subprocess.run,
+                  {"MIGRATOR_DATABASE_CONNECTION_STRING": os.environ["MIG_CONN_ENV"]},
+                  container=pg,
+                  expected_database=audit_db_name,
+              )
+              assert ok_other_role["status"] == "ok" and ok_other_role["role_contract"]["default_acl_no_public"] is True, ok_other_role
+          finally:
+              admin_sql("ALTER DEFAULT PRIVILEGES FOR ROLE servicedesk IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;")
+
+          # Duplicate candidate check on real PG17:
+          # (a) Default container pg_hba.conf may use trust on loopback -> must fail closed as multiple_verified.
+          bad_pw_conn = os.environ["MIG_CONN_ENV"].rsplit("Password=", 1)[0] + "Password=ci_wrong_pw_0000"
+          cand_trust, cand_trust_ev = audit._verify_migrator_candidates(
+              subprocess.run,
+              [bad_pw_conn, os.environ["MIG_CONN_ENV"]],
+              expected_database=audit_db_name,
+              container=pg,
+          )
+          print("PG17_CANDIDATE_TRUST_CHECK:", json.dumps(cand_trust, sort_keys=True))
+          assert cand_trust_ev == "complete", cand_trust_ev
+          assert cand_trust["verified_count"] == 2 and cand_trust["status"] == "multiple_verified", cand_trust
+          assert cand_trust["unique_verified"] is False, cand_trust
+
+          # (b) Enforce scram-sha-256 on TCP loopback to verify wrong password fails auth while valid passes uniquely.
+          scram_proc = subprocess.run(
+              [
+                  "docker", "exec", pg, "sh", "-c",
+                  "printf 'host all all 127.0.0.1/32 scram-sha-256\\nhost all all ::1/128 scram-sha-256\\n' > /tmp/hba_head && "
+                  "cat \"$PGDATA/pg_hba.conf\" >> /tmp/hba_head && cp /tmp/hba_head \"$PGDATA/pg_hba.conf\" && rm -f /tmp/hba_head",
+              ],
+              text=True, capture_output=True, check=False,
+          )
+          assert scram_proc.returncode == 0, scram_proc.stderr
+          admin_sql("SELECT pg_reload_conf();")
+          cand_summary, cand_ev = audit._verify_migrator_candidates(
+              subprocess.run,
+              [bad_pw_conn, os.environ["MIG_CONN_ENV"]],
+              expected_database=audit_db_name,
+              container=pg,
+          )
+          print("PG17_CANDIDATE_SCRAM_CHECK:", json.dumps(cand_summary, sort_keys=True))
+          assert cand_ev == "complete", cand_ev
+          assert cand_summary["status"] == "unique_verified", cand_summary
+          assert cand_summary["unique_verified"] is True, cand_summary
+          assert cand_summary["verified_count"] == 1, cand_summary
+          assert cand_summary["auth_failed_count"] == 1, cand_summary
+          assert cand_summary["execution_error_count"] == 0, cand_summary
+          assert "ci_wrong_pw_0000" not in json.dumps(cand_summary), cand_summary
+
+          # Restored contract passes again.
+          restored = audit._audit_migrator_connection(
+              subprocess.run,
+              {"MIGRATOR_DATABASE_CONNECTION_STRING": os.environ["MIG_CONN_ENV"]},
+              container=pg,
+              expected_database=audit_db_name,
+          )
+          assert restored["status"] == "ok" and restored["identity_verified"] is True, restored
           PY
 
           DATA_CHECK="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc "SELECT (SELECT visibility FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT visibility FROM public.article_versions WHERE \"Id\"='33333333-3333-3333-3333-333333333333') || '|' || (SELECT (search_vector IS NOT NULL)::text FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT (profile_hash IS NULL)::text FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444') || '|' || (SELECT count(*)::text FROM public.\"AspNetUsers\" WHERE \"Id\"='11111111-1111-1111-1111-111111111111');")"
