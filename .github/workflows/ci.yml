@@ -144,7 +144,8 @@ jobs:
           WRONG_AGE_KEY="$KEY_DIR/ephemeral-wrong.key"
           mkdir -p "$SHIM_BIN" "$FAKE_R2" "$KEY_DIR"
           cleanup() {
-            docker rm -f "$PG" >/dev/null 2>&1 || true
+            # Remove only this disposable CI container and its own anonymous volume(s).
+            docker rm -fv "$PG" >/dev/null 2>&1 || true
             rm -rf -- "$WORK"
           }
           trap cleanup EXIT
@@ -291,7 +292,29 @@ jobs:
           test "$DST_HASH" = "$SRC_HASH"
           SRC_AFTER="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d src_fake_db -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
           test "$SRC_AFTER" = "$SRC_HASH"
-          echo "R2_REAL_AGE_PG17_CHECK: {\"real_age\":true,\"ciphertext_verified\":true,\"wrong_key_refused\":true,\"wrong_key_target_tables\":0,\"corrupt_refused\":true,\"corrupt_target_tables\":0,\"source_db_refused\":true,\"nonempty_refused\":true,\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_untouched\":true}"
+          # 6. Also test valid restore_ prefix matching manifest SOURCE_DATABASE (bypassing regex guard) with real age.
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_source;"
+          docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE restore_from_source_ci;"
+          docker exec -i "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source <<'SQL'
+          CREATE TABLE public.fake_items (id int PRIMARY KEY, note text NOT NULL, payload bytea NOT NULL);
+          INSERT INTO public.fake_items (id, note, payload) VALUES
+            (7, 'Nguồn restore_source', E'\\xdeadbeef00');
+          SQL
+          SRC2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          POSTGRES_DB="restore_source" BACKUP_ID="pg17-src-prefix-001" bash scripts/backup_postgres_r2.sh
+          SRC2_MANIFEST="postgres/restore_source/pg17-src-prefix-001.dump.age.manifest.json"
+          if ! SAME_SRC_ERR="$(AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_source BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh 2>&1)"; then
+            echo "$SAME_SRC_ERR" | grep -q "matches source database from manifest"
+          else
+            echo "::error::Expected restore to refuse restore_source matching manifest database"
+            exit 1
+          fi
+          SRC2_STILL="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_source -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$SRC2_STILL" = "$SRC2_HASH"
+          AGE_IDENTITY_FILE="$AGE_KEY" RESTORE_TARGET_CONFIRMATION=DISPOSABLE_TARGET_ONLY RESTORE_POSTGRES_DB=restore_from_source_ci BACKUP_MANIFEST_KEY="$SRC2_MANIFEST" bash scripts/restore_postgres_r2_disposable.sh
+          DST2_HASH="$(docker exec "$PG" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore_from_source_ci -Atc "SELECT id || '|' || note || '|' || encode(payload, 'hex') FROM public.fake_items ORDER BY id;")"
+          test "$DST2_HASH" = "$SRC2_HASH"
+          echo "R2_REAL_AGE_PG17_CHECK: {\"real_age\":true,\"ciphertext_verified\":true,\"wrong_key_refused\":true,\"wrong_key_target_tables\":0,\"corrupt_refused\":true,\"corrupt_target_tables\":0,\"source_db_refused\":true,\"same_source_prefixed_refused\":true,\"nonempty_refused\":true,\"backup\":\"ok\",\"restore\":\"ok\",\"binary_utf8_parity\":true,\"source_untouched\":true}"
 
   smoke:
     name: Disposable Stack & Full Smoke Test (${{ matrix.profile }})

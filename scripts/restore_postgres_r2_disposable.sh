@@ -28,6 +28,14 @@ umask 077
   echo "R2_ENDPOINT must use HTTPS" >&2
   exit 2
 }
+[[ "$RESTORE_DOCKER_CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || {
+  echo "Refusing restore: RESTORE_DOCKER_CONTEXT contains unsupported characters" >&2
+  exit 2
+}
+[[ "$RESTORE_POSTGRES_CONTAINER" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] || {
+  echo "Refusing restore: RESTORE_POSTGRES_CONTAINER contains unsupported characters" >&2
+  exit 2
+}
 [[ "$RESTORE_POSTGRES_DB" =~ ^(restore|disposable)_[A-Za-z0-9_.-]+$ ]] || {
   echo "Refusing restore: target database name must start with restore_ or disposable_" >&2
   exit 2
@@ -77,6 +85,8 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as source:
     value = json.load(source)
 
+if not isinstance(value, dict):
+    raise SystemExit("Invalid backup manifest root object")
 if value.get("schemaVersion") != 1 or value.get("format") != "postgresql-custom":
     raise SystemExit("Unsupported backup manifest schema or format")
 if value.get("encryption") != "age":
@@ -84,23 +94,30 @@ if value.get("encryption") != "age":
 archive_key = value.get("archiveKey", "")
 if not isinstance(archive_key, str) or not archive_key or archive_key.startswith("/") or ".." in archive_key.split("/"):
     raise SystemExit("Invalid archive key")
-plain = value.get("plaintext", {})
-encrypted = value.get("encrypted", {})
+plain = value.get("plaintext")
+encrypted = value.get("encrypted")
 for item in (plain, encrypted):
-    if not re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", ""))):
+    if not isinstance(item, dict):
+        raise SystemExit("Invalid checksum block in manifest")
+    sha = item.get("sha256")
+    if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
         raise SystemExit("Invalid SHA-256 in manifest")
-    if not isinstance(item.get("sizeBytes"), int) or item["sizeBytes"] <= 0:
+    size = item.get("sizeBytes")
+    if type(size) is not int or size <= 0:
         raise SystemExit("Invalid archive size in manifest")
-for field in ("backupId", "database"):
-    if not isinstance(value.get(field), str) or not value[field]:
-        raise SystemExit("Missing backup identity")
+backup_id = value.get("backupId")
+if not isinstance(backup_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", backup_id):
+    raise SystemExit("Invalid backupId in manifest")
+source_db = value.get("database")
+if not isinstance(source_db, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", source_db):
+    raise SystemExit("Invalid source database in manifest")
 print(archive_key)
 print(plain["sha256"])
 print(plain["sizeBytes"])
 print(encrypted["sha256"])
 print(encrypted["sizeBytes"])
-print(value["database"])
-print(value["backupId"])
+print(source_db)
+print(backup_id)
 PY
 )
 [[ "${#METADATA[@]}" -eq 7 ]] || {
@@ -115,6 +132,13 @@ EXPECTED_ENCRYPTED_SIZE="${METADATA[4]}"
 SOURCE_DATABASE="${METADATA[5]}"
 BACKUP_ID="${METADATA[6]}"
 
+# Refuse restoring into the same database recorded in the manifest, even if it uses restore_/disposable_ prefix.
+if [[ "${RESTORE_POSTGRES_DB,,}" == "${SOURCE_DATABASE,,}" ]]; then
+  echo "Refusing restore: target database matches source database from manifest" >&2
+  exit 2
+fi
+
+# Note: database name checks do not prove volume isolation if an operator attaches a live volume under another name.
 echo "Downloading encrypted archive for backup ID '$BACKUP_ID'"
 aws s3api get-object --endpoint-url "$R2_ENDPOINT" --region auto \
   --bucket "$R2_BACKUP_BUCKET" --key "$ARCHIVE_KEY" "$ENCRYPTED_FILE" >/dev/null
@@ -136,7 +160,11 @@ ACTUAL_PLAIN_SIZE="$(wc -c < "$DUMP_FILE" | tr -d ' ')"
   exit 1
 }
 
-docker --context "$RESTORE_DOCKER_CONTEXT" context show >/dev/null
+ACTUAL_DOCKER_CONTEXT="$(docker --context "$RESTORE_DOCKER_CONTEXT" context show)"
+[[ "$ACTUAL_DOCKER_CONTEXT" == "$RESTORE_DOCKER_CONTEXT" ]] || {
+  echo "Refusing restore: resolved Docker context does not match RESTORE_DOCKER_CONTEXT" >&2
+  exit 2
+}
 docker --context "$RESTORE_DOCKER_CONTEXT" exec -i "$RESTORE_POSTGRES_CONTAINER" \
   pg_restore --list < "$DUMP_FILE" >/dev/null
 
