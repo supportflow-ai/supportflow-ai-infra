@@ -712,6 +712,17 @@ jobs:
           assert db["immutable_unaccent"]["wrong_schema_count"] == 0, db
           assert db["immutable_unaccent"]["wrong_signature_count"] == 0, db
           assert db["migrator_ready"] is True, db
+          assert db["app_role_ready"] is True, db
+          assert db["app_role_attributes_ok"] is True, db
+          assert db["app_object_privileges_ok"] is True, db
+          assert db["app_role"]["exists"] is True, db["app_role"]
+          assert db["app_role"]["object_privileges_checked"] is True, db["app_role"]
+          assert db["app_role"]["history_table_isolated"] is True, db["app_role"]
+          assert db["app_role"]["missing_crud_table_count"] == 0, db["app_role"]
+          assert db["app_role"]["forbidden_table_priv_count"] == 0, db["app_role"]
+          assert db["app_role"]["missing_seq_priv_count"] == 0, db["app_role"]
+          assert db["app_role"]["forbidden_seq_update_count"] == 0, db["app_role"]
+          assert db["app_role"]["missing_fn_execute_count"] == 0, db["app_role"]
           assert db["target_tables_ready"] is True, db
           assert db["missing_required_target_tables"] == [], db
           assert db["unowned_target_tables"] == [], db
@@ -873,6 +884,51 @@ jobs:
               expected_database=audit_db_name,
           )
           assert restored["status"] == "ok" and restored["identity_verified"] is True, restored
+
+          # Negative PG17 servicedesk_app checks (attributes, DB/schema, object privileges) without modifying migrator.
+          def check_app_role_fail(field, expected_val):
+              app_db, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+              assert app_db["evidence_status"] == "complete", app_db
+              assert app_db["app_role_ready"] is False, app_db
+              assert app_db["readiness_status"] == "not_ready", app_db
+              assert app_db["app_role"][field] == expected_val, (field, app_db["app_role"])
+
+          admin_sql("GRANT TEMP ON DATABASE servicedesk TO servicedesk_app;")
+          try:
+              check_app_role_fail("no_db_temp", False)
+          finally:
+              admin_sql("REVOKE TEMP ON DATABASE servicedesk FROM servicedesk_app;")
+
+          admin_sql("GRANT SELECT ON TABLE public.\"__EFMigrationsHistory\" TO servicedesk_app;")
+          try:
+              check_app_role_fail("history_table_isolated", False)
+          finally:
+              admin_sql("REVOKE ALL ON TABLE public.\"__EFMigrationsHistory\" FROM servicedesk_app;")
+
+          admin_sql("GRANT TRUNCATE ON TABLE public.articles TO servicedesk_app;")
+          try:
+              app_db, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+              assert app_db["app_role_ready"] is False and app_db["app_role"]["forbidden_table_priv_count"] >= 1, app_db["app_role"]
+          finally:
+              admin_sql("REVOKE TRUNCATE ON TABLE public.articles FROM servicedesk_app;")
+
+          admin_sql("REVOKE DELETE ON TABLE public.articles FROM servicedesk_app;")
+          try:
+              app_db, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+              assert app_db["app_role_ready"] is False and app_db["app_role"]["missing_crud_table_count"] >= 1, app_db["app_role"]
+          finally:
+              admin_sql("GRANT DELETE ON TABLE public.articles TO servicedesk_app;")
+
+          admin_sql("REVOKE EXECUTE ON FUNCTION public.immutable_unaccent(text) FROM servicedesk_app;")
+          try:
+              app_db, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+              assert app_db["app_role_ready"] is False and app_db["app_role"]["missing_fn_execute_count"] >= 1, app_db["app_role"]
+          finally:
+              admin_sql("GRANT EXECUTE ON FUNCTION public.immutable_unaccent(text) TO servicedesk_app;")
+
+          app_restored, _ = audit._audit_database_with_context(subprocess.run, container=pg)
+          assert app_restored["app_role_ready"] is True and app_restored["readiness_status"] == "ready", app_restored
+          print("PG17_APP_ROLE_CHECK:", json.dumps(app_restored["app_role"], sort_keys=True))
           PY
 
           DATA_CHECK="$(docker exec "$PG" psql -U servicedesk -d servicedesk -tAc "SELECT (SELECT visibility FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT visibility FROM public.article_versions WHERE \"Id\"='33333333-3333-3333-3333-333333333333') || '|' || (SELECT (search_vector IS NOT NULL)::text FROM public.articles WHERE \"Id\"='22222222-2222-2222-2222-222222222222') || '|' || (SELECT (profile_hash IS NULL)::text FROM public.knowledge_index_jobs WHERE id='44444444-4444-4444-4444-444444444444') || '|' || (SELECT count(*)::text FROM public.\"AspNetUsers\" WHERE \"Id\"='11111111-1111-1111-1111-111111111111');")"

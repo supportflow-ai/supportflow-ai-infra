@@ -233,6 +233,88 @@ SELECT 'MIGRATOR_ROLE|' || json_build_object(
     'public_schema_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_migrator')
         THEN has_schema_privilege('servicedesk_migrator', 'public', 'CREATE') ELSE false END
 )::text;
+SELECT 'APP_ROLE|' || json_build_object(
+    'exists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app'),
+    'login_ok', COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_super', COALESCE((SELECT NOT rolsuper FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_createdb', COALESCE((SELECT NOT rolcreatedb FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_createrole', COALESCE((SELECT NOT rolcreaterole FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_inherit', COALESCE((SELECT NOT rolinherit FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_replication', COALESCE((SELECT NOT rolreplication FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_bypassrls', COALESCE((SELECT NOT rolbypassrls FROM pg_roles WHERE rolname = 'servicedesk_app'), false),
+    'no_memberships', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN (SELECT count(*) = 0 FROM pg_auth_members am
+              JOIN pg_roles r ON r.oid = am.roleid
+              JOIN pg_roles m ON m.oid = am.member
+              WHERE m.rolname = 'servicedesk_app' OR r.rolname = 'servicedesk_app')
+        ELSE false END,
+    'db_connect', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN has_database_privilege('servicedesk_app', current_database(), 'CONNECT') ELSE false END,
+    'no_db_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN NOT has_database_privilege('servicedesk_app', current_database(), 'CREATE') ELSE false END,
+    'no_db_temp', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN NOT has_database_privilege('servicedesk_app', current_database(), 'TEMP') ELSE false END,
+    'public_schema_usage', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN has_schema_privilege('servicedesk_app', 'public', 'USAGE') ELSE false END,
+    'no_public_schema_create', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app')
+        THEN NOT has_schema_privilege('servicedesk_app', 'public', 'CREATE') ELSE false END,
+    'object_privileges_checked', to_regclass('public."__EFMigrationsHistory"') IS NOT NULL,
+    'history_table_isolated', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL THEN true
+        WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN false
+        ELSE NOT (
+            has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'SELECT')
+            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'INSERT')
+            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'UPDATE')
+            OR has_table_privilege('servicedesk_app', 'public."__EFMigrationsHistory"', 'DELETE')
+        ) END,
+    'missing_crud_table_count', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
+          OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN 0
+        ELSE (SELECT count(*)::int FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> '__EFMigrationsHistory'
+                AND NOT (has_table_privilege('servicedesk_app', c.oid, 'SELECT')
+                     AND has_table_privilege('servicedesk_app', c.oid, 'INSERT')
+                     AND has_table_privilege('servicedesk_app', c.oid, 'UPDATE')
+                     AND has_table_privilege('servicedesk_app', c.oid, 'DELETE')))
+        END,
+    'forbidden_table_priv_count', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
+          OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN 0
+        ELSE (SELECT count(*)::int FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> '__EFMigrationsHistory'
+                AND (has_table_privilege('servicedesk_app', c.oid, 'TRUNCATE')
+                  OR has_table_privilege('servicedesk_app', c.oid, 'REFERENCES')
+                  OR has_table_privilege('servicedesk_app', c.oid, 'TRIGGER')))
+        END,
+    'missing_seq_priv_count', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
+          OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN 0
+        ELSE (SELECT count(*)::int FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind = 'S'
+                AND NOT (has_sequence_privilege('servicedesk_app', c.oid, 'USAGE')
+                     AND has_sequence_privilege('servicedesk_app', c.oid, 'SELECT')))
+        END,
+    'forbidden_seq_update_count', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
+          OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN 0
+        ELSE (SELECT count(*)::int FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public' AND c.relkind = 'S'
+                AND has_sequence_privilege('servicedesk_app', c.oid, 'UPDATE'))
+        END,
+    'missing_fn_execute_count', CASE
+        WHEN to_regclass('public."__EFMigrationsHistory"') IS NULL
+          OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'servicedesk_app') THEN 0
+        ELSE (SELECT count(*)::int FROM pg_proc p
+              JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public'
+                AND NOT has_function_privilege('servicedesk_app', p.oid, 'EXECUTE'))
+        END
+)::text;
 SELECT 'TARGET_TABLES|' || """ + _target_tables_sql_expr() + """;
 SELECT to_regclass('public."__EFMigrationsHistory"') IS NOT NULL AS history_exists \\gset
 \\if :history_exists
@@ -655,6 +737,8 @@ def _parse_database_output_with_context(stdout):
             key = "immutable_unaccent"
         elif line.startswith("MIGRATOR_ROLE|"):
             key = "migrator_role"
+        elif line.startswith("APP_ROLE|"):
+            key = "app_role"
         elif line.startswith("TARGET_TABLES|"):
             key = "target_tables"
         elif line.startswith("MIGRATION_COUNT|"):
@@ -673,6 +757,7 @@ def _parse_database_output_with_context(stdout):
         "unaccent",
         "immutable_unaccent",
         "migrator_role",
+        "app_role",
         "target_tables",
         "migrations",
     }
@@ -742,6 +827,52 @@ def _parse_database_output_with_context(stdout):
         and migrator_role["public_owner"]
         and migrator_role["public_schema_create"]
     )
+
+    try:
+        app_role_raw = json.loads(records["app_role"])
+    except json.JSONDecodeError:
+        return invalid_metadata()
+    app_bool_fields = (
+        "exists",
+        "login_ok",
+        "no_super",
+        "no_createdb",
+        "no_createrole",
+        "no_inherit",
+        "no_replication",
+        "no_bypassrls",
+        "no_memberships",
+        "db_connect",
+        "no_db_create",
+        "no_db_temp",
+        "public_schema_usage",
+        "no_public_schema_create",
+        "object_privileges_checked",
+        "history_table_isolated",
+    )
+    app_int_fields = (
+        "missing_crud_table_count",
+        "forbidden_table_priv_count",
+        "missing_seq_priv_count",
+        "forbidden_seq_update_count",
+        "missing_fn_execute_count",
+    )
+    if not isinstance(app_role_raw, dict) or set(app_role_raw) != set(app_bool_fields) | set(app_int_fields):
+        return invalid_metadata()
+    if not all(isinstance(app_role_raw[f], bool) for f in app_bool_fields):
+        return invalid_metadata()
+    if not all(type(app_role_raw[f]) is int and app_role_raw[f] >= 0 for f in app_int_fields):
+        return invalid_metadata()
+    app_role = {f: app_role_raw[f] for f in (*app_bool_fields, *app_int_fields)}
+    app_attr_fields = app_bool_fields[:14]
+    app_role_attributes_ok = all(app_role[f] for f in app_attr_fields)
+    if app_role["object_privileges_checked"]:
+        app_object_privileges_ok = app_role["history_table_isolated"] and all(
+            app_role[f] == 0 for f in app_int_fields
+        )
+    else:
+        app_object_privileges_ok = True
+    app_role_ready = app_role_attributes_ok and app_object_privileges_ok
 
     try:
         tables_raw = json.loads(records["target_tables"])
@@ -887,7 +1018,7 @@ def _parse_database_output_with_context(stdout):
     schema_migrated = history_status == "complete"
     readiness_status = (
         "ready"
-        if bootstrap_prerequisites_ready and schema_migrated
+        if bootstrap_prerequisites_ready and schema_migrated and app_role_ready
         else "not_ready"
     )
     result = {
@@ -906,6 +1037,10 @@ def _parse_database_output_with_context(stdout):
         "immutable_unaccent_ready": immutable_unaccent_ready,
         "migrator_role": migrator_role,
         "migrator_ready": migrator_ready,
+        "app_role": app_role,
+        "app_role_attributes_ok": app_role_attributes_ok,
+        "app_object_privileges_ok": app_object_privileges_ok,
+        "app_role_ready": app_role_ready,
         "target_tables": target_tables,
         "target_tables_ready": target_tables_ready,
         "missing_required_target_tables": missing_required_target_tables,
@@ -1047,6 +1182,84 @@ def _all_bytes_equal(items):
     return all(hmac.compare_digest(first, other) for other in items[1:])
 
 
+def _classify_duplicate_dsn_in_memory(raw_items):
+    """Compare duplicate DSN occurrences purely in memory without DB probes, values, indices, or hashes."""
+    unquoted_items = [_strip_matching_quotes(item) for item in raw_items]
+    unquoted_bytes = [item.encode("utf-8") for item in unquoted_items]
+    if _all_bytes_equal(unquoted_bytes):
+        return {
+            "all_passwords_identical": True,
+            "non_auth_options_differ": False,
+            "duplicate_diff_class": "identical_unquoted",
+        }
+    aliases = {
+        "host": "host",
+        "server": "host",
+        "port": "port",
+        "database": "database",
+        "initial catalog": "database",
+        "username": "username",
+        "user id": "username",
+        "userid": "username",
+        "uid": "username",
+        "password": "password",
+        "pwd": "password",
+    }
+    passwords = []
+    non_pw_maps = []
+    for raw in unquoted_items:
+        if not raw.strip() or any(ch in raw for ch in ("\r", "\n", "\x00")):
+            return {
+                "all_passwords_identical": None,
+                "non_auth_options_differ": None,
+                "duplicate_diff_class": "unparseable_candidate",
+            }
+        parsed = {}
+        for segment in raw.split(";"):
+            piece = segment.strip()
+            if not piece:
+                continue
+            if "=" not in piece:
+                return {
+                    "all_passwords_identical": None,
+                    "non_auth_options_differ": None,
+                    "duplicate_diff_class": "unparseable_candidate",
+                }
+            k, v = piece.split("=", 1)
+            k_norm = k.strip().lower()
+            canonical = aliases.get(k_norm, k_norm)
+            val = _strip_matching_quotes(v.strip())
+            if canonical in parsed:
+                return {
+                    "all_passwords_identical": None,
+                    "non_auth_options_differ": None,
+                    "duplicate_diff_class": "unparseable_candidate",
+                }
+            parsed[canonical] = val
+        if "password" not in parsed:
+            return {
+                "all_passwords_identical": None,
+                "non_auth_options_differ": None,
+                "duplicate_diff_class": "unparseable_candidate",
+            }
+        passwords.append(parsed["password"].encode("utf-8"))
+        non_pw_maps.append(tuple(sorted((k, v) for k, v in parsed.items() if k != "password")))
+
+    all_pw_same = _all_bytes_equal(passwords)
+    non_pw_differ = len(set(non_pw_maps)) > 1
+    if not all_pw_same:
+        diff_class = "different_passwords"
+    elif non_pw_differ:
+        diff_class = "same_password_different_options"
+    else:
+        diff_class = "same_credentials_formatting_only"
+    return {
+        "all_passwords_identical": all_pw_same,
+        "non_auth_options_differ": non_pw_differ,
+        "duplicate_diff_class": diff_class,
+    }
+
+
 def _audit_deploy_env_with_context(base):
     env_path = base / DEPLOY_ENV_FILE.relative_to(BASE)
     legacy_path = base / LEGACY_DOTENV_FILE.relative_to(BASE)
@@ -1096,12 +1309,15 @@ def _audit_deploy_env_with_context(base):
         raw_items = occurrences[key]
         raw_bytes = [item.encode("utf-8") for item in raw_items]
         unquoted_bytes = [_strip_matching_quotes(item).encode("utf-8") for item in raw_items]
-        duplicate_key_status[key] = {
+        entry = {
             "occurrence_count": len(raw_items),
             "all_identical": _all_bytes_equal(raw_bytes),
             "all_identical_unquoted": _all_bytes_equal(unquoted_bytes),
             "has_empty_occurrence": any(not _strip_matching_quotes(item) for item in raw_items),
         }
+        if key in CONNECTION_STRING_KEYS:
+            entry.update(_classify_duplicate_dsn_in_memory(raw_items))
+        duplicate_key_status[key] = entry
 
     compose_syntax_likely = sum(
         malformed_classes.get(cls, 0)
