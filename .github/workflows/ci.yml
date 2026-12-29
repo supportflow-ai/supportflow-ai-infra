@@ -827,13 +827,13 @@ jobs:
               'app_connect', has_database_privilege('servicedesk_app'::name, current_database()::text, 'CONNECT'::text),
               'app_temp', has_database_privilege('servicedesk_app'::name, current_database()::text, 'TEMP'::text),
               'app_create', has_database_privilege('servicedesk_app'::name, current_database()::text, 'CREATE'::text),
-              'public_db_acl_count', (SELECT count(*)::int FROM pg_database d CROSS JOIN LATERAL aclexplode(COALESCE(d.datacl, '{}'::aclitem[])) a WHERE d.datname = current_database() AND a.grantee = 0::oid)
+              'public_db_acl_count', (SELECT count(*)::int FROM (SELECT d.datacl FROM pg_database d WHERE d.datname = current_database() AND d.datacl IS NOT NULL OFFSET 0) db CROSS JOIN LATERAL aclexplode(db.datacl) a WHERE a.grantee = 0::oid)
             ),
             'schema_privs', json_build_object(
               'migrator_create', has_schema_privilege('servicedesk_migrator'::name, 'public'::text, 'CREATE'::text),
               'app_usage', has_schema_privilege('servicedesk_app'::name, 'public'::text, 'USAGE'::text),
               'app_create', has_schema_privilege('servicedesk_app'::name, 'public'::text, 'CREATE'::text),
-              'public_schema_acl_count', (SELECT count(*)::int FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, '{}'::aclitem[])) a WHERE n.nspname = 'public' AND a.grantee = 0::oid)
+              'public_schema_acl_count', (SELECT count(*)::int FROM (SELECT n.nspacl FROM pg_namespace n WHERE n.nspname = 'public' AND n.nspacl IS NOT NULL OFFSET 0) ns CROSS JOIN LATERAL aclexplode(ns.nspacl) a WHERE a.grantee = 0::oid)
             ),
             'default_acl', COALESCE((SELECT json_agg(d.defaclobjtype::text || '|' || COALESCE(gr.rolname, 'PUBLIC') || '|' || a.privilege_type ORDER BY d.defaclobjtype::text, COALESCE(gr.rolname, 'PUBLIC'), a.privilege_type) FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace CROSS JOIN LATERAL aclexplode(d.defaclacl) a LEFT JOIN pg_roles gr ON gr.oid = a.grantee WHERE n.nspname = 'public' AND pg_get_userbyid(d.defaclrole) = 'servicedesk_migrator'), '[]'::json),
             'history_app_any_crud', (
