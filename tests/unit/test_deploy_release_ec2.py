@@ -12,7 +12,7 @@ class DeployReleaseEc2Tests(unittest.TestCase):
         self.script_path = ROOT / "scripts/deploy_release_ec2.sh"
         self.script = self.script_path.read_text(encoding="utf-8")
         self.staging_wf = (ROOT / ".github/workflows/staging-release.yml").read_text(encoding="utf-8")
-        self.prod_wf = (ROOT / ".github/workflows/production-deploy.yml").read_text(encoding="utf-8")
+        self.prod_wf = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
 
     def test_deploy_script_bash_syntax(self):
         bash = shutil.which("bash")
