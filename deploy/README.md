@@ -167,9 +167,9 @@ AI Staging và AI Production chạy trên cùng Backend EC2 nhưng trong hai Com
 Tạo hai env file riêng trên EC2 từ [ai-runtime.env.example](ai-runtime.env.example): `deploy/.env.ai-staging` và `deploy/.env.ai-production`, quyền `0600`. Mỗi file chỉ chứa một `AI_S2S_BEARER_TOKEN` riêng, tối thiểu 32 ký tự, khớp chính xác với `AI_S2S_BEARER_TOKEN` trong Backend env cùng môi trường.
 Không dùng chung token, không commit hoặc in secret vào log/chat. Backend gọi `http://ai-service:8000` qua network riêng theo `DEPLOY_ENV`, không qua public ingress.
 
-- `AI_PRODUCTION_S2S_TOKEN` khớp `deploy/.env.production:AI_S2S_BEARER_TOKEN`.
 
-Không dùng lại cùng một token cho hai môi trường. Không commit hoặc in giá trị token vào log/chat. Backend Compose dùng endpoint nội bộ cố định `http://ai-service:8000`; `AI_SERVICE_BASE_URL` cũ (nếu còn trong env file) không còn được sử dụng.
+Mỗi Backend env file chỉ chứa token của AI cùng môi trường. Không dùng lại token giữa Staging và Production. Backend gọi endpoint nội bộ `http://ai-service:8000` qua network tương ứng; `AI_SERVICE_BASE_URL` cũ không còn được dùng trong topology này.
+
 
 ### 2. Triển khai image đã được duyệt
 
