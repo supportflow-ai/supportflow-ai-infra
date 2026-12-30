@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Safely reconcile Production AI release journals on the Production EC2 host."""
+import hashlib
 import json
 import re
 import sys
@@ -64,9 +65,7 @@ def verify_runtime(project, pointer):
 
     version = _load_version(pointer)
     require(
-        pointer.get("config_sha256") == __import__(
-            "hashlib"
-        ).sha256(version.env.read_bytes()).hexdigest()
+        pointer.get("config_sha256") == hashlib.sha256(version.env.read_bytes()).hexdigest()
         and pointer.get("ai") == version.manifest["images"]["ai-service"],
         "Production AI pointer không khớp release artifact",
     )
