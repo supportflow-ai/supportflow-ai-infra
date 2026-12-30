@@ -574,6 +574,28 @@ def verify_reusable_release(root, data, digest, target, env):
 
 
 
+
+def first_install_release_layout_is_safe(releases, candidate_directory, candidate_root):
+    """Allow unrelated orphan release directories without modifying or adopting them.
+
+    The caller separately proves that no current pointer or Docker resources exist.
+    A directory for this exact candidate may be reused only when it contains exactly
+    the candidate digest directory; verify_reusable_release validates its contents.
+    """
+    existing = list(releases.iterdir())
+    if any(not path.is_dir() or path.is_symlink() for path in existing):
+        return False
+    if not candidate_directory.exists():
+        return True
+    return (
+        candidate_directory.is_dir()
+        and not candidate_directory.is_symlink()
+        and list(candidate_directory.iterdir()) == [candidate_root]
+        and candidate_root.is_dir()
+        and not candidate_root.is_symlink()
+    )
+
+
 def deploy(target, archive, approval):
     require(target in b.PROJECTS and approval['project']==target,'Sai project')
     run = Commands()
@@ -621,18 +643,11 @@ def deploy(target, archive, approval):
     else:
         candidate_directory = releases/rid
         candidate_root = candidate_directory/digest
-        existing = list(releases.iterdir())
-        reusable = (
-            len(existing) == 1
-            and existing[0] == candidate_directory
-            and candidate_directory.is_dir()
-            and not candidate_directory.is_symlink()
-            and list(candidate_directory.iterdir()) == [candidate_root]
-            and candidate_root.is_dir()
-            and not candidate_root.is_symlink()
+        layout_safe = first_install_release_layout_is_safe(
+            releases, candidate_directory, candidate_root
         )
         require(prior is None and not current.exists() and approval['first_install'] is True and
-                not (state/'current-images.env').exists() and (not existing or reusable),
+                not (state/'current-images.env').exists() and layout_safe,
                 'Thiếu bản A')
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
