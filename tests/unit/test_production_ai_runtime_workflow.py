@@ -37,6 +37,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         compose = (ROOT / "deploy/compose.ai-ec2.yml").read_text()
         self.assertIn("name: supportflow-production-ai-runtime", compose)
         self.assertIn("supportflow-production-ai-network", compose)
+        self.assertIn("SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${AI_PRODUCTION_CLASSIFIER_PROVIDER:-rule}", compose)
         self.assertIn("AI_PRODUCTION_S2S_TOKEN", compose)
         self.assertNotIn("AI_STAGING_S2S_TOKEN", compose)
         self.assertNotIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", compose)
@@ -122,6 +123,20 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("production-ai-runtime", verifier)
         self.assertIn("sha256:[0-9a-f]{64}", verifier)
         self.assertIn("EXPECTED_INFRA_SHA", verifier)
+
+
+    def test_production_smoke_matches_isolated_rule_runtime_contract(self):
+        smoke = (ROOT / "scripts/smoke_production_ai_runtime.py").read_text()
+        self.assertIn(
+            'assert ready == {"status": "ready", "classifier": "rule"}, ready',
+            smoke,
+        )
+        self.assertIn(
+            'result = request_json("/v1/ticket-classifications", payload)',
+            smoke,
+        )
+        self.assertNotIn("X-SupportFlow-Classifier", smoke)
+        self.assertNotIn('profile="rule"', smoke)
 
     def test_production_ssm_generated_host_bootstrap_python_is_valid(self):
         import runpy

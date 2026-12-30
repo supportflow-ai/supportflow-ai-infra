@@ -15,10 +15,8 @@ BASE_URL = os.environ.get("PRODUCTION_AI_BASE_URL", "http://ai-service:8000").rs
 TOKEN = os.environ["AI_PRODUCTION_S2S_TOKEN"]
 
 
-def request_json(path: str, payload: dict | None = None, *, profile: str | None = None) -> dict:
+def request_json(path: str, payload: dict | None = None) -> dict:
     headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
-    if profile is not None:
-        headers["X-SupportFlow-Classifier"] = profile
     request = urllib.request.Request(
         BASE_URL + path,
         data=None if payload is None else json.dumps(payload).encode("utf-8"),
@@ -72,15 +70,14 @@ def smoke_classifiers() -> None:
         "description": "Cisco AnyConnect không kết nối",
     }
     expect_unauthorized("/v1/ticket-classifications", payload)
-    for profile in ("rule",):
-        result = request_json("/v1/ticket-classifications", payload, profile=profile)
-        assert result["requestId"] == payload["requestId"], (profile, result)
-        assert result["ticketId"] == payload["ticketId"], (profile, result)
-        assert any(
-            item.get("field") == "category" and item.get("value") == "VPN"
-            for item in result["suggestions"]
-        ), (profile, result)
-        print(f"classifier {profile}: PASS")
+    result = request_json("/v1/ticket-classifications", payload)
+    assert result["requestId"] == payload["requestId"], result
+    assert result["ticketId"] == payload["ticketId"], result
+    assert any(
+        item.get("field") == "category" and item.get("value") == "VPN"
+        for item in result["suggestions"]
+    ), result
+    print("classifier rule: PASS")
 
 
 def smoke_embedding() -> None:
@@ -116,7 +113,7 @@ def smoke_embedding() -> None:
 def main() -> None:
     wait_ready()
     ready = request_json("/health/ready")
-    assert ready == {"status": "ready", "classifiers": ["ml", "rule"]}, ready
+    assert ready == {"status": "ready", "classifier": "rule"}, ready
     embedding = request_json("/health/embedding")
     assert embedding == {"status": "ready"}, embedding
     smoke_classifiers()

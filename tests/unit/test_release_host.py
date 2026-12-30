@@ -839,6 +839,7 @@ class HostTests(unittest.TestCase):
                 'Env': [
                     'SUPPORTFLOW_AI_ENVIRONMENT=production',
                     'SUPPORTFLOW_AI_AUTH_ENABLED=true',
+                    'SUPPORTFLOW_AI_CLASSIFIER_PROVIDER=rule',
                     'SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER=rule',
                     'SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5',
                     'SUPPORTFLOW_AI_SERVICE_TOKEN=' + 'p' * 48,
