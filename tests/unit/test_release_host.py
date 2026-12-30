@@ -124,6 +124,13 @@ class HostTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Release cũ không đầy đủ'):
                     h.verify_reusable_release(root, b'payload', 'a' * 64, 'production-ai-runtime', b'env')
 
+                (root / 'extra').unlink()
+                outside = Path(td) / 'outside'
+                outside.write_text('outside', encoding='utf-8')
+                (root / 'link').symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, 'Release cũ chứa symlink'):
+                    h.verify_reusable_release(root, b'payload', 'a' * 64, 'production-ai-runtime', b'env')
+
     def test_non_compose_command_failure_keeps_original_exception(self):
         command = h.Commands()
         command.end = h.time.monotonic() + 30
