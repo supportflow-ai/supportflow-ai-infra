@@ -757,8 +757,6 @@ def deploy(target, archive, approval):
         new.provision_required_extensions()
         new.migrate()
     change,replaced = rolling_change(run,project,previous,new,services,gateway,ai)
-    phase('rolling')
-
     def finish():
         if target == AI:
             new.smoke_production_ai()
