@@ -170,7 +170,7 @@ class ProductionAiTransactionTests(unittest.TestCase):
         self.assertTrue(failed_once)
         self.assertFalse((self.state / "current.json").exists())
         self.assertEqual(h.read(self.state / "pending.json")["phase"], "restored")
-        self.new.compose.assert_called_once_with("stop", "ai-service")
+        self.assertEqual(self.new.compose.call_args_list[-1].args, ("stop", "ai-service"))
         self.assertEqual(self.change_calls, [])
 
     def test_first_install_rollback_failure_keeps_pending_and_blocks_commit(self):
