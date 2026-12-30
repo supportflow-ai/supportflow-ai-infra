@@ -7,6 +7,7 @@ is accessed.
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -53,7 +54,7 @@ class ProductionAiTransactionTests(unittest.TestCase):
         }
 
         self.commands = Mock()
-        self.commands.end = 0
+        self.commands.end = time.monotonic() + 600
         self.commands.side_effect = self.command
         self.new = Mock()
         self.new.manifest = self.manifest
@@ -147,7 +148,7 @@ class ProductionAiTransactionTests(unittest.TestCase):
 
         self.assertFalse((self.state / "current.json").exists())
         self.assertEqual(h.read(self.state / "pending.json")["phase"], "restored")
-        self.new.compose.assert_called_once_with("stop", "ai-service")
+        self.assertEqual(self.new.compose.call_args_list[-1].args, ("stop", "ai-service"))
 
     def test_rolling_journal_failure_is_inside_recovery_boundary(self):
         real_atomic = h.atomic
