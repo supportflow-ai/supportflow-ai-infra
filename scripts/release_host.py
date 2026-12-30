@@ -544,6 +544,36 @@ def rolling_change(run,project,previous,new,services,gateway,ai):
     return change,replaced
 
 
+
+def verify_reusable_release(root, data, digest, target, env):
+    """Accept only a complete, byte-identical orphan of this exact candidate."""
+    require(root.is_dir() and not root.is_symlink(), 'Sai thư mục release cũ')
+    meta = b.verify(data, digest, target)
+    expected = set(meta['hashes']) | {
+        'bundle.json', 'payload.tar.gz', 'protected.env', 'env.sha'
+    }
+    actual = set()
+    for path in root.rglob('*'):
+        require(not path.is_symlink(), 'Release cũ chứa symlink')
+        if path.is_file():
+            actual.add(path.relative_to(root).as_posix())
+        else:
+            require(path.is_dir(), 'Release cũ chứa filesystem entry không hợp lệ')
+    require(actual == expected, 'Release cũ không đầy đủ hoặc có tệp ngoài Candidate')
+    require((root/'payload.tar.gz').read_bytes() == data, 'Payload release cũ không khớp Candidate')
+    for name, expected_hash in meta['hashes'].items():
+        require(b.sha((root/name).read_bytes()) == expected_hash, 'Release cũ đã thay đổi')
+    expected_bundle_hash = b.sha(json.dumps(meta,sort_keys=True).encode())
+    require(b.sha((root/'bundle.json').read_bytes()) == expected_bundle_hash,
+            'Bundle metadata release cũ đã thay đổi')
+    config_hash = b.sha(env)
+    require((root/'protected.env').read_bytes() == env and
+            (root/'env.sha').read_text(encoding='ascii') == config_hash,
+            'Cấu hình release cũ không khớp cấu hình đã duyệt')
+    return meta
+
+
+
 def deploy(target, archive, approval):
     require(target in b.PROJECTS and approval['project']==target,'Sai project')
     run = Commands()
@@ -585,8 +615,21 @@ def deploy(target, archive, approval):
                 previous.manifest['releaseId']==prior['id'] and
                 all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
     else:
-        require(prior is None and not current.exists() and approval['first_install'] is True and not (state/'current-images.env').exists() and
-                not any(releases.iterdir()), 'Thiếu bản A')
+        candidate_directory = releases/rid
+        candidate_root = candidate_directory/digest
+        existing = list(releases.iterdir())
+        reusable = (
+            len(existing) == 1
+            and existing[0] == candidate_directory
+            and candidate_directory.is_dir()
+            and not candidate_directory.is_symlink()
+            and list(candidate_directory.iterdir()) == [candidate_root]
+            and candidate_root.is_dir()
+            and not candidate_root.is_symlink()
+        )
+        require(prior is None and not current.exists() and approval['first_install'] is True and
+                not (state/'current-images.env').exists() and (not existing or reusable),
+                'Thiếu bản A')
         for kind in ('container','volume','network'):
             require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
                             '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
@@ -606,14 +649,20 @@ def deploy(target, archive, approval):
     job = state/'runs'/b.sha(json.dumps(identity).encode())
     job.mkdir(parents=True)
     directory = releases/rid
-    directory.mkdir()
+    if directory.exists():
+        require(directory.is_dir() and not directory.is_symlink(), 'Sai thư mục release')
+    else:
+        directory.mkdir()
     root = directory/digest
-    b.verify(data,digest,target,root)
-    (root/'payload.tar.gz').write_bytes(data)
     env = (BASE/'deploy'/('.env.'+target)).read_bytes()
     require(b.sha(env)==approval['config_sha256'],'Sai phiên bản cấu hình ngoài Git')
-    atomic(root/'protected.env',env)
-    atomic(root/'env.sha',b.sha(env).encode())
+    if root.exists():
+        verify_reusable_release(root,data,digest,target,env)
+    else:
+        b.verify(data,digest,target,root)
+        (root/'payload.tar.gz').write_bytes(data)
+        atomic(root/'protected.env',env)
+        atomic(root/'env.sha',b.sha(env).encode())
     new_extra = None
     if target == 'staging':
         new_extra, verified_staging_ingress = resolve_staging_ingress_env(
