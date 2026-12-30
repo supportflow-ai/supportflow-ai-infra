@@ -7,6 +7,11 @@ on:
         description: 'Exact Backend Production commit whose CI and images must be verified'
         type: string
         required: true
+      confirm_production:
+        description: 'Nhập DEPLOY-PRODUCTION để phê duyệt riêng Backend Production'
+        type: string
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -203,6 +208,7 @@ jobs:
 
   deploy-backend-production:
     name: Deploy Backend only to EC2 Production
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production == 'DEPLOY-PRODUCTION'
     needs: validate-backend
     environment: production
     runs-on: ubuntu-24.04
