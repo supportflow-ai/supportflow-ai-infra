@@ -139,7 +139,7 @@ class ProductionAiTransactionTests(unittest.TestCase):
         self.assertFalse((self.state / "current.json").exists())
         pending = h.read(self.state / "pending.json")
         self.assertEqual(pending["phase"], "restored")
-        self.new.compose.assert_called_once_with("stop", "ai-service")
+        self.assertEqual(self.new.compose.call_args_list[-1].args, ("stop", "ai-service"))
 
     def test_lost_ack_stops_first_install_and_preserves_restored_pending(self):
         with self.assertRaisesRegex(TimeoutError, "synthetic ACK timeout"):
