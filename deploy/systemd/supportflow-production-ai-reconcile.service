@@ -1,0 +1,25 @@
+[Unit]
+Description=SupportFlow Production AI release reconciliation
+Documentation=https://github.com/supportflow-ai/supportflow-ai-infra
+Requires=docker.service
+After=docker.service
+ConditionPathIsDirectory=/opt/supportflow-ai-infra/.deploy-state/production-ai-runtime
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -E -s /opt/supportflow-ai-infra/scripts/reconcile_production_ai_runtime.py --production-ai-only
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/opt/supportflow-ai-infra/.deploy-state /var/lock
+ReadOnlyPaths=/opt/supportflow-ai-infra/deploy/.env.production-ai-runtime
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
