@@ -21,6 +21,8 @@ class AiVmComposeTests(unittest.TestCase):
         self.assertEqual(config["name"], "supportflow-production-ai-runtime")
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], token)
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER"], "rule")
         self.assertNotIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", service["environment"])
         self.assertNotIn("SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER", service["environment"])
         self.assertNotIn("ports", service)
