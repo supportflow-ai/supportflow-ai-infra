@@ -594,6 +594,10 @@ def deploy(target, archive, approval):
     releases = state/'releases'
     releases.mkdir(parents=True,exist_ok=True)
     project = 'supportflow-'+target
+    # A release ID is immutable during upgrades. Only a first install may
+    # reuse an existing directory, and only after the exact-artifact checks below.
+    if prior is not None and (releases/rid).exists():
+        raise ValueError('Release ID đã tồn tại khi nâng cấp')
     ai = target in (AI, STAGING_AI)
     services = ('ai-service',) if ai else SERVICES
     previous = None
