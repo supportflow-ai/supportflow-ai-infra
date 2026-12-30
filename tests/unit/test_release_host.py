@@ -83,6 +83,47 @@ class HostTests(unittest.TestCase):
         self.assertIn('stderr withheld', message)
         self.assertNotIn('fixture-secret-value', message)
 
+    def test_reusable_release_accepts_only_complete_exact_candidate(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'release'
+            root.mkdir()
+            payload = b'candidate-payload'
+            digest = h.b.sha(payload)
+            env = b'DEPLOY_ENV=production\\n'
+            file_name = 'deploy/compose.ai-ec2.yml'
+            file_data = b'compose-content'
+            meta = {'hashes': {file_name: h.b.sha(file_data)}}
+            (root / 'deploy').mkdir()
+            (root / file_name).write_bytes(file_data)
+            (root / 'bundle.json').write_bytes(h.json.dumps(meta, sort_keys=True).encode())
+            (root / 'payload.tar.gz').write_bytes(payload)
+            (root / 'protected.env').write_bytes(env)
+            (root / 'env.sha').write_text(h.b.sha(env), encoding='ascii')
+
+            with patch.object(h.b, 'verify', return_value=meta):
+                self.assertEqual(
+                    h.verify_reusable_release(root, payload, digest, 'production-ai-runtime', env),
+                    meta,
+                )
+                (root / file_name).write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'Release cũ đã thay đổi'):
+                    h.verify_reusable_release(root, payload, digest, 'production-ai-runtime', env)
+
+    def test_reusable_release_rejects_extra_files_and_symlinks(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'release'
+            root.mkdir()
+            (root / 'extra').write_text('unexpected', encoding='utf-8')
+            with patch.object(h.b, 'verify', return_value={'hashes': {}}):
+                with self.assertRaisesRegex(ValueError, 'Release cũ không đầy đủ'):
+                    h.verify_reusable_release(root, b'payload', 'a' * 64, 'production-ai-runtime', b'env')
+
     def test_non_compose_command_failure_keeps_original_exception(self):
         command = h.Commands()
         command.end = h.time.monotonic() + 30
