@@ -114,7 +114,7 @@ class TransactionTests(unittest.TestCase):
         directory.mkdir(parents=True)
         sentinel = directory/'preserve-me'
         sentinel.write_text('old release')
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(ValueError, 'Thiếu bản A'):
             self.execute()
         self.assertEqual(sentinel.read_text(), 'old release')
         self.assertEqual(h.read(self.current), self.prior)
