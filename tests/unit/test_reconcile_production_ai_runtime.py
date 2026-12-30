@@ -101,7 +101,7 @@ class ProductionAiReconciliationTests(unittest.TestCase):
         self.assertEqual(json.loads(self.pending.read_bytes())["phase"], "rolling")
 
     def test_wrong_pending_owner_is_rejected_without_mutation(self):
-        self.record["owner"] = self.owner[:-1] + [2]
+        self.record["owner"] = self.owner[:1] + ["untrusted-workflow.yml"] + self.owner[2:]
         self.save_pending()
 
         with self.assertRaisesRegex(ValueError, "Sai chủ lượt"):
