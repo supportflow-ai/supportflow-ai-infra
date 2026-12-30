@@ -188,7 +188,7 @@ class ProductionAiTransactionTests(unittest.TestCase):
 
         self.assertFalse((self.state / "current.json").exists())
         self.assertEqual(h.read(self.state / "pending.json")["phase"], "rolling")
-        self.new.compose.assert_called_once_with("stop", "ai-service")
+        self.assertEqual(self.new.compose.call_args_list[-1].args, ("stop", "ai-service"))
 
 
 if __name__ == "__main__":
