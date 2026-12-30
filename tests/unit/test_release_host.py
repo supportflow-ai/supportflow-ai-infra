@@ -194,10 +194,19 @@ class HostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             releases = Path(td) / 'releases'
             releases.mkdir()
-            (releases / 'unexpected-file').write_text('not a release directory', encoding='utf-8')
+            unexpected_file = releases / 'unexpected-file'
+            unexpected_file.write_text('not a release directory', encoding='utf-8')
             candidate = releases / 'candidate'
             candidate_root = candidate / ('b' * 64)
 
+            self.assertFalse(h.first_install_release_layout_is_safe(
+                releases, candidate, candidate_root
+            ))
+
+            unexpected_file.unlink()
+            outside = Path(td) / 'outside'
+            outside.mkdir()
+            (releases / 'release-link').symlink_to(outside, target_is_directory=True)
             self.assertFalse(h.first_install_release_layout_is_safe(
                 releases, candidate, candidate_root
             ))
