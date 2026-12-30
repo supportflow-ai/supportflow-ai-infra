@@ -131,6 +131,77 @@ class HostTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Release cũ chứa symlink'):
                     h.verify_reusable_release(root, b'payload', 'a' * 64, 'production-ai-runtime', b'env')
 
+    def test_first_install_allows_unrelated_orphan_release_directories_without_mutating_them(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            releases = Path(td) / 'releases'
+            releases.mkdir()
+            orphan = releases / 'previous-failed-release'
+            orphan_root = orphan / ('a' * 64)
+            orphan_root.mkdir(parents=True)
+            sentinel = orphan_root / 'preserve-me'
+            sentinel.write_text('orphan evidence', encoding='utf-8')
+
+            candidate = releases / 'new-candidate'
+            candidate_root = candidate / ('b' * 64)
+
+            self.assertTrue(h.first_install_release_layout_is_safe(
+                releases, candidate, candidate_root
+            ))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'orphan evidence')
+            self.assertFalse(candidate.exists())
+
+    def test_first_install_allows_exact_candidate_directory_for_reuse(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            releases = Path(td) / 'releases'
+            releases.mkdir()
+            orphan = releases / 'previous-failed-release'
+            orphan.mkdir()
+            candidate = releases / 'candidate'
+            candidate_root = candidate / ('b' * 64)
+            candidate_root.mkdir(parents=True)
+
+            self.assertTrue(h.first_install_release_layout_is_safe(
+                releases, candidate, candidate_root
+            ))
+
+    def test_first_install_rejects_candidate_directory_with_unexpected_entries(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            releases = Path(td) / 'releases'
+            releases.mkdir()
+            candidate = releases / 'candidate'
+            candidate.mkdir()
+            candidate_root = candidate / ('b' * 64)
+            candidate_root.mkdir()
+            (candidate / 'unexpected').write_text('do not adopt', encoding='utf-8')
+
+            self.assertFalse(h.first_install_release_layout_is_safe(
+                releases, candidate, candidate_root
+            ))
+
+    def test_first_install_rejects_non_directory_or_symlink_release_entries(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            releases = Path(td) / 'releases'
+            releases.mkdir()
+            (releases / 'unexpected-file').write_text('not a release directory', encoding='utf-8')
+            candidate = releases / 'candidate'
+            candidate_root = candidate / ('b' * 64)
+
+            self.assertFalse(h.first_install_release_layout_is_safe(
+                releases, candidate, candidate_root
+            ))
+
     def test_non_compose_command_failure_keeps_original_exception(self):
         command = h.Commands()
         command.end = h.time.monotonic() + 30
