@@ -114,7 +114,7 @@ class TransactionTests(unittest.TestCase):
         directory.mkdir(parents=True)
         sentinel = directory/'preserve-me'
         sentinel.write_text('old release')
-        with self.assertRaisesRegex(ValueError, 'Thiếu bản A'):
+        with self.assertRaisesRegex(ValueError, 'Release ID đã tồn tại khi nâng cấp'):
             self.execute()
         self.assertEqual(sentinel.read_text(), 'old release')
         self.assertEqual(h.read(self.current), self.prior)
