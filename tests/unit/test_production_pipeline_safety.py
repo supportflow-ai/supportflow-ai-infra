@@ -18,6 +18,8 @@ class ProductionPipelineSafetyTests(unittest.TestCase):
         deploy = backend["jobs"]["deploy-backend-production"]
         self.assertEqual(deploy["environment"], "production")
         self.assertIn("production", deploy["name"].lower())
+        self.assertIn("confirm_production", backend[True]["workflow_dispatch"]["inputs"])
+        self.assertIn("inputs.confirm_production == 'DEPLOY-PRODUCTION'", deploy["if"])
         source = (ROOT / ".github/workflows/production-backend-deploy.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/deploy_backend_release_ssm.py", source)
         self.assertNotIn("AI_IMAGE", deploy.get("env", {}))
