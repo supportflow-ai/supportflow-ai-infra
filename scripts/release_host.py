@@ -275,6 +275,7 @@ class Version:
             env = service['environment']
             require(env['SUPPORTFLOW_AI_ENVIRONMENT']=='production' and
                     env['SUPPORTFLOW_AI_AUTH_ENABLED']=='true' and
+                    env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule' and
                     env['SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER']=='rule' and
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
                     'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env and
@@ -481,6 +482,7 @@ def production_ai(run, manifest=None, expected_token=None):
             and c['State']['Health']['Status']=='healthy'
             and env.get('SUPPORTFLOW_AI_ENVIRONMENT')=='production'
             and env.get('SUPPORTFLOW_AI_AUTH_ENABLED')=='true'
+            and env.get('SUPPORTFLOW_AI_CLASSIFIER_PROVIDER')=='rule'
             and env.get('SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER')=='rule'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
             and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
