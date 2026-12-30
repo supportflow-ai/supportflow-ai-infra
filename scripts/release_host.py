@@ -807,7 +807,15 @@ def deploy(target, archive, approval):
             new.compose('stop','ai-service')
         phase('restored')
 
-    roll(previous,new,services,change,finish,recover)
+    def change_with_phase(version, svc):
+        # Persist the rolling phase inside roll()'s recovery boundary and before
+        # the first candidate mutation. If the journal write fails, roll() still
+        # invokes recovery and records the verified restored state.
+        if version is new and journal['phase'] == 'preparing':
+            phase('rolling')
+        change(version, svc)
+
+    roll(previous,new,services,change_with_phase,finish,recover)
     # current đã được đổi nguyên tử. Lỗi ghi biên bản sau commit không được rollback.
     phase('committed')
     atomic(job/'result.json',pending.read_bytes())
