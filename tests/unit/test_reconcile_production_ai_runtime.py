@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+ROOT = Path(__file__).resolve().parents[2]
+
 from scripts import reconcile_production_ai_runtime as reconcile
 from scripts.release_bundle import sha
 
@@ -100,6 +102,38 @@ class ProductionAiReconciliationTests(unittest.TestCase):
         self.assertTrue(self.pending.is_file())
         self.assertEqual(json.loads(self.pending.read_bytes())["phase"], "rolling")
 
+    def test_live_candidate_blocks_first_install_restore(self):
+        run = Mock(side_effect=["candidate-container-id", "true", "bridge"])
+        with patch.object(reconcile, "_commands", return_value=run):
+            self.assertFalse(reconcile._no_running_runtime())
+        self.assertEqual(run.call_count, 3)
+
+    def test_committed_runtime_requires_config_digest_and_immutable_ai_image(self):
+        import hashlib
+        pointer = {
+            "id": self.record["id"],
+            "sha256": self.record["sha256"],
+            "config_sha256": hashlib.sha256(b"protected-env").hexdigest(),
+            "ai": self.image,
+        }
+        version = Mock()
+        version.env.read_bytes.return_value = b"protected-env"
+        version.manifest = {"images": {"ai-service": self.image}}
+        version.healthy.return_value = True
+        with patch.object(reconcile, "_load_version", return_value=version):
+            self.assertTrue(reconcile.verify_runtime("production-ai-runtime", pointer))
+        version.healthy.assert_called_once_with("ai-service")
+
+    def test_systemd_timer_is_production_ai_scoped_and_periodic(self):
+        service = (ROOT / "deploy/systemd/supportflow-production-ai-reconcile.service").read_text()
+        timer = (ROOT / "deploy/systemd/supportflow-production-ai-reconcile.timer").read_text()
+        self.assertIn("--production-ai-only", service)
+        self.assertIn("ProtectSystem=strict", service)
+        self.assertIn("ReadWritePaths=/opt/supportflow-ai-infra/.deploy-state /var/lock", service)
+        self.assertIn("OnUnitActiveSec=5min", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertNotIn("aws ", service.lower())
+        self.assertNotIn("staging", service.lower())
     def test_wrong_pending_owner_is_rejected_without_mutation(self):
         self.record["owner"] = self.owner[:1] + ["untrusted-workflow.yml"] + self.owner[2:]
         self.save_pending()
