@@ -540,6 +540,170 @@ class HostTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.compare_foundation(old, new)
 
+    def test_compare_foundation_allows_additive_dataprotection_volume_only(self):
+        old = Mock()
+        old.target = "staging"
+        new = Mock()
+        new.target = "staging"
+        old.config = {
+            "networks": {
+                "app": {"name": "supportflow-staging-network"},
+                "ai-runtime": {"name": "supportflow-staging-ai-network", "external": True},
+            },
+            "volumes": {"postgres-data": {"name": "supportflow-staging-postgres-data"}},
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        new.config = {
+            "networks": {
+                "app": {"name": "supportflow-staging-network"},
+                "ai-runtime": {"name": "supportflow-staging-ai-network", "external": True},
+            },
+            "volumes": {
+                "postgres-data": {"name": "supportflow-staging-postgres-data"},
+                "dataprotection-keys": {"name": "supportflow-staging-dataprotection-keys"},
+            },
+            "services": {"postgres": {"image": "db"}, "clamav": {"image": "clamav"}},
+        }
+        old.healthy.return_value = True
+        h.compare_foundation(old, new)
+        new.config["volumes"]["dataprotection-keys"]["name"] = "supportflow-production-dataprotection-keys"
+        with self.assertRaises(ValueError):
+            h.compare_foundation(old, new)
+        new.config["volumes"]["dataprotection-keys"] = {
+            "name": "supportflow-staging-dataprotection-keys",
+            "external": True,
+        }
+        with self.assertRaises(ValueError):
+            h.compare_foundation(old, new)
+        new.config["volumes"]["dataprotection-keys"] = {"name": "supportflow-staging-dataprotection-keys"}
+        new.config["volumes"]["unexpected"] = {"name": "supportflow-staging-unexpected"}
+        with self.assertRaises(ValueError):
+            h.compare_foundation(old, new)
+
+    def test_validate_allowed_origin_rejects_malformed_and_accepts_strict_origins(self):
+        valid = (
+            "https://app.example.invalid",
+            "http://localhost:5173",
+            "https://app.example.invalid:8443",
+            "http://[::1]:5173",
+        )
+        for origin in valid:
+            with self.subTest(valid_origin=origin):
+                self.assertEqual(h.validate_allowed_origin(origin), origin)
+
+        invalid = (
+            "",
+            "https://frontend.example.invalid/path?x=1#frag/",
+            "https://a.example/",
+            "https://*.a.example",
+            "*",
+            "ftp://a.example",
+            " https://a.example ",
+            "https://a.example, https://b.example",
+            "https://user:pass@a.example",
+            "https://a.example?",
+            "https://a.example#",
+            "https://a.example\u00a0",
+        )
+        for origin in invalid:
+            with self.subTest(invalid_origin=origin):
+                with self.assertRaises(ValueError) as ctx:
+                    h.validate_allowed_origin(origin)
+                self.assertNotIn("user:pass", str(ctx.exception))
+
+    def test_ensure_dataprotection_volume_owner_rejects_traversal_symlinks_and_bad_metadata(self):
+        import json
+        import os
+        import stat
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        if os.name == "nt":
+            self.skipTest("POSIX O_NOFOLLOW/fchown/fchmod required")
+
+        target = "staging"
+        vol_name = f"supportflow-{target}-dataprotection-keys"
+        base_labels = {
+            "com.docker.compose.project": f"supportflow-{target}",
+            "com.docker.compose.volume": "dataprotection-keys",
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            volumes_base = root / "volumes"
+            valid_data = volumes_base / vol_name / "_data"
+            valid_data.mkdir(parents=True)
+            outside = root / "outside"
+            outside.mkdir()
+            link_parent = volumes_base / "link-parent"
+            link_parent.symlink_to(outside, target_is_directory=True)
+            sym_data = link_parent / "_data"
+            sym_data.mkdir()
+
+            def mk_run(info):
+                def _run(*args):
+                    if args[:3] == ("docker", "volume", "inspect"):
+                        return json.dumps([info])
+                    raise AssertionError(f"Unexpected command: {args}")
+                return _run
+
+            valid_info = {
+                "Name": vol_name,
+                "Driver": "local",
+                "Options": None,
+                "Labels": base_labels,
+                "Mountpoint": str(valid_data),
+            }
+
+            # (a) traversal attempt
+            traversal = dict(valid_info, Mountpoint=f"{volumes_base}/../../../../tmp/escape")
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(traversal), volumes_base=volumes_base)
+
+            # (b) ancestor symlink
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(dict(valid_info, Mountpoint=str(sym_data))), volumes_base=volumes_base)
+
+            # (b2) ancestor symlink in volumes_base itself (R4-INFRA-01)
+            alias = root / "alias"
+            alias.symlink_to(root / "real-base-target", target_is_directory=True)
+            real_base_volumes = root / "real-base-target" / "volumes"
+            alias_data = real_base_volumes / vol_name / "_data"
+            alias_data.mkdir(parents=True)
+            alias_volumes_base = alias / "volumes"
+            alias_mp = alias_volumes_base / vol_name / "_data"
+            with patch("os.fchown") as mock_fchown, patch("os.fchmod") as mock_fchmod:
+                with self.assertRaises(ValueError):
+                    h.ensure_dataprotection_volume_owner(
+                        target,
+                        mk_run(dict(valid_info, Mountpoint=str(alias_mp))),
+                        volumes_base=alias_volumes_base,
+                    )
+                mock_fchown.assert_not_called()
+                mock_fchmod.assert_not_called()
+
+            # (c) wrong Driver or non-empty Options
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(dict(valid_info, Driver="nfs")), volumes_base=volumes_base)
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(dict(valid_info, Options={"type": "tmpfs"})), volumes_base=volumes_base)
+
+            # (d) wrong volume name / not _data
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(dict(valid_info, Name="other-vol")), volumes_base=volumes_base)
+            with self.assertRaises(ValueError):
+                h.ensure_dataprotection_volume_owner(target, mk_run(dict(valid_info, Mountpoint=str(volumes_base / vol_name))), volumes_base=volumes_base)
+
+            # (e) valid local volume mountpoint succeeds with fchown(1654, 1654) and fchmod(0700)
+            with patch("os.fchown") as mock_fchown, patch("os.fchmod") as mock_fchmod:
+                h.ensure_dataprotection_volume_owner(target, mk_run(valid_info), volumes_base=volumes_base)
+                mock_fchown.assert_called_once()
+                self.assertEqual(mock_fchown.call_args.args[1:], (1654, 1654))
+                mock_fchmod.assert_called_once()
+                self.assertEqual(mock_fchmod.call_args.args[1], 0o700)
+                self.assertTrue(stat.S_ISDIR(os.stat(valid_data).st_mode))
+
     def test_ipam(self):
         self.assertEqual(addresses({'Subnet':'172.29.240.0/28','IPRange':'172.29.240.8/29'}),
                          ['172.29.240.2','172.29.240.3','172.29.240.4'])
