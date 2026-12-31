@@ -111,6 +111,8 @@ services:
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
       AllowedOrigins__0: ${ALLOWED_ORIGIN:?Set ALLOWED_ORIGIN for frontend CORS}
+      DataProtection__KeysPath: ${DATA_PROTECTION_KEYS_PATH:-}
+      DataProtection__ApplicationName: ${DATA_PROTECTION_APPLICATION_NAME:-}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
       ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -127,6 +129,8 @@ services:
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+    volumes:
+      - dataprotection-keys:/var/lib/servicedesk/dataprotection-keys
     healthcheck:
       test:
       - CMD-SHELL
@@ -177,6 +181,8 @@ services:
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
       Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-60}
       AllowedOrigins__0: ${ALLOWED_ORIGIN:?Set ALLOWED_ORIGIN for frontend CORS}
+      DataProtection__KeysPath: ${DATA_PROTECTION_KEYS_PATH:-}
+      DataProtection__ApplicationName: ${DATA_PROTECTION_APPLICATION_NAME:-}
       Auth__Registration__Enabled: ${AUTH_REGISTRATION_ENABLED:-false}
       ReverseProxy__KnownProxies__0: ${REVERSE_PROXY_GATEWAY_IPV4:?Set the gateway IP inside the dedicated ingress subnet}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -193,6 +199,8 @@ services:
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+    volumes:
+      - dataprotection-keys:/var/lib/servicedesk/dataprotection-keys
     healthcheck:
       test:
       - CMD-SHELL
@@ -231,6 +239,8 @@ services:
       Email__Smtp__Password: ${SMTP_PASSWORD:-}
       Email__Smtp__FromAddress: ${SMTP_FROM_ADDRESS:?Set SMTP_FROM_ADDRESS}
       Email__Smtp__FromName: ${SMTP_FROM_NAME:-SupportFlow}
+      DataProtection__KeysPath: ${DATA_PROTECTION_KEYS_PATH:-}
+      DataProtection__ApplicationName: ${DATA_PROTECTION_APPLICATION_NAME:-}
       Database__ConnectionString: ${APP_DATABASE_CONNECTION_STRING:?Set runtime database connection string}
       Ai__Enabled: ${AI_ENABLED:-false}
       R2__Endpoint: ${R2_ENDPOINT:?Set R2_ENDPOINT}
@@ -247,6 +257,8 @@ services:
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+    volumes:
+      - dataprotection-keys:/var/lib/servicedesk/dataprotection-keys
     depends_on:
       seed-roles:
         condition: service_completed_successfully
@@ -274,3 +286,5 @@ volumes:
     name: supportflow-${DEPLOY_ENV}-clamav-signatures
   postgres-data:
     name: supportflow-${DEPLOY_ENV}-postgres-data
+  dataprotection-keys:
+    name: supportflow-${DEPLOY_ENV}-dataprotection-keys

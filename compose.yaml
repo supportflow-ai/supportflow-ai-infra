@@ -1,4 +1,5 @@
 {
+  "x-dataprotection-warning": "ensure_dataprotection_volume_owner() only runs in Backend release flow (deploy/compose.release.yml). Direct Compose does NOT chown dataprotection-keys; keep DATA_PROTECTION_KEYS_PATH empty unless you promote Backend c8a395ef and manually create/chown the shared volume to 1654:1654 mode 0700 first.",
   "services": {
     "postgres": {
       "image": "pgvector/pgvector:0.8.1-pg17-bookworm@sha256:3e8b3adfd27b5707128f60956f62a793c3c9326ea8cfaf0eab7adccb5d700b21",
@@ -67,12 +68,23 @@
     },
     "api-1": {
       "image": "${API_IMAGE:?Set API_IMAGE}",
+      "x-dataprotection-warning": "Direct Compose does NOT call ensure_dataprotection_volume_owner(); keep DATA_PROTECTION_KEYS_PATH empty unless Backend c8a395ef is promoted and dataprotection-keys is manually chowned to 1654:1654 mode 0700.",
       "environment": {
         "ASPNETCORE_ENVIRONMENT": "${APP_ENVIRONMENT:-Production}",
         "Database__ConnectionString": "${RUNTIME_DATABASE_CONNECTION_STRING:?Set runtime database credential}",
         "Jwt__SecretKey": "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}",
         "Jwt__Issuer": "ServiceDesk",
         "Jwt__Audience": "ServiceDeskClient",
+        "AllowedOrigins__0": "${ALLOWED_ORIGIN:-}",
+        "DataProtection__KeysPath": "${DATA_PROTECTION_KEYS_PATH:-}",
+        "DataProtection__ApplicationName": "${DATA_PROTECTION_APPLICATION_NAME:-}",
+        "Email__Smtp__Host": "${SMTP_HOST:-}",
+        "Email__Smtp__Port": "${SMTP_PORT:-587}",
+        "Email__Smtp__EnableSsl": "${SMTP_ENABLE_SSL:-true}",
+        "Email__Smtp__UserName": "${SMTP_USERNAME:-}",
+        "Email__Smtp__Password": "${SMTP_PASSWORD:-}",
+        "Email__Smtp__FromAddress": "${SMTP_FROM_ADDRESS:-}",
+        "Email__Smtp__FromName": "${SMTP_FROM_NAME:-SupportFlow}",
         "ReverseProxy__KnownNetworks__0": "172.30.20.0/24",
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
@@ -85,6 +97,9 @@
         "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}",
         "Otp__Key": "${OTP_KEY:?Set OTP_KEY}"
       },
+      "volumes": [
+        "dataprotection-keys:/var/lib/servicedesk/dataprotection-keys"
+      ],
       "depends_on": {
         "seed-roles": {
           "condition": "service_completed_successfully"
@@ -96,12 +111,23 @@
     },
     "api-2": {
       "image": "${API_IMAGE:?Set API_IMAGE}",
+      "x-dataprotection-warning": "Direct Compose does NOT call ensure_dataprotection_volume_owner(); keep DATA_PROTECTION_KEYS_PATH empty unless Backend c8a395ef is promoted and dataprotection-keys is manually chowned to 1654:1654 mode 0700.",
       "environment": {
         "ASPNETCORE_ENVIRONMENT": "${APP_ENVIRONMENT:-Production}",
         "Database__ConnectionString": "${RUNTIME_DATABASE_CONNECTION_STRING:?Set runtime database credential}",
         "Jwt__SecretKey": "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY}",
         "Jwt__Issuer": "ServiceDesk",
         "Jwt__Audience": "ServiceDeskClient",
+        "AllowedOrigins__0": "${ALLOWED_ORIGIN:-}",
+        "DataProtection__KeysPath": "${DATA_PROTECTION_KEYS_PATH:-}",
+        "DataProtection__ApplicationName": "${DATA_PROTECTION_APPLICATION_NAME:-}",
+        "Email__Smtp__Host": "${SMTP_HOST:-}",
+        "Email__Smtp__Port": "${SMTP_PORT:-587}",
+        "Email__Smtp__EnableSsl": "${SMTP_ENABLE_SSL:-true}",
+        "Email__Smtp__UserName": "${SMTP_USERNAME:-}",
+        "Email__Smtp__Password": "${SMTP_PASSWORD:-}",
+        "Email__Smtp__FromAddress": "${SMTP_FROM_ADDRESS:-}",
+        "Email__Smtp__FromName": "${SMTP_FROM_NAME:-SupportFlow}",
         "ReverseProxy__KnownNetworks__0": "172.30.20.0/24",
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
@@ -114,6 +140,9 @@
         "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}",
         "Otp__Key": "${OTP_KEY:?Set OTP_KEY}"
       },
+      "volumes": [
+        "dataprotection-keys:/var/lib/servicedesk/dataprotection-keys"
+      ],
       "depends_on": {
         "seed-roles": {
           "condition": "service_completed_successfully"
@@ -125,9 +154,19 @@
     },
     "worker": {
       "image": "${WORKER_IMAGE:?Set WORKER_IMAGE}",
+      "x-dataprotection-warning": "Direct Compose does NOT call ensure_dataprotection_volume_owner(); keep DATA_PROTECTION_KEYS_PATH empty unless Backend c8a395ef is promoted and dataprotection-keys is manually chowned to 1654:1654 mode 0700.",
       "environment": {
         "Database__ConnectionString": "${RUNTIME_DATABASE_CONNECTION_STRING:?Set runtime database credential}",
         "DOTNET_ENVIRONMENT": "${APP_ENVIRONMENT:-Production}",
+        "DataProtection__KeysPath": "${DATA_PROTECTION_KEYS_PATH:-}",
+        "DataProtection__ApplicationName": "${DATA_PROTECTION_APPLICATION_NAME:-}",
+        "Email__Smtp__Host": "${SMTP_HOST:-}",
+        "Email__Smtp__Port": "${SMTP_PORT:-587}",
+        "Email__Smtp__EnableSsl": "${SMTP_ENABLE_SSL:-true}",
+        "Email__Smtp__UserName": "${SMTP_USERNAME:-}",
+        "Email__Smtp__Password": "${SMTP_PASSWORD:-}",
+        "Email__Smtp__FromAddress": "${SMTP_FROM_ADDRESS:-}",
+        "Email__Smtp__FromName": "${SMTP_FROM_NAME:-SupportFlow}",
         "R2__Endpoint": "${R2_ENDPOINT:-}",
         "R2__AccessKeyId": "${R2_ACCESS_KEY_ID:-}",
         "R2__SecretAccessKey": "${R2_SECRET_ACCESS_KEY:-}",
@@ -138,6 +177,9 @@
         "Attachments__MalwareScanning__Port": "${ATTACHMENT_SCANNER_PORT:-3310}",
         "Attachments__OrphanRetentionHours": "${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}"
       },
+      "volumes": [
+        "dataprotection-keys:/var/lib/servicedesk/dataprotection-keys"
+      ],
       "depends_on": {
         "seed-roles": {
           "condition": "service_completed_successfully"
@@ -172,7 +214,10 @@
     }
   },
   "volumes": {
-    "postgres_data": {}
+    "postgres_data": {},
+    "dataprotection-keys": {
+      "x-dataprotection-warning": "Direct Compose does NOT call ensure_dataprotection_volume_owner(); keep DATA_PROTECTION_KEYS_PATH empty unless Backend c8a395ef is promoted and this volume is manually chowned to 1654:1654 mode 0700."
+    }
   },
   "networks": {
     "servicedesk": {

@@ -37,12 +37,14 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/deploy_staging_ai_runtime_ssm.py", workflow)
         self.assertNotIn("production-deploy.yml", workflow)
         candidate = (ROOT / ".github/workflows/staging-ai-candidate.yml").read_text()
-        self.assertIn("Resolve immutable AI image digest from exact SHA tag", candidate)
-        self.assertIn("docker buildx imagetools inspect", candidate)
-        self.assertIn("sha-$SOURCE_SHA", candidate)
-        self.assertNotIn("Download and verify immutable AI digest artifact from exact CI run", candidate)
-        self.assertNotIn("ghcr-ai-service-", candidate)
-        self.assertNotIn("ai-service.json", candidate)
+        self.assertIn("Download and verify immutable AI digest artifact from exact CI run", candidate)
+        self.assertIn("scripts/verify_ai_digest_artifact.py", candidate)
+        self.assertIn("ghcr-ai-service-", candidate)
+        self.assertIn("ai-service.json", candidate)
+        self.assertIn("actions: read", candidate)
+        self.assertNotIn("packages: read", candidate)
+        self.assertNotIn("docker/login-action", candidate)
+        self.assertNotIn("docker buildx imagetools inspect", candidate)
         verifier = (ROOT / "scripts/verify_staging_ai_candidate.py").read_text()
         self.assertNotIn("imagetools inspect", verifier)
 
@@ -76,16 +78,34 @@ class StagingAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("bootstrap_staging_ai_runtime_env.py", script)
         self.assertIn('str(base / "deploy" / ".env.staging")', script)
 
-    def test_ssm_failure_receipt_is_prompt_and_does_not_emit_raw_commands_or_logs(self):
-        script = (ROOT / "scripts/deploy_staging_ai_runtime_ssm.py").read_text(encoding="utf-8")
+    def test_ssm_failure_receipt_is_prompt_and_uses_redacted_diagnostics(self):
+        script_path = ROOT / "scripts/deploy_staging_ai_runtime_ssm.py"
+        script = script_path.read_text(encoding="utf-8")
         self.assertIn('printf "status=%s line=%s stage=%s', script)
         self.assertIn('"$LINENO" "$STAGE" > "$WORK/failed"', script)
         self.assertIn("stage=deploy_ai_runtime_ec2", script)
-        self.assertIn('" > "$WORK/failed"', script)
+        self.assertIn("embedded_redactor_python()", script)
         self.assertIn("echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2", script)
-        self.assertIn('cat "$FAILED" >&2', script)
+        self.assertIn('sed -n \'1,45p\' "$FAILED" >&2', script)
+        self.assertIn("reason=unsupported_arch", script)
         self.assertNotIn("$BASH_COMMAND", script)
         self.assertNotIn('tail -n 100 "$WORK/deploy.log"', script)
+        env = {
+            "RUN_ID": "12345",
+            "RUN_ATTEMPT": "1",
+            "INFRA_SHA": "a" * 40,
+            "BUNDLE_SHA": "b" * 64,
+            "AWS_REGION": "ap-southeast-2",
+            "RELEASE_BUCKET": "release-bucket",
+            "RELEASE_ACCOUNT_ID": "123456789012",
+            "RELEASE_ID": "stg-12345-1",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            module = runpy.run_path(str(script_path), run_name="staging_ai_ssm_diag_test")
+            command = module["host_start_command"]()
+        diag_payload = command.split("<<'DIAG_PY'\n", 1)[1].split("\nDIAG_PY\n", 1)[0]
+        compile(diag_payload, "<generated-staging-redactor>", "exec")
+        self.assertNotIn("production", diag_payload.lower())
 
 
     def test_env_bootstrap_copies_backend_token_without_logging_it(self):

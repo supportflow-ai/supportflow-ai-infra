@@ -1,6 +1,7 @@
 """Bộ điều phối Linux. Chỉ nhận gói và biên bản đã được kiểm duyệt bên ngoài."""
 from contextlib import ExitStack
 from datetime import datetime
+import errno
 import hashlib
 import io
 import json
@@ -8,10 +9,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 
 if __package__:
     from . import release_bundle as b
@@ -229,6 +232,32 @@ def verify_storage(config, svc, container):
                  else m['Source']==source), 'Sai mount dịch vụ nền')
 
 
+def validate_allowed_origin(origin):
+    """Validate an absolute HTTP/HTTPS origin with no path, query, fragment, wildcard, userinfo, or whitespace."""
+    if not isinstance(origin, str) or not origin:
+        raise ValueError("ALLOWED_ORIGIN must be a non-empty HTTP/HTTPS origin")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in origin):
+        raise ValueError("ALLOWED_ORIGIN must not contain whitespace or control characters")
+    if "," in origin or "*" in origin or "?" in origin or "#" in origin:
+        raise ValueError("ALLOWED_ORIGIN must be a single origin without wildcards, query, or fragment")
+    parsed = urllib.parse.urlsplit(origin)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("ALLOWED_ORIGIN scheme must be http or https")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("ALLOWED_ORIGIN must not include userinfo")
+    if parsed.path != "" or parsed.query != "" or parsed.fragment != "":
+        raise ValueError("ALLOWED_ORIGIN must not include a path, trailing slash, query, or fragment")
+    if not parsed.hostname or parsed.netloc.endswith(":"):
+        raise ValueError("ALLOWED_ORIGIN must include a valid host")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("ALLOWED_ORIGIN has an invalid port") from error
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("ALLOWED_ORIGIN port is out of range")
+    return origin
+
+
 class Version:
     def __init__(self, root, target, digest, run, ai_network=None, extra_env=None):
         self.root, self.target, self.run = root,target,run
@@ -302,6 +331,8 @@ class Version:
                         env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
                         env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
                         'Staging Backend chưa bật đủ AI/Knowledge Index hoặc sai token')
+            for api in APIS:
+                validate_allowed_origin(self.config['services'][api]['environment'].get('AllowedOrigins__0', ''))
         if target == 'production':
             for service in ('api-1','api-2','worker'):
                 env = self.config['services'][service]['environment']
@@ -310,6 +341,8 @@ class Version:
                         env['KnowledgeIndex__Endpoint']=='http://ai-service:8000' and
                         env['Ai__BearerToken']==env['KnowledgeIndex__BearerToken'],
                         'Production Backend must use its independent Production AI runtime and token')
+            for api in APIS:
+                validate_allowed_origin(self.config['services'][api]['environment'].get('AllowedOrigins__0', ''))
 
     def compose(self,*args):
         extra = {'DEPLOY_ENV': self.target}
@@ -430,11 +463,137 @@ def compare_foundation(old,new):
                 'Backend AI network transition is not environment-isolated')
     else:
         require(old_networks==new_networks,'Mạng đã đổi')
-    require(old_networks==new_networks and old.config['volumes']==new.config['volumes'],
+    old_volumes = dict(old.config['volumes'])
+    new_volumes = dict(new.config['volumes'])
+    if new.target in ('staging','production') and 'dataprotection-keys' in new_volumes:
+        dp_vol = new_volumes['dataprotection-keys']
+        expected_dp_name = f"supportflow-{new.target}-dataprotection-keys"
+        if 'dataprotection-keys' not in old_volumes:
+            require(dp_vol.get('name') == expected_dp_name and not dp_vol.get('external'),
+                    'Data Protection volume transition is not environment-isolated')
+            new_volumes.pop('dataprotection-keys')
+    require(old_networks==new_networks and old_volumes==new_volumes,
             'Mạng nền hoặc volume đã đổi')
     for svc in FOUNDATION:
         require(old.config['services'][svc]==new.config['services'][svc] and old.healthy(svc),
                 'Dịch vụ nền cần bảo trì')
+
+
+DATAPROTECTION_KEYS_PATH = '/var/lib/servicedesk/dataprotection-keys'
+DOCKER_VOLUMES_BASE = Path('/var/lib/docker/volumes')
+APP_UID = 1654
+
+
+def _open_dir_chain_nofollow(path):
+    """Open an absolute directory component-by-component from '/' with O_NOFOLLOW."""
+    for attr in ('O_NOFOLLOW', 'O_DIRECTORY'):
+        require(hasattr(os, attr), f'Platform lacks os.{attr} required for safe directory traversal')
+    raw = str(path)
+    require(path.is_absolute() and '\x00' not in raw
+            and '.' not in raw.split('/') and '..' not in raw.split('/'),
+            'Data Protection volume path must be absolute without traversal segments')
+    parts = [part for part in path.parts if part != '/']
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    dir_fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            next_fd = os.open(part, flags, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        require(stat.S_ISDIR(os.fstat(dir_fd).st_mode),
+                'Data Protection volume mountpoint is not a directory')
+        return dir_fd
+    except OSError as error:
+        os.close(dir_fd)
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError('Data Protection volume path contains a symlink or non-directory component') from error
+        raise
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+def _assert_no_symlink_from_root(path):
+    """Reject any symlink component from '/' through the target path."""
+    raw = str(path)
+    require(path.is_absolute() and '\x00' not in raw
+            and '.' not in raw.split('/') and '..' not in raw.split('/'),
+            'Data Protection volume path must be absolute without traversal segments')
+    current = Path('/')
+    for part in (p for p in path.parts if p != '/'):
+        current = current / part
+        st = os.lstat(current)
+        require(not stat.S_ISLNK(st.st_mode), 'Data Protection volume path contains a symlink')
+
+
+def ensure_dataprotection_volume_owner(target, run, *, volumes_base=None):
+    """Ensure the shared named Data Protection volume is writable by non-root UID 1654."""
+    vol_name = f'supportflow-{target}-dataprotection-keys'
+    project = f'supportflow-{target}'
+    if volumes_base is None:
+        base_path = DOCKER_VOLUMES_BASE
+        require(str(base_path) == '/var/lib/docker/volumes',
+                'Default Data Protection volumes base must be /var/lib/docker/volumes')
+    else:
+        base_path = Path(volumes_base)
+    try:
+        raw = run('docker', 'volume', 'inspect', vol_name)
+    except subprocess.CalledProcessError:
+        run('docker', 'volume', 'create',
+            '--label', f'com.docker.compose.project={project}',
+            '--label', 'com.docker.compose.volume=dataprotection-keys',
+            vol_name)
+        raw = run('docker', 'volume', 'inspect', vol_name)
+    payload = json.loads(raw)
+    require(isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict),
+            'Unexpected docker volume inspect response')
+    info = payload[0]
+    require(info.get('Name') == vol_name, 'Data Protection volume name mismatch')
+    require(info.get('Driver') == 'local', 'Data Protection volume driver must be local')
+    options = info.get('Options')
+    require(options is None or options == {}, 'Data Protection volume must not define custom driver options')
+    labels = info.get('Labels')
+    require(isinstance(labels, dict)
+            and labels.get('com.docker.compose.project') == project
+            and labels.get('com.docker.compose.volume') == 'dataprotection-keys',
+            'Data Protection volume Compose labels mismatch')
+
+    raw_mp = info.get('Mountpoint')
+    require(isinstance(raw_mp, str) and raw_mp and '\x00' not in raw_mp,
+            'Data Protection volume mountpoint is invalid')
+    mountpoint = Path(raw_mp)
+    require(mountpoint.is_absolute()
+            and '.' not in raw_mp.split('/')
+            and '..' not in raw_mp.split('/'),
+            'Data Protection volume mountpoint must not contain traversal segments')
+
+    _assert_no_symlink_from_root(base_path)
+    try:
+        rel_parts = mountpoint.relative_to(base_path).parts
+    except ValueError as error:
+        raise ValueError('Data Protection volume mountpoint is outside the Docker volumes directory') from error
+    require(rel_parts == (vol_name, '_data'),
+            'Data Protection volume mountpoint must match the volume _data directory')
+    _assert_no_symlink_from_root(mountpoint)
+
+    base_real = base_path.resolve(strict=True)
+    resolved = mountpoint.resolve(strict=True)
+    expected = base_real / vol_name / '_data'
+    try:
+        resolved.relative_to(base_real)
+    except ValueError as error:
+        raise ValueError('Resolved Data Protection volume path escapes volumes directory') from error
+    require(resolved == expected, 'Data Protection volume mountpoint must match the volume _data directory')
+
+    for attr in ('O_NOFOLLOW', 'O_DIRECTORY', 'fchown', 'fchmod'):
+        require(hasattr(os, attr), f'Platform lacks os.{attr} required for safe volume ownership setup')
+    fd = _open_dir_chain_nofollow(mountpoint)
+    try:
+        require(stat.S_ISDIR(os.fstat(fd).st_mode), 'Data Protection volume mountpoint is not a directory')
+        os.fchown(fd, APP_UID, APP_UID)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 def read(path):
@@ -728,6 +887,11 @@ def deploy(target, archive, approval):
         gateway.check(root,new.config,bool(previous),approval['nginx_sha256'])
     new.compose('pull')
     if not ai:
+        dp_path = new.config['services']['api-1']['environment'].get('DataProtection__KeysPath', '')
+        if dp_path:
+            require(dp_path == DATAPROTECTION_KEYS_PATH,
+                    'DataProtection__KeysPath must match the shared dataprotection-keys mount')
+            ensure_dataprotection_volume_owner(target, run)
         if target == 'staging':
             active_ai_image = staging_ai(run,None,new.config['services']['api-1']['environment']['Ai__BearerToken'])
         else:
