@@ -345,7 +345,7 @@ class Version:
                 validate_allowed_origin(self.config['services'][api]['environment'].get('AllowedOrigins__0', ''))
 
     def compose(self,*args,extra=None,input_data=None):
-        extra = {'DEPLOY_ENV': self.target}
+        extra = {'DEPLOY_ENV': self.target, **(extra or {})}
         if self.ai_network:
             extra['AI_RUNTIME_NETWORK_NAME'] = self.ai_network
         extra.update(getattr(self, 'extra_env', {}))
