@@ -46,10 +46,10 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("ports:", compose)
         self.assertIn("read_only: true", compose)
         self.assertIn("supportflow-production-ai-embedding-cache-", compose)
-        self.assertEqual(compose.count("Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:-}"), 2)
 
     def test_backend_compose_selects_environment_specific_ai_network(self):
         compose = (ROOT / "deploy/compose.release.yml").read_text()
+        self.assertEqual(compose.count("Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:-}"), 2)
         self.assertIn("supportflow-${DEPLOY_ENV}-ai-network", compose)
         env = (ROOT / "deploy/example.env").read_text()
         self.assertIn("AI_RUNTIME_NETWORK_NAME=supportflow-staging-ai-network", env)
