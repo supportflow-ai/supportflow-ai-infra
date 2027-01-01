@@ -12,6 +12,12 @@ on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      reconcile_gateway:
+        description: 'Reconcile shared EC2 Gateway (requires Production Environment approval)'
+        type: boolean
+        required: false
+        default: false
 
 permissions: {}
 
@@ -50,3 +56,73 @@ jobs:
       - name: Báo lỗi cần can thiệp
         if: failure()
         run: echo "::error::Đối soát chưa hoàn tất. Giữ pending và chặn phát hành."
+
+  reconcile-gateway:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.reconcile_gateway
+    name: Reconcile shared EC2 Gateway
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: supportflow-gateway-maintenance
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact Infra commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate Gateway reconciliation target
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
+          test -n "$ROLE_ARN" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          role-session-name: SupportFlowGatewayReconcile
+
+      - name: Verify AWS identity and SSM target
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws sts get-caller-identity
+          STATUS="$(aws ssm describe-instance-information --region ap-southeast-2 \
+            --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+            --query 'InstanceInformationList[0].PingStatus' --output text)"
+          test "$STATUS" = "Online" || {
+            echo "::error::EC2 target is not SSM Online"
+            exit 1
+          }
+
+      - name: Reconcile Gateway through guarded host transaction
+        env:
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          AWS_REGION: ap-southeast-2
+          INFRA_SHA: ${{ github.sha }}
+        run: python3 -E -s scripts/reconcile_gateway_ssm.py
+
+      - name: Record Gateway reconciliation evidence
+        if: success()
+        run: |
+          {
+            echo "## Shared Gateway reconciliation"
+            echo "- Infra source: `$GITHUB_SHA`"
+            echo "- Gateway only; Backend, AI Runtime, database and Web were not deployed."
+            echo "- Staging HTTPS must return 200."
+            echo "- Production HTTPS must remain fail-closed with 503."
+          } >> "$GITHUB_STEP_SUMMARY"
