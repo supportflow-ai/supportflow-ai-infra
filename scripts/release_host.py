@@ -871,11 +871,78 @@ def first_install_release_layout_is_safe(releases, candidate_directory, candidat
     )
 
 
+
+def recover_abandoned_first_install_pending(target, state, run,
+                                            gateway_ready=Path('/var/lib/supportflow/availability/production.ready')):
+    """Clear only a provably pre-mutation first-install journal; preserve its result evidence."""
+    pending = state/'pending.json'
+    current = state/'current.json'
+    if not pending.exists():
+        return False
+    require(target == 'production' and not current.exists(),
+            'Pending release requires explicit reconciliation; refusing automatic recovery')
+    record = read(pending)
+    owner = record.get('owner')
+    require(
+        isinstance(owner, list) and len(owner) == 5
+        and owner[0] == 'supportflow-ai/supportflow-ai-infra'
+        and owner[1] == 'production-backend-deploy.yml'
+        and owner[2] == 'production'
+        and type(owner[3]) is int and owner[3] > 0
+        and type(owner[4]) is int and owner[4] > 0
+        and record.get('phase') == 'preparing'
+        and record.get('baseline') is None
+        and record.get('before') is None
+        and record.get('after') is None,
+        'Pending release is not a recoverable pre-mutation Production first install',
+    )
+    names = set(run('docker', 'ps', '-a', '--format', '{{.Names}}').splitlines())
+    forbidden = {
+        'supportflow-production-api-1-1',
+        'supportflow-production-api-2-1',
+        'supportflow-production-worker-1',
+    }
+    require(not (names & forbidden), 'Production Backend containers exist; manual reconciliation required')
+    for name in ('supportflow-production-postgres-1', 'supportflow-production-clamav-1'):
+        container = json.loads(run('docker', 'inspect', name))
+        require(len(container) == 1 and
+                container[0].get('State', {}).get('Status') == 'running' and
+                container[0].get('State', {}).get('Health', {}).get('Status') == 'healthy',
+                'Production foundation is not healthy; manual reconciliation required')
+    postgres = json.loads(run('docker', 'inspect', 'supportflow-production-postgres-1'))[0]
+    env = dict(item.split('=', 1) for item in postgres.get('Config', {}).get('Env', []) if '=' in item)
+    user, database = env.get('POSTGRES_USER'), env.get('POSTGRES_DB')
+    require(user == 'servicedesk' and database == 'servicedesk',
+            'Unexpected Production PostgreSQL identity; manual reconciliation required')
+    query = (
+        "SELECT CASE WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S')) "
+        "THEN 'empty' ELSE 'not-empty' END;"
+    )
+    db_state = run(
+        'docker', 'exec', 'supportflow-production-postgres-1',
+        'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+        '-U', user, '-d', database, '-c', query,
+    ).strip()
+    require(db_state == 'empty', 'Production database contains application objects; manual reconciliation required')
+    require(not gateway_ready.exists(), 'Production Gateway is marked ready; manual reconciliation required')
+    job = state/'runs'/b.sha(json.dumps(owner).encode())
+    require(job.is_dir() and not (job/'result.json').exists(),
+            'Pending release evidence directory is missing or already finalized')
+    result = dict(record, phase='restored', action='verified-no-backend-mutation')
+    atomic(job/'result.json', json.dumps(result).encode())
+    pending.unlink()
+    return True
+
+
 def deploy(target, archive, approval):
     require(target in b.PROJECTS and approval['project']==target,'Sai project')
     run = Commands()
     state = BASE/'.deploy-state'/target
     current, pending = state/'current.json', state/'pending.json'
+    if pending.exists():
+        recover_abandoned_first_install_pending(target, state, run)
     require(not any((BASE/'.deploy-state'/p/'pending.json').exists() for p in b.PROJECTS if p!=target),
             'Cần đối soát project dùng chung')
     require(not pending.exists(),'Cần đối soát lượt trước')
