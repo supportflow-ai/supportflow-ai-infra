@@ -75,6 +75,41 @@ class BundleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.package(manifest, 'staging', 'a'*40)
 
+    def test_historical_ai_bundle_with_full_image_manifest_is_previous_release_only(self):
+        data = b.package(self.manifest, 'staging-ai-runtime', 'a'*40)
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+            files = {m.name: archive.extractfile(m).read() for m in archive}
+
+        # Historical AI bundles were packaged before AI runtime isolation and
+        # carried all five image references in images.env.
+        lines = []
+        for name, key in b.IMAGES.items():
+            lines.append(f"{key}={self.manifest['images'][name]}\\n")
+        files['images.env'] = ''.join(lines).encode()
+        meta = json.loads(files['bundle.json'])
+        meta['hashes'] = {
+            name: b.sha(payload)
+            for name, payload in files.items()
+            if name != 'bundle.json'
+        }
+        files['bundle.json'] = json.dumps(meta, sort_keys=True).encode()
+        historical = b.archive(files)
+        digest = b.sha(historical)
+
+        # New candidates remain strict: only the AI image is accepted.
+        with self.assertRaisesRegex(ValueError, 'Sai image'):
+            b.verify(historical, digest, 'staging-ai-runtime')
+
+        # A previous release can be verified with the explicit compatibility
+        # path, while archive digest and every embedded file hash remain checked.
+        verified = b.verify(
+            historical,
+            digest,
+            'staging-ai-runtime',
+            allow_legacy_images=True,
+        )
+        self.assertEqual(verified['project'], 'staging-ai-runtime')
+
     def test_foreign_image(self):
         self.manifest['images']['ai-service'] = 'other:latest'
         with self.assertRaises(ValueError):
