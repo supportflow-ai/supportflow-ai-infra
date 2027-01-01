@@ -44,6 +44,17 @@ def inspect_container(name):
     return value[0]
 
 
+def ensure_state_directory(path):
+    """Create a Gateway state directory with traversal permissions for NGINX."""
+    path = Path(path)
+    path.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError("Unsafe Gateway state directory: " + str(path))
+    # mkdir(mode=...) is filtered by the process umask, and exist_ok=True
+    # leaves an existing directory's mode unchanged. Enforce the final mode.
+    path.chmod(0o755)
+
+
 def verify_networks():
     for network, expected_gateway, expected_apis in (
         ("supportflow-staging-ingress", "172.29.241.2", STAGING_APIS),
@@ -95,10 +106,8 @@ def main():
         if (BASE / ".deploy-state/production/current.json").exists():
             raise RuntimeError("Production Backend baseline exists; refusing to overwrite its Gateway route")
         verify_networks()
-        for path in (ROOT / "pools", ROOT / "availability"):
-            path.mkdir(mode=0o755, parents=True, exist_ok=True)
-            if path.is_symlink() or not path.is_dir():
-                raise RuntimeError("Unsafe Gateway state directory")
+        for path in (ROOT, ROOT / "pools", ROOT / "availability"):
+            ensure_state_directory(path)
         tls = Path("/etc/supportflow/tls")
         for name, mode in (("fullchain.pem", 0o644), ("privkey.pem", 0o600)):
             item = tls / name
