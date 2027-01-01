@@ -135,7 +135,7 @@ class TransactionTests(unittest.TestCase):
         self.old.compose.assert_not_called()
         self.new.migrate.assert_called_once()
 
-        with self.assertRaisesRegex(ValueError, 'lượt trước'):
+        with self.assertRaisesRegex(ValueError, 'explicit reconciliation'):
             self.execute()
         self.assertTrue(pending.is_file())
         self.new.migrate.assert_called_once()
