@@ -122,12 +122,12 @@ jobs:
           DATABASE_IMAGE="$(grep '^database_image=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)"
           {
             printf '## Backend Production deployment candidate\n'
-            printf '- Source: `%s`\n' "supportflow-ai/ai-it-service-desk@$SOURCE_SHA"
-            printf '- Release: `%s`\n' "$RELEASE_ID"
-            printf '- API: `%s`\n' "$API_IMAGE"
-            printf '- Worker: `%s`\n' "$WORKER_IMAGE"
-            printf '- Migrator: `%s`\n' "$DATABASE_IMAGE"
-            printf '- Scope: Backend only. AI Runtime and Web are not redeployed.\n'
+            printf '%s\n' "- Source: `supportflow-ai/ai-it-service-desk@$SOURCE_SHA`"
+            printf '%s\n' "- Release: `$RELEASE_ID`"
+            printf '%s\n' "- API: `$API_IMAGE`"
+            printf '%s\n' "- Worker: `$WORKER_IMAGE`"
+            printf '%s\n' "- Migrator: `$DATABASE_IMAGE`"
+            printf '%s\n' "- Scope: Backend only. AI Runtime and Web are not redeployed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assemble Backend-only immutable release bundle
