@@ -182,13 +182,13 @@ class Commands:
     def __init__(self):
         self.end = time.monotonic()+600
 
-    def __call__(self,*args,extra=None):
+    def __call__(self,*args,extra=None,input_data=None):
         left = self.end-time.monotonic()
         if left <= 0:
             raise TimeoutError()
         try:
             result = subprocess.run(args,env={**environment(),**(extra or {})},
-                                    capture_output=True,timeout=left,check=True)
+                                    input=input_data,capture_output=True,timeout=left,check=True)
         except subprocess.CalledProcessError as error:
             if args[:2] == ("docker", "compose") and "config" in args:
                 raise RuntimeError(_compose_config_failure(error, args, extra)) from None
@@ -344,7 +344,7 @@ class Version:
             for api in APIS:
                 validate_allowed_origin(self.config['services'][api]['environment'].get('AllowedOrigins__0', ''))
 
-    def compose(self,*args):
+    def compose(self,*args,extra=None,input_data=None):
         extra = {'DEPLOY_ENV': self.target}
         if self.ai_network:
             extra['AI_RUNTIME_NETWORK_NAME'] = self.ai_network
@@ -352,7 +352,7 @@ class Version:
         return self.run('docker','compose','--project-name',self.project,
                         '--project-directory',str(BASE/'deploy'),
                         '--env-file',str(self.env),'--env-file',str(self.root/'images.env'),
-                        '-f',str(self.file),*args,extra=extra)
+                        '-f',str(self.file),*args,extra=extra,input_data=input_data)
 
     def image(self,svc):
         return self.config['services'][svc]['image']
@@ -439,10 +439,124 @@ class Version:
                          '-v','ON_ERROR_STOP=1','-c',
                          f'CREATE EXTENSION IF NOT EXISTS {extension} WITH SCHEMA public;')
 
+    @staticmethod
+    def _connection_value(connection_string, key):
+        pattern = re.compile(
+            r'(?:^|;)\\s*' + re.escape(key) +
+            r'\\s*=\\s*(?:"((?:[^"]|"")*)"|\\'((?:[^\\']|\\'\\')*)\\'|([^;]*))',
+            re.IGNORECASE,
+        )
+        match = pattern.search(connection_string or '')
+        require(match is not None, f'Missing {key} in database connection string')
+        value = next((part for part in match.groups() if part is not None), '').strip()
+        return value.replace('""', '"').replace("''", "'")
+
+    def _database_credentials(self):
+        env = self.config['services']['migration']['environment']
+        migrator = env.get('Database__ConnectionString', '')
+        app = self.config['services']['api-1']['environment'].get('Database__ConnectionString', '')
+        return (
+            self._connection_value(migrator, 'Password'),
+            self._connection_value(app, 'Password'),
+        )
+
+    def _psql(self, user, database, sql, password=None):
+        args = ['exec', '-T']
+        extra = None
+        if password is not None:
+            args += ['-e', 'PGPASSWORD', 'postgres']
+            extra = {'PGPASSWORD': password}
+        else:
+            args += ['postgres']
+        args += ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', database, '-f', '-']
+        return self.compose(*args, extra=extra, input_data=sql.encode())
+
+    def provision_postgres_roles(self):
+        postgres = self.config['services']['postgres']['environment']
+        admin = postgres.get('POSTGRES_USER')
+        database = postgres.get('POSTGRES_DB')
+        require(admin == 'servicedesk' and isinstance(database, str) and database,
+                'Unexpected PostgreSQL bootstrap identity')
+        migrator_password, app_password = self._database_credentials()
+        require(migrator_password and app_password and migrator_password != app_password,
+                'Migration/runtime database credentials are missing or not isolated')
+        sql_path = self.root/'scripts/sql/provision_postgres_roles.sql'
+        sql = sql_path.read_text(encoding='utf-8')
+        def psql_literal(value):
+            return "'" + value.replace("'", "''") + "'"
+        preamble = (
+            '\\\\set migrator_password ' + psql_literal(migrator_password) + '\\n' +
+            '\\\\set app_password ' + psql_literal(app_password) + '\\n'
+        )
+        self._psql(admin, database, preamble + sql)
+
+    def _verify_postgres_roles(self, user, password, database, script):
+        sql = (self.root/'scripts/sql'/script).read_text(encoding='utf-8')
+        self._psql(user, database, sql, password=password)
+
+    def _bootstrap_admin_if_missing(self, database):
+        query = """
+        SELECT COUNT(DISTINCT u."Id")
+        FROM public."AspNetUsers" u
+        JOIN public."AspNetUserRoles" ur ON ur."UserId" = u."Id"
+        JOIN public."AspNetRoles" r ON r."Id" = ur."RoleId"
+        WHERE r."NormalizedName" = 'ADMIN';
+        """
+        count = int(self._psql(
+            self.config['services']['postgres']['environment']['POSTGRES_USER'],
+            database, query,
+        ).strip())
+        require(count in (0, 1), f'Expected zero or one Production Admin account; found {count}')
+        if count == 1:
+            return
+        secret_arn = 'arn:aws:secretsmanager:ap-southeast-2:934526323495:secret:supportflow/production/bootstrap-admin-c0U3Hz'
+        raw = self.run(
+            'aws', 'secretsmanager', 'get-secret-value',
+            '--region', 'ap-southeast-2', '--secret-id', secret_arn,
+            '--query', 'SecretString', '--output', 'text',
+        )
+        secret = json.loads(raw)
+        email, password = secret.get('email'), secret.get('password')
+        require(isinstance(email, str) and email.strip() and
+                isinstance(password, str) and len(password) >= 16,
+                'Production Bootstrap Admin secret is incomplete')
+        self.compose(
+            'run', '--rm', '--no-deps',
+            '-e', 'BootstrapAdmin__Email',
+            '-e', 'BootstrapAdmin__Password',
+            'migration', 'bootstrap-admin',
+            extra={'BootstrapAdmin__Email': email, 'BootstrapAdmin__Password': password},
+        )
+        # Do not retain the secret in the release object or in host files.
+        del secret, raw, email, password
+
     def migrate(self):
+        postgres = self.config['services']['postgres']['environment']
+        database = postgres.get('POSTGRES_DB')
+        migrator_password, app_password = self._database_credentials()
+        if self.target == 'production':
+            self.provision_postgres_roles()
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'verify_postgres_roles.sql',
+            )
         self.compose('run','--rm','--no-deps','migration','migrate')
+        if self.target == 'production':
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'lockdown_post_migrate.sql',
+            )
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'verify_postgres_roles.sql',
+            )
         self.compose('run','--rm','--no-deps','seed-roles')
         if self.target == 'production':
+            self._bootstrap_admin_if_missing(database)
+            self._verify_postgres_roles(
+                'servicedesk_app', app_password, database,
+                'verify_app_runtime_boundaries.sql',
+            )
             self.compose('run','--rm','--no-deps','migration','check-production')
             self.run('bash',str(self.root/'scripts/check_admin_count.sh'),extra={
                 'DEPLOY_ENV':self.target,'COMPOSE_PROJECT_NAME':self.project,
