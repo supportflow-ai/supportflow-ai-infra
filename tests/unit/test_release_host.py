@@ -1116,3 +1116,90 @@ class HostTests(unittest.TestCase):
         self.assertEqual(args.kwargs["extra"], {"PGPASSWORD": "test-secret"})
         self.assertEqual(args.kwargs["input_data"], b"SELECT 1;")
         self.assertNotIn("test-secret", " ".join(args.args))
+
+
+    def test_abandoned_preparing_first_install_is_reconciled_only_when_db_is_empty(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "production"
+            owner = [
+                "supportflow-ai/supportflow-ai-infra",
+                "production-backend-deploy.yml",
+                "production",
+                53154271597,
+                1,
+            ]
+            job = state / "runs" / h.b.sha(json.dumps(owner).encode())
+            job.mkdir(parents=True)
+            pending = state / "pending.json"
+            pending.write_text(json.dumps({
+                "owner": owner,
+                "id": "prd-first-install",
+                "phase": "preparing",
+                "baseline": None,
+                "before": None,
+                "after": None,
+            }), encoding="utf-8")
+            postgres = {
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "Config": {"Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]},
+            }
+            clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+            run = Mock(side_effect=[
+                "supportflow-production-postgres-1\\nsupportflow-production-clamav-1\\nsupportflow-production-ai-runtime-ai-service-1\\n",
+                json.dumps([postgres]),
+                json.dumps([clamav]),
+                json.dumps([postgres]),
+                "empty\\n",
+            ])
+            ready = root / "production.ready"
+            self.assertTrue(h.recover_abandoned_first_install_pending(
+                "production", state, run, gateway_ready=ready
+            ))
+            self.assertFalse(pending.exists())
+            result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["phase"], "restored")
+            self.assertEqual(result["action"], "verified-no-backend-mutation")
+
+    def test_abandoned_pending_is_preserved_when_database_is_not_empty(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "production"
+            owner = [
+                "supportflow-ai/supportflow-ai-infra",
+                "production-backend-deploy.yml",
+                "production",
+                53154271597,
+                1,
+            ]
+            job = state / "runs" / h.b.sha(json.dumps(owner).encode())
+            job.mkdir(parents=True)
+            pending = state / "pending.json"
+            pending.write_text(json.dumps({
+                "owner": owner, "phase": "preparing", "baseline": None,
+                "before": None, "after": None,
+            }), encoding="utf-8")
+            postgres = {
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "Config": {"Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]},
+            }
+            clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+            run = Mock(side_effect=[
+                "supportflow-production-postgres-1\\nsupportflow-production-clamav-1\\n",
+                json.dumps([postgres]), json.dumps([clamav]), json.dumps([postgres]),
+                "not-empty\\n",
+            ])
+            with self.assertRaisesRegex(ValueError, "contains application objects"):
+                h.recover_abandoned_first_install_pending(
+                    "production", state, run, gateway_ready=root / "production.ready"
+                )
+            self.assertTrue(pending.exists())
+            self.assertFalse((job / "result.json").exists())
