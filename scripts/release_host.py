@@ -915,7 +915,7 @@ def recover_abandoned_first_install_pending(target, state, run,
     require(user == 'servicedesk' and database == 'servicedesk',
             'Unexpected Production PostgreSQL identity; manual reconciliation required')
     query = (
-        "SELECT CASE WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NULL "
+        "SELECT CASE WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S')) "
         "THEN 'empty' ELSE 'not-empty' END;"
