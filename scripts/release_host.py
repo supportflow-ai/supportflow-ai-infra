@@ -407,7 +407,7 @@ def validate_allowed_origin(origin):
 
 
 class Version:
-    def __init__(self, root, target, digest, run, ai_network=None, extra_env=None):
+    def __init__(self, root, target, digest, run, ai_network=None, extra_env=None, validate_ai_contract=True):
         self.root, self.target, self.run = root,target,run
         self.project = 'supportflow-'+target
         self.extra_env = dict(extra_env or {})
@@ -447,7 +447,7 @@ class Version:
         for service,key in mapping.items():
             ref = self.manifest['images'][key]
             require(self.image(service)==ref and ref in refs,'Sai nội suy image')
-        if target == AI:
+        if target == AI and validate_ai_contract:
             service = self.config['services']['ai-service']
             env = service['environment']
             require(env['SUPPORTFLOW_AI_ENVIRONMENT']=='production' and
@@ -1148,7 +1148,7 @@ def deploy(target, archive, approval):
             )
         previous = Version(releases/prior['id']/prior['sha256'],target,prior['sha256'],run,
                            prior.get('ai_network') or 'supportflow-ai-network',
-                           extra_env=previous_extra)
+                           extra_env=previous_extra, validate_ai_contract=False)
         require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
                 previous.manifest['releaseId']==prior['id'] and
                 all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
