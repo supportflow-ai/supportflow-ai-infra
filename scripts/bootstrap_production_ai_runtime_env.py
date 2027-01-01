@@ -19,7 +19,9 @@ def read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def bootstrap(source: Path, destination: Path, release_id: str, staging_source: Path) -> None:
+def bootstrap(source: Path, destination: Path, release_id: str, staging_source: Path, classifier_provider: str = "rule") -> None:
+    if classifier_provider not in {"noop", "rule", "ml"}:
+        raise ValueError("Production classifier provider must be one of: noop, rule, ml")
     if not re.fullmatch(r"prd-[0-9]+-[0-9]+", release_id):
         raise ValueError("Invalid Production AI release identifier")
     token = read_env(source).get("AI_S2S_BEARER_TOKEN", "")
@@ -57,10 +59,10 @@ def bootstrap(source: Path, destination: Path, release_id: str, staging_source: 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        raise SystemExit("usage: bootstrap_production_ai_runtime_env.py BACKEND_PRODUCTION_ENV OUTPUT_ENV RELEASE_ID BACKEND_STAGING_ENV")
+    if len(sys.argv) not in (5, 6):
+        raise SystemExit("usage: bootstrap_production_ai_runtime_env.py BACKEND_PRODUCTION_ENV OUTPUT_ENV RELEASE_ID BACKEND_STAGING_ENV [noop|rule|ml]")
     try:
-        bootstrap(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        bootstrap(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[5] if len(sys.argv) == 6 else "rule")
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
