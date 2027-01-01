@@ -905,12 +905,13 @@ def production_ai(run, manifest=None, expected_token=None):
             and env.get('SUPPORTFLOW_AI_AUTH_ENABLED')=='true'
             and env.get('SUPPORTFLOW_AI_CLASSIFIER_PROVIDER')=='rule'
             and env.get('SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER')=='rule'
+            and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
-            and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
-            and 'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env
             and not any('DATABASE' in key or 'POSTGRES' in key for key in env)
             and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
-            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
+            and len(env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')) >= 32
+            and env.get('SUPPORTFLOW_AI_SERVICE_TOKEN') != env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')==expected_token)
             and not c['HostConfig'].get('PortBindings')
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},
