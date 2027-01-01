@@ -128,6 +128,9 @@ else:
 env_file = base / "deploy" / (".env." + target)
 if not env_file.is_file():
     raise SystemExit("Backend environment file is missing")
+from release_host import _read_env_file_values, validate_allowed_origin
+env_values = _read_env_file_values([env_file])
+validate_allowed_origin(env_values.get("ALLOWED_ORIGIN", ""))
 approval = {{
     "project": target,
     "baseline": baseline,

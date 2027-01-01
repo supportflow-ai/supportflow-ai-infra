@@ -161,6 +161,7 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('ARCHIVE="$WORK/payload.tar.gz"', command)
         self.assertIn('aws s3api get-object', command)
         self.assertIn('if current.exists():', payload)
+        self.assertIn('validate_allowed_origin(env_values.get("ALLOWED_ORIGIN", ""))', payload)
         self.assertIn('first_install = False', payload)
         self.assertIn('first_install = True', payload)
         self.assertIn('"baseline": baseline', payload)
@@ -176,6 +177,25 @@ class BackendReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("supportflow-production-ai-network", ack)
         self.assertIn("urllib.request.urlopen", ack)
         self.assertIn("deliver(job, proof)", ack)
+
+    def test_backend_workflows_avoid_shell_backtick_execution_and_direct_vars_interpolation(self):
+        for name in ("staging-backend-deploy.yml", "production-backend-deploy.yml"):
+            with self.subTest(workflow=name):
+                text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                self.assertNotIn('echo "- Source: `', text)
+                self.assertNotIn('echo "- Release: `', text)
+                self.assertNotIn('echo "- API: `', text)
+                self.assertNotIn('echo "- Worker: `', text)
+                self.assertNotIn('echo "- Migrator: `', text)
+                self.assertNotIn('test -n "${{ vars.', text)
+                self.assertIn("scripts/verify_ai_digest_artifact.py", text)
+                self.assertIn("actions/checkout@v4", text.split("  deploy-backend-", 1)[0])
+                self.assertIn("IMAGE_REPO: supportflow-ai/ai-it-service-desk", text)
+                self.assertIn("CI_RUN_ID: ${{ steps.backend-ci.outputs.run_id }}", text)
+                self.assertNotIn("packages: read", text)
+                self.assertNotIn("docker/login-action", text)
+                self.assertNotIn("docker buildx imagetools inspect", text)
+                self.assertIn("merge-multiple: true", text)
 
 
 if __name__ == "__main__":

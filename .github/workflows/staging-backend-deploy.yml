@@ -22,7 +22,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      packages: read
     outputs:
       release_id: ${{ steps.resolve.outputs.release_id }}
       api_image: ${{ steps.resolve.outputs.api_image }}
@@ -63,6 +62,7 @@ jobs:
         run: python3 scripts/wait_staging_ci.py
 
       - name: Wait for latest successful Backend CI on exact Staging SHA
+        id: backend-ci
         env:
           CI_REPOSITORY: supportflow-ai/ai-it-service-desk
           CI_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -77,74 +77,36 @@ jobs:
           CI_WAIT_TIMEOUT_SECONDS: "30"
         run: python3 scripts/check_backend_staging_ref.py
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Login to GHCR with Infra workflow token
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve immutable Backend image digests from exact SHA tags
+      - name: Download and verify immutable Backend digest artifacts from exact CI run
         id: resolve
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          CI_RUN_ID: ${{ steps.backend-ci.outputs.run_id }}
+          IMAGE_REPO: supportflow-ai/ai-it-service-desk
+          SOURCE_REPO_READ_TOKEN: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          resolve_digest() {
-            local image="$1"
-            local tag="ghcr.io/supportflow-ai/${image}:sha-${SOURCE_SHA}"
-            local digest=""
-            for attempt in $(seq 1 30); do
-              if docker buildx imagetools inspect "$tag" > inspect.txt 2>inspect.err; then
-                # Parse the digest token without depending on exact Buildx formatting.
-                digest="$(grep -Eo 'sha256:[0-9a-f]{64}' inspect.txt | head -n 1 || true)"
-                if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-                  printf '%s\n' "ghcr.io/supportflow-ai/${image}@${digest}"
-                  return 0
-                fi
-                echo "::warning::Registry inspect succeeded but no SHA-256 digest was parsed for $tag."
-                sed -n '1,80p' inspect.txt >&2 || true
-              else
-                inspect_status=$?
-                echo "Registry inspect failed for $tag (exit $inspect_status)." >&2
-                sed -n '1,80p' inspect.err >&2 || true
-                sed -n '1,80p' inspect.txt >&2 || true
-                if grep -Eqi 'unauthorized|denied|forbidden|403' inspect.err inspect.txt; then
-                  echo "::error::GHCR denied read access to $tag. Verify packages: read on this job and Actions access for supportflow-ai-infra on the package."
-                  return 1
-                fi
-              fi
-              echo "Waiting for $tag ($attempt/30)" >&2
-              sleep 10
-            done
-            echo "::error::Cannot resolve immutable digest for $tag after 30 attempts."
-            echo "Last registry stdout:" >&2
-            sed -n '1,120p' inspect.txt >&2 || true
-            echo "Last registry stderr:" >&2
-            sed -n '1,120p' inspect.err >&2 || true
-            return 1
+          test -n "$SOURCE_REPO_READ_TOKEN" || {
+            echo "::error::SOURCE_REPO_READ_TOKEN with Actions read access on supportflow-ai/ai-it-service-desk is required."
+            exit 1
           }
-          API_IMAGE="$(resolve_digest servicedesk-api)"
-          WORKER_IMAGE="$(resolve_digest servicedesk-worker)"
-          DATABASE_IMAGE="$(resolve_digest servicedesk-database)"
+          IMAGE_NAME=servicedesk-api OUTPUT_KEY=api_image python3 scripts/verify_ai_digest_artifact.py
+          IMAGE_NAME=servicedesk-worker OUTPUT_KEY=worker_image python3 scripts/verify_ai_digest_artifact.py
+          IMAGE_NAME=servicedesk-database OUTPUT_KEY=database_image python3 scripts/verify_ai_digest_artifact.py
           RELEASE_ID="stg-be-${SOURCE_SHA:0:12}-${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}"
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+          API_IMAGE="$(grep '^api_image=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)"
+          WORKER_IMAGE="$(grep '^worker_image=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)"
+          DATABASE_IMAGE="$(grep '^database_image=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2-)"
           {
-            echo "release_id=$RELEASE_ID"
-            echo "api_image=$API_IMAGE"
-            echo "worker_image=$WORKER_IMAGE"
-            echo "database_image=$DATABASE_IMAGE"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "## Backend Staging deployment candidate"
-            echo "- Source: `supportflow-ai/ai-it-service-desk@$SOURCE_SHA`"
-            echo "- Release: `$RELEASE_ID`"
-            echo "- API: `$API_IMAGE`"
-            echo "- Worker: `$WORKER_IMAGE`"
-            echo "- Migrator: `$DATABASE_IMAGE`"
-            echo "- Scope: Backend only. AI Runtime and Web are not redeployed."
+            printf '## Backend Staging deployment candidate\n'
+            printf '- Source: `%s`\n' "supportflow-ai/ai-it-service-desk@$SOURCE_SHA"
+            printf '- Release: `%s`\n' "$RELEASE_ID"
+            printf '- API: `%s`\n' "$API_IMAGE"
+            printf '- Worker: `%s`\n' "$WORKER_IMAGE"
+            printf '- Migrator: `%s`\n' "$DATABASE_IMAGE"
+            printf '- Scope: Backend only. AI Runtime and Web are not redeployed.\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assemble Backend-only immutable release bundle
@@ -205,14 +167,19 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Validate Staging target
+        env:
+          STAGING_API_HEALTH_URL: ${{ vars.STAGING_API_HEALTH_URL }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+          RELEASE_ACCOUNT_ID: ${{ vars.RELEASE_ACCOUNT_ID }}
         shell: bash
         run: |
           set -euo pipefail
           test -n "$INSTANCE_ID" || { echo "::error::Set EC2_INSTANCE_ID"; exit 1; }
-          test -n "${{ vars.STAGING_API_HEALTH_URL }}" || { echo "::error::Set STAGING_API_HEALTH_URL"; exit 1; }
-          test -n "${{ vars.AWS_DEPLOY_ROLE_ARN }}" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
-          test -n "${{ vars.RELEASE_BUCKET }}" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
-          test -n "${{ vars.RELEASE_ACCOUNT_ID }}" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
+          test -n "$STAGING_API_HEALTH_URL" || { echo "::error::Set STAGING_API_HEALTH_URL"; exit 1; }
+          test -n "$AWS_DEPLOY_ROLE_ARN" || { echo "::error::Set AWS_DEPLOY_ROLE_ARN"; exit 1; }
+          test -n "$RELEASE_BUCKET" || { echo "::error::Set RELEASE_BUCKET"; exit 1; }
+          test -n "$RELEASE_ACCOUNT_ID" || { echo "::error::Set RELEASE_ACCOUNT_ID"; exit 1; }
           [[ "$INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]
       - name: Reject unsafe partial rerun before requesting credentials
         env:

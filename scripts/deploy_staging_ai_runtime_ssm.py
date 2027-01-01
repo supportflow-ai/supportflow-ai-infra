@@ -3,10 +3,19 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
 import sys
 import time
+
+if __package__:
+    from . import ai_deploy_diagnostics
+else:
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    import ai_deploy_diagnostics
 
 
 def aws(*args):
@@ -66,6 +75,7 @@ def host_start_command():
     run_key = f"{env['RUN_ID']}-{env['RUN_ATTEMPT']}"
     work = f"{base}/.deploy-state/staging-ai-runtime/incoming/{run_key}"
     key = f"releases/staging-ai-runtime/{env['INFRA_SHA']}/{env['BUNDLE_SHA']}.tar.gz"
+    redactor_code = ai_deploy_diagnostics.embedded_redactor_python()
     return f"""set -euo pipefail
 umask 077
 BASE={q(base)}
@@ -84,7 +94,7 @@ if ! command -v aws >/dev/null 2>&1; then
   case "$(uname -m)" in
     x86_64) AWS_ARCH=x86_64 ;;
     aarch64|arm64) AWS_ARCH=aarch64 ;;
-    *) echo 'Unsupported EC2 architecture for AWS CLI v2' >&2; exit 1 ;;
+    *) printf 'status=1 stage=%s reason=unsupported_arch\\n' "$STAGE" > "$WORK/failed"; echo 'Unsupported EC2 architecture for AWS CLI v2' >&2; exit 1 ;;
   esac
   AWS_TMP="$(mktemp -d)"
   trap 'rm -rf "${{AWS_TMP:-}}"' EXIT
@@ -153,8 +163,14 @@ PY
 touch "$WORK/started"
 DEPLOY_TARGET=staging-ai-runtime RELEASE_ARCHIVE="$ARCHIVE" RELEASE_APPROVAL="$WORK/approval.json" bash "$WORK/verified/scripts/deploy_ai_runtime_ec2.sh" > "$WORK/deploy.log" 2>&1 || {{
   status=$?
-  printf 'status=%s stage=deploy_ai_runtime_ec2\\n' "$status" > "$WORK/failed"
+  {{
+    printf 'status=%s stage=deploy_ai_runtime_ec2\\n' "$status"
+    python3 - "$WORK/deploy.log" <<'DIAG_PY'
+{redactor_code}
+DIAG_PY
+  }} > "$WORK/failed" || printf 'status=%s stage=deploy_ai_runtime_ec2\\n' "$status" > "$WORK/failed"
   echo 'Staging AI deploy_ai_runtime_ec2 failed; detailed log retained on host.' >&2
+  sed -n '1,45p' "$WORK/failed" >&2 || true
   exit "$status"
 }}
 """
@@ -180,7 +196,7 @@ PENDING={q(state)}/pending.json
 for attempt in $(seq 1 850); do
   if [ -f "$FAILED" ]; then
     echo 'Staging AI deployment failed before ready; host diagnostic:' >&2
-    cat "$FAILED" >&2
+    sed -n '1,45p' "$FAILED" >&2
     exit 1
   fi
   if [ -f "$READY" ]; then break; fi
