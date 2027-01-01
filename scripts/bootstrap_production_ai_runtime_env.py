@@ -19,20 +19,20 @@ def read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def bootstrap(source: Path, destination: Path, release_id: str, staging_source: Path) -> None:
+def bootstrap(source: Path, destination: Path, release_id: str) -> None:
     if not re.fullmatch(r"prd-[0-9]+-[0-9]+", release_id):
         raise ValueError("Invalid Production AI release identifier")
     token = read_env(source).get("AI_S2S_BEARER_TOKEN", "")
-    staging_token = read_env(staging_source).get("AI_S2S_BEARER_TOKEN", "")
     if len(token) < 32 or any(ord(char) < 32 or ord(char) == 127 for char in token):
         raise ValueError("Backend Production AI S2S token is missing or invalid")
-    if len(staging_token) < 32 or any(ord(char) < 32 or ord(char) == 127 for char in staging_token):
-        raise ValueError("Backend Staging AI S2S token is missing or invalid")
-    if secrets.compare_digest(token, staging_token):
-        raise ValueError("Production and Staging AI S2S tokens must be different")
+    # This token is generated for the private ML-evaluation caller only. It is
+    # never configured in Backend or Staging and is rotated on each AI release.
+    evaluation_token = secrets.token_urlsafe(48)
     content = (
         f"AI_PRODUCTION_S2S_TOKEN={token}\n"
+        f"AI_ML_EVALUATION_TOKEN={evaluation_token}\n"
         "AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n"
+        "AI_STAGING_CLASSIFIER_PROVIDER=ml\n"
         "AI_CLASSIFIER_MAX_CONCURRENCY=2\n"
         "AI_CLASSIFIER_MAX_QUEUE=16\n"
         "AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n"
@@ -55,12 +55,11 @@ def bootstrap(source: Path, destination: Path, release_id: str, staging_source: 
             pass
         raise
 
-
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        raise SystemExit("usage: bootstrap_production_ai_runtime_env.py BACKEND_PRODUCTION_ENV OUTPUT_ENV RELEASE_ID BACKEND_STAGING_ENV")
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: bootstrap_production_ai_runtime_env.py BACKEND_PRODUCTION_ENV OUTPUT_ENV RELEASE_ID")
     try:
-        bootstrap(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        bootstrap(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
