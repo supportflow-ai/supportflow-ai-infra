@@ -1352,6 +1352,51 @@ class HostTests(unittest.TestCase):
             self.assertEqual(result["phase"], "restored")
             self.assertEqual(result["action"], "verified-no-backend-mutation")
 
+    def test_abandoned_preparing_first_install_reconciles_exact_known_migrations(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "production"
+            owner = [
+                "supportflow-ai/supportflow-ai-infra",
+                "production-backend-deploy.yml",
+                "production",
+                53182507143,
+                1,
+            ]
+            job = state / "runs" / h.b.sha(json.dumps(owner).encode())
+            job.mkdir(parents=True)
+            pending = state / "pending.json"
+            pending.write_text(json.dumps({
+                "owner": owner, "phase": "preparing", "baseline": None,
+                "before": None, "after": None,
+            }), encoding="utf-8")
+            postgres = {
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "Config": {"Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]},
+            }
+            clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+            migration_history = "\n".join(h.PRODUCTION_SCHEMA_MIGRATIONS) + "\n"
+            run = Mock(side_effect=[
+                "supportflow-production-postgres-1\nsupportflow-production-clamav-1\n",
+                json.dumps([postgres]), json.dumps([clamav]), json.dumps([postgres]),
+                migration_history,
+            ])
+
+            self.assertTrue(h.recover_abandoned_first_install_pending(
+                "production", state, run, gateway_ready=root / "production.ready"
+            ))
+            self.assertFalse(pending.exists())
+            result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["phase"], "reconciled")
+            self.assertEqual(
+                result["action"],
+                "verified-known-schema-no-backend-activation",
+            )
+
     def test_abandoned_pending_is_preserved_when_database_is_not_empty(self):
         import json
         import tempfile
@@ -1384,7 +1429,7 @@ class HostTests(unittest.TestCase):
                 json.dumps([postgres]), json.dumps([clamav]), json.dumps([postgres]),
                 "not-empty\n",
             ])
-            with self.assertRaisesRegex(ValueError, "contains application objects"):
+            with self.assertRaisesRegex(ValueError, "migration history does not match"):
                 h.recover_abandoned_first_install_pending(
                     "production", state, run, gateway_ready=root / "production.ready"
                 )
