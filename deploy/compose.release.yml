@@ -127,7 +127,6 @@ services:
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
       Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:-}
-      Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:-}
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
