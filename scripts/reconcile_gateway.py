@@ -157,13 +157,19 @@ def main():
             ("api-staging.vonguyenanhkiet.id.vn", "200"),
             ("api.vonguyenanhkiet.id.vn", "503"),
         ):
+            token = secrets.token_hex(16)
             actual = run(
                 "curl", "--noproxy", "*", "--max-time", "8", "-sS", "-o", "/dev/null",
-                "-w", "%{http_code}", "--resolve", f"{host}:443:127.0.0.1",
+                "-w", "%{http_code}", "-H", "X-Release-Probe: " + token,
+                "--resolve", f"{host}:443:127.0.0.1",
                 f"https://{host}/health/ready",
             )
             if actual != expected:
                 raise RuntimeError(f"Gateway smoke failed for {host}: expected {expected}, got {actual}")
+            if host.startswith("api-staging."):
+                logs = run("docker", "logs", "--since", "10s", GATEWAY)
+                if not any(f"upstream={ip}:8080 probe={token} " in logs for ip in STAGING_APIS.values()):
+                    raise RuntimeError("Staging probe did not confirm an API upstream")
         print("GATEWAY_RECONCILE=SUCCESS")
         print("STAGING_HTTPS=200")
         print("PRODUCTION_HTTPS=503_FAIL_CLOSED")
