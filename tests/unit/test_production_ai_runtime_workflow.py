@@ -188,5 +188,20 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
 
 
 
+    def test_failed_production_ai_journal_reconciliation_is_exact_run_and_baseline_gated(self):
+        host = (ROOT / "scripts/release_host.py").read_text()
+        self.assertIn("def reconcile_abandoned_production_ai_pending(run_id, attempt):", host)
+        self.assertIn("pending.get('owner') == owner", host)
+        self.assertIn("pending.get('baseline') == current", host)
+        self.assertIn("pending.get('phase') == 'rolling'", host)
+        self.assertIn("pending.get('before') is None and pending.get('after') is None", host)
+        self.assertIn("baseline.healthy('ai-service')", host)
+        self.assertIn("current AI smoke script is missing", host)
+        self.assertIn("action='verified-baseline-container-and-current-rule_ml_e5-smoke'", host)
+        self.assertIn("--reconcile-production-ai-pending", host)
+        self.assertIn("supportflow-production-ai-runtime", host)
+        self.assertIn("pending_path.unlink()", host)
+
+
 if __name__ == "__main__":
     unittest.main()
