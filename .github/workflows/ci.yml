@@ -106,6 +106,8 @@ jobs:
           python3 -m py_compile scripts/verify_production_ai_candidate.py
           python3 -m py_compile scripts/deploy_production_ai_runtime_ssm.py
           python3 -m py_compile scripts/deploy_backend_release_ssm.py
+          python3 -m py_compile scripts/reconcile_gateway.py
+          python3 -m py_compile scripts/reconcile_gateway_ssm.py
           python3 -m py_compile scripts/ack_backend_release.py
           python3 -m py_compile scripts/backend_release_gate.py
           python3 -m py_compile scripts/wait_staging_ci.py
