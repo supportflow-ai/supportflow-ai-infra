@@ -506,6 +506,7 @@ class HostTests(unittest.TestCase):
             network = config["networks"][config["services"][service]["networks"][0]]["name"]
             containers.append({
                 "Name": "/" + project + "-" + service + "-1",
+                "Image": "sha256:" + ("1" if service == "postgres" else "2") * 64,
                 "Config": {
                     "Image": image,
                     "Labels": {
@@ -532,6 +533,8 @@ class HostTests(unittest.TestCase):
                                           if c["Name"].lstrip("/") == (
                                               project + "-postgres-1" if args[2] == "pg-id"
                                               else project + "-clamav-1"))])
+            if args[:4] == ("docker", "image", "inspect", "-f"):
+                return "sha256:" + ("1" if "postgres@" in args[5] else "2") * 64
             if args[:4] == ("docker", "network", "ls", "-q"):
                 return "app-id\nscanner-id"
             if args[:3] == ("docker", "network", "inspect"):
