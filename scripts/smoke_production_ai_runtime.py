@@ -77,7 +77,7 @@ def smoke_classifiers() -> None:
         item.get("field") == "category" and item.get("value") == "VPN"
         for item in result["suggestions"]
     ), result
-    print("classifier rule: PASS")
+    print("classifier ml: PASS")
 
 
 def smoke_embedding() -> None:
