@@ -1064,13 +1064,13 @@ def recover_abandoned_first_install_pending(target, state, run,
             'Unexpected Production PostgreSQL identity; manual reconciliation required')
     query = (
         "SELECT CASE "
-        "WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NULL "
+        "WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S')) "
         "THEN 'empty' "
-        "WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NOT NULL "
-        "THEN COALESCE((SELECT string_agg(\\"MigrationId\\", E'\\\\n' ORDER BY \\"MigrationId\\") "
-        "FROM public.\\"__EFMigrationsHistory\\"), '') "
+        "WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NOT NULL "
+        "THEN COALESCE((SELECT string_agg(\"MigrationId\", E'\\n' ORDER BY \"MigrationId\") "
+        "FROM public.\"__EFMigrationsHistory\"), '') "
         "ELSE 'unknown' END;"
     )
     db_state = run(
@@ -1078,7 +1078,7 @@ def recover_abandoned_first_install_pending(target, state, run,
         'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
         '-U', user, '-d', database, '-c', query,
     ).strip()
-    expected_migrations = '\\n'.join(PRODUCTION_SCHEMA_MIGRATIONS)
+    expected_migrations = '\n'.join(PRODUCTION_SCHEMA_MIGRATIONS)
     empty_database = db_state == 'empty'
     known_schema = db_state == expected_migrations
     require(
