@@ -177,5 +177,17 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn('sed -n \'1,45p\' "$FAILED" >&2', ack_command)
 
 
+    def test_previous_production_ai_release_accepts_legacy_runtime_contract(self):
+        host = (ROOT / "scripts/release_host.py").read_text()
+        constructor = host.split("class Version:", 1)[1].split("\n\ndef compare_foundation", 1)[0]
+        self.assertIn("validate_ai_contract=True", constructor)
+        self.assertIn("if target == AI and validate_ai_contract:", constructor)
+        deploy = host.split("def deploy(", 1)[1]
+        self.assertIn("extra_env=previous_extra, validate_ai_contract=False)", deploy)
+        self.assertIn("new = Version(root,target,digest,run,", deploy)
+        self.assertNotIn("validate_ai_contract=False", deploy.split("new = Version(root,target,digest,run,", 1)[1].split("\n", 5)[0])
+
+
+
 if __name__ == "__main__":
     unittest.main()
