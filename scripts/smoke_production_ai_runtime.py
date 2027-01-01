@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runtime smoke for the isolated Production AI service (Rule and real Embedding)."""
+"""Runtime smoke for Production Rule, ML evaluation and real Local E5 embedding."""
 from __future__ import annotations
 
 import hashlib
@@ -12,11 +12,17 @@ import urllib.request
 
 
 BASE_URL = os.environ.get("PRODUCTION_AI_BASE_URL", "http://ai-service:8000").rstrip("/")
-TOKEN = os.environ["AI_PRODUCTION_S2S_TOKEN"]
+PRODUCTION_TOKEN = os.environ["AI_PRODUCTION_S2S_TOKEN"]
+ML_EVALUATION_TOKEN = os.environ["AI_ML_EVALUATION_TOKEN"]
 
 
-def request_json(path: str, payload: dict | None = None) -> dict:
-    headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+def request_json(
+    path: str, payload: dict | None = None, *, token: str = PRODUCTION_TOKEN,
+    profile: str | None = None,
+) -> dict:
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if profile is not None:
+        headers["X-SupportFlow-Classifier"] = profile
     request = urllib.request.Request(
         BASE_URL + path,
         data=None if payload is None else json.dumps(payload).encode("utf-8"),
@@ -70,14 +76,32 @@ def smoke_classifiers() -> None:
         "description": "Cisco AnyConnect không kết nối",
     }
     expect_unauthorized("/v1/ticket-classifications", payload)
-    result = request_json("/v1/ticket-classifications", payload)
-    assert result["requestId"] == payload["requestId"], result
-    assert result["ticketId"] == payload["ticketId"], result
-    assert any(
-        item.get("field") == "category" and item.get("value") == "VPN"
-        for item in result["suggestions"]
-    ), result
-    print("classifier rule: PASS")
+
+    # Backend's Production token must be routed to the Rule classifier.
+    rule = request_json("/v1/ticket-classifications", payload, token=PRODUCTION_TOKEN)
+    assert rule["requestId"] == payload["requestId"], rule
+    assert rule["ticketId"] == payload["ticketId"], rule
+    assert any(item.get("field") == "category" and item.get("value") == "VPN"
+               for item in rule["suggestions"]), rule
+    print("classifier production/rule: PASS")
+
+    # The private, non-Backend evaluation identity exercises the ML profile.
+    ml = request_json("/v1/ticket-classifications", payload, token=ML_EVALUATION_TOKEN)
+    assert ml["requestId"] == payload["requestId"], ml
+    assert ml["ticketId"] == payload["ticketId"], ml
+    assert any(item.get("field") == "category" and item.get("value") == "VPN"
+               for item in ml["suggestions"]), ml
+    print("classifier evaluation/ml: PASS")
+
+    # Verify explicit profile routing, not only each caller's default route.
+    for profile in ("rule", "ml"):
+        result = request_json(
+            "/v1/ticket-classifications", payload,
+            token=ML_EVALUATION_TOKEN, profile=profile,
+        )
+        assert any(item.get("field") == "category" and item.get("value") == "VPN"
+                   for item in result["suggestions"]), (profile, result)
+        print(f"classifier profile/{profile}: PASS")
 
 
 def smoke_embedding() -> None:
@@ -95,8 +119,8 @@ def smoke_embedding() -> None:
         "content": content,
     }
     expect_unauthorized("/v1/knowledge-indexes:prepare", payload)
-    first = request_json("/v1/knowledge-indexes:prepare", payload)
-    second = request_json("/v1/knowledge-indexes:prepare", payload)
+    first = request_json("/v1/knowledge-indexes:prepare", payload, token=PRODUCTION_TOKEN)
+    second = request_json("/v1/knowledge-indexes:prepare", payload, token=PRODUCTION_TOKEN)
     assert first["sourceHash"] == payload["sourceHash"]
     assert first["profileId"] == payload["profileId"]
     assert first["chunks"], first
@@ -113,12 +137,12 @@ def smoke_embedding() -> None:
 def main() -> None:
     wait_ready()
     ready = request_json("/health/ready")
-    assert ready == {"status": "ready", "classifier": "rule"}, ready
+    assert ready == {"status": "ready", "classifiers": ["ml", "rule"]}, ready
     embedding = request_json("/health/embedding")
     assert embedding == {"status": "ready"}, embedding
     smoke_classifiers()
     smoke_embedding()
-    print("Production AI Runtime smoke: PASS")
+    print("Production AI Runtime Rule/ML/Embedding smoke: PASS")
 
 
 if __name__ == "__main__":
