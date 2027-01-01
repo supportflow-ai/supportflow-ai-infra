@@ -243,14 +243,37 @@ BEGIN
             RAISE EXCEPTION 'Found % tables/sequences/views in public not owned by servicedesk_migrator.', v_count;
         END IF;
 
-        -- All functions in public must be owned by servicedesk_migrator.
+        -- Application functions must be owned by servicedesk_migrator.
+        -- Extension members (for example, pgvector functions) retain their
+        -- extension owner and are intentionally excluded from this assertion.
         SELECT count(*) INTO v_count
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public'
-          AND pg_get_userbyid(p.proowner) <> 'servicedesk_migrator';
+          AND pg_get_userbyid(p.proowner) <> 'servicedesk_migrator'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM pg_depend dep
+              WHERE dep.classid = 'pg_proc'::regclass
+                AND dep.objid = p.oid
+                AND dep.deptype = 'e'
+          );
         IF v_count <> 0 THEN
-            RAISE EXCEPTION 'Found % functions in public not owned by servicedesk_migrator.', v_count;
+            RAISE EXCEPTION 'Found % non-extension functions in public not owned by servicedesk_migrator.', v_count;
+        END IF;
+
+        -- PUBLIC must not retain EXECUTE on application or extension functions.
+        SELECT count(*) INTO v_count
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        CROSS JOIN LATERAL aclexplode(
+            COALESCE(p.proacl, acldefault('f', p.proowner))
+        ) acl
+        WHERE n.nspname = 'public'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE';
+        IF v_count <> 0 THEN
+            RAISE EXCEPTION 'PUBLIC retains EXECUTE on % functions in public.', v_count;
         END IF;
 
         -- __EFMigrationsHistory must be inaccessible to servicedesk_app and PUBLIC.
