@@ -113,7 +113,7 @@ def smoke_embedding() -> None:
 def main() -> None:
     wait_ready()
     ready = request_json("/health/ready")
-    assert ready == {"status": "ready", "classifier": "rule"}, ready
+    assert ready == {"status": "ready", "classifier": "ml"}, ready
     embedding = request_json("/health/embedding")
     assert embedding == {"status": "ready"}, embedding
     smoke_classifiers()
