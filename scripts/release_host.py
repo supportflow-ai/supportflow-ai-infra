@@ -287,9 +287,19 @@ def validate_first_install_foundation(version, run):
     require(actual_networks == set(expected_networks),
             'Foundation network inventory is incomplete or contains unexpected resources')
 
+    # Only volumes mounted by the already-running foundation services are
+    # part of first-install adoption. API/Worker-only volumes are created later.
+    foundation_volume_sources = {
+        mount['source']
+        for svc in FOUNDATION
+        for mount in config['services'][svc].get('volumes', [])
+        if mount.get('type') == 'volume'
+    }
     expected_volumes = {
-        spec['name']: logical for logical, spec in config.get('volumes', {}).items()
-        if not spec.get('external', False)
+        config['volumes'][logical]['name']: logical
+        for logical in foundation_volume_sources
+        if logical in config.get('volumes', {})
+        and not config['volumes'][logical].get('external', False)
     }
     volume_names = run('docker', 'volume', 'ls', '-q', '--filter',
                        'label=com.docker.compose.project=' + project).split()
