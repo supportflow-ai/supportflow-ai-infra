@@ -20,8 +20,8 @@ class AiVmComposeTests(unittest.TestCase):
         config = json.loads(result.stdout)
         service = config["services"]["ai-service"]
         self.assertEqual(config["name"], "supportflow-production-ai-runtime")
-        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], "q" * 64)
-        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN"], token)
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], token)
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN"], "q" * 64)
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER"], "rule")

@@ -513,8 +513,8 @@ class Version:
         network = container['NetworkSettings']['Networks'].get('supportflow-production-ai-network')
         require(network and network.get('IPAddress'), 'Không tìm thấy IP AI Production trên network riêng')
         env = dict(item.split('=',1) for item in container['Config']['Env'] if '=' in item)
-        profile_token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
-        token = env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')
+        token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
+        profile_token = env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')
         require(len(token) >= 32 and len(profile_token) >= 32 and token != profile_token,
                 'Thiếu hoặc trùng Production caller/profile token')
         self.run('python3',str(self.root/'scripts/smoke_production_ai_runtime.py'),
@@ -916,7 +916,7 @@ def production_ai(run, manifest=None, expected_token=None):
             and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
             and len(env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')) >= 32
             and env.get('SUPPORTFLOW_AI_SERVICE_TOKEN') != env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')
-            and (expected_token is None or env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')==expected_token)
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
             and not c['HostConfig'].get('PortBindings')
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},

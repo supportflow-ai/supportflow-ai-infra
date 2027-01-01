@@ -59,8 +59,8 @@ def main():
     if not network or not network.get("IPAddress"):
         raise SystemExit("Production AI container is not on the dedicated network")
     env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
-    profile_token = env.get("SUPPORTFLOW_AI_SERVICE_TOKEN", "")
-    token = env.get("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", "")
+    token = env.get("SUPPORTFLOW_AI_SERVICE_TOKEN", "")
+    profile_token = env.get("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", "")
     if len(token) < 32 or len(profile_token) < 32 or token == profile_token:
         raise SystemExit("Production AI caller/profile tokens are not configured independently")
 
