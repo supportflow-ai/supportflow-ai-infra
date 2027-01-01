@@ -135,10 +135,9 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
 
     def test_production_smoke_matches_rule_ml_e5_runtime_contract(self):
         smoke = (ROOT / "scripts/smoke_production_ai_runtime.py").read_text()
-        self.assertIn(
-            'assert ready == {"status": "ready", "classifier": "rule"}, ready',
-            smoke,
-        )
+        self.assertIn('assert ready.get("status") == "ready", ready', smoke)
+        self.assertIn('{"rule", "ml"}.issubset(set(classifiers))', smoke)
+        self.assertIn('ready.get("classifier") == "rule"', smoke)
         self.assertIn('for profile in ("rule", "ml"):', smoke)
         self.assertIn('token=TOKEN, profile=profile', smoke)
         self.assertIn('token=TOKEN)', smoke)
