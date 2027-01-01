@@ -128,7 +128,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
     def test_production_smoke_matches_isolated_ml_runtime_contract(self):
         smoke = (ROOT / "scripts/smoke_production_ai_runtime.py").read_text()
         self.assertIn(
-            'assert ready == {"status": "ready", "classifier": "rule"}, ready',
+            'assert ready == {"status": "ready", "classifier": "ml"}, ready',
             smoke,
         )
         self.assertIn(
