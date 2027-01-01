@@ -12,8 +12,8 @@ class GatewayStateDirectoryTests(unittest.TestCase):
             root = Path(tmp) / "supportflow"
             previous = os.umask(0o077)
             try:
-                ensure_state_directory(root / "pools")
-                ensure_state_directory(root / "availability")
+                ensure_state_directory(root / "pools", root)
+                ensure_state_directory(root / "availability", root)
             finally:
                 os.umask(previous)
 
@@ -31,7 +31,7 @@ class GatewayStateDirectoryTests(unittest.TestCase):
             root.chmod(0o700)
             pools.chmod(0o700)
 
-            ensure_state_directory(pools)
+            ensure_state_directory(pools, root)
 
             self.assertEqual(root.stat().st_mode & 0o777, 0o755)
             self.assertEqual(pools.stat().st_mode & 0o777, 0o755)
@@ -46,7 +46,7 @@ class GatewayStateDirectoryTests(unittest.TestCase):
             link.symlink_to(target, target_is_directory=True)
 
             with self.assertRaisesRegex(RuntimeError, "Unsafe Gateway state directory"):
-                ensure_state_directory(link)
+                ensure_state_directory(link, link)
 
 
 if __name__ == "__main__":
