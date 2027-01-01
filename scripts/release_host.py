@@ -255,6 +255,9 @@ def validate_first_install_foundation(version, run):
         require(labels.get('com.docker.compose.project') == project
                 and labels.get('com.docker.compose.service') == svc
                 and container.get('Config', {}).get('Image') == config['services'][svc]['image']
+                and container.get('Image') == run(
+                    'docker', 'image', 'inspect', '-f', '{{.Id}}', config['services'][svc]['image']
+                ).strip()
                 and container.get('State', {}).get('Status') == 'running'
                 and container.get('State', {}).get('Health', {}).get('Status') == 'healthy',
                 'Existing foundation container identity or health does not match the release')
