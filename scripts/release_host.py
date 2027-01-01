@@ -186,10 +186,44 @@ class Commands:
         left = self.end-time.monotonic()
         if left <= 0:
             raise TimeoutError()
+        child_env = {**environment(), **(extra or {})}
         try:
-            result = subprocess.run(args,env={**environment(),**(extra or {})},
-                                    input=input_data,capture_output=True,timeout=left,check=True)
+            result = subprocess.run(
+                args, env=child_env, input=input_data,
+                capture_output=True, timeout=left, check=True,
+            )
         except subprocess.CalledProcessError as error:
+            # Preserve actionable diagnostics while never writing known credentials.
+            sensitive_names = re.compile(
+                r"(SECRET|TOKEN|PASSWORD|PRIVATE|CREDENTIAL|AUTH|JWT|CONNECTION|API_KEY|ACCESS_KEY)",
+                re.IGNORECASE,
+            )
+            secret_values = {
+                str(value) for key, value in child_env.items()
+                if sensitive_names.search(str(key)) and value
+            }
+            secret_values.update(
+                str(value) for value in (extra or {}).values()
+                if isinstance(value, str) and value
+            )
+
+            def redact(value):
+                if isinstance(value, bytes):
+                    value = value.decode("utf-8", "replace")
+                else:
+                    value = str(value)
+                for secret in sorted(secret_values, key=len, reverse=True):
+                    value = value.replace(secret, "[REDACTED]")
+                return value
+
+            print(
+                f"COMMAND FAILED (exit {error.returncode}): {redact(args)!r}",
+                file=sys.stderr,
+            )
+            for label, output in (("STDERR", error.stderr), ("STDOUT", error.stdout)):
+                if output:
+                    print(f"--- {label} ---\\n{redact(output)[-12000:]}",
+                          file=sys.stderr)
             if args[:2] == ("docker", "compose") and "config" in args:
                 raise RuntimeError(_compose_config_failure(error, args, extra)) from None
             raise
