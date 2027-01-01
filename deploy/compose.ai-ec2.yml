@@ -34,7 +34,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; [urllib.request.urlopen('http://127.0.0.1:8000' + p, timeout=5) for p in ('/health/ready', '/health/embedding')]"
+        - "import urllib.request; [urllib.request.urlopen('http://127.0.0.1:8000' + p, timeout=5) for p in ('/health/live', '/health/embedding')]"
       interval: 20s
       timeout: 10s
       retries: 5
