@@ -468,7 +468,7 @@ class Version:
             extra = {'PGPASSWORD': password}
         else:
             args += ['postgres']
-        args += ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', database, '-f', '-']
+        args += ['psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', database, '-f', '-']
         return self.compose(*args, extra=extra, input_data=sql.encode())
 
     def provision_postgres_roles(self):
