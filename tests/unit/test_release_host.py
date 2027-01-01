@@ -491,19 +491,59 @@ class HostTests(unittest.TestCase):
         project = "supportflow-production"
         config = {
             "services": {
-                "postgres": {"image": "postgres@sha256:" + "a" * 64, "networks": ["app"], "volumes": []},
-                "clamav": {"image": "clamav@sha256:" + "b" * 64, "networks": ["scanner"], "volumes": []},
+                "postgres": {
+                    "image": "postgres@sha256:" + "a" * 64,
+                    "networks": ["app"],
+                    "volumes": [
+                        {"type": "volume", "source": "postgres-data",
+                         "target": "/var/lib/postgresql/data"},
+                    ],
+                },
+                "clamav": {
+                    "image": "clamav@sha256:" + "b" * 64,
+                    "networks": ["scanner", "scanner-updates"],
+                    "volumes": [
+                        {"type": "volume", "source": "clamav-signatures",
+                         "target": "/var/lib/clamav"},
+                        {"type": "bind", "source": "/etc/supportflow/clamav/clamd.conf",
+                         "target": "/etc/clamav/clamd.conf", "read_only": True},
+                    ],
+                },
             },
             "networks": {
                 "app": {"name": project + "-network"},
                 "scanner": {"name": project + "-scanner", "internal": True},
+                "scanner-updates": {"name": project + "-scanner-updates"},
             },
-            "volumes": {},
+            "volumes": {
+                "postgres-data": {"name": project + "-postgres-data"},
+                "clamav-signatures": {"name": project + "-clamav-signatures"},
+                # Declared for API/Worker, but not mounted by foundation services yet.
+                "dataprotection-keys": {"name": project + "-dataprotection-keys"},
+            },
         }
         containers = []
         for service in h.FOUNDATION:
             image = config["services"][service]["image"]
-            network = config["networks"][config["services"][service]["networks"][0]]["name"]
+            service_config = config["services"][service]
+            networks_for_service = {
+                config["networks"][name]["name"]: {}
+                for name in service_config["networks"]
+            }
+            mounts = []
+            for volume in service_config["volumes"]:
+                if volume["type"] == "volume":
+                    mounts.append({
+                        "Destination": volume["target"], "Type": "volume",
+                        "RW": not volume.get("read_only", False),
+                        "Name": config["volumes"][volume["source"]]["name"],
+                    })
+                else:
+                    mounts.append({
+                        "Destination": volume["target"], "Type": "bind",
+                        "RW": not volume.get("read_only", False),
+                        "Source": volume["source"],
+                    })
             containers.append({
                 "Name": "/" + project + "-" + service + "-1",
                 "Image": "sha256:" + ("1" if service == "postgres" else "2") * 64,
@@ -515,8 +555,8 @@ class HostTests(unittest.TestCase):
                     },
                 },
                 "State": {"Status": "running", "Health": {"Status": "healthy"}},
-                "NetworkSettings": {"Networks": {network: {}}},
-                "Mounts": [],
+                "NetworkSettings": {"Networks": networks_for_service},
+                "Mounts": mounts,
             })
         networks = [
             {"Name": spec["name"], "Driver": "bridge",
@@ -525,6 +565,13 @@ class HostTests(unittest.TestCase):
                         "com.docker.compose.network": logical}}
             for logical, spec in config["networks"].items()
         ]
+        volumes = [
+            {"Name": config["volumes"][logical]["name"], "Driver": "local",
+             "Labels": {"com.docker.compose.project": project,
+                        "com.docker.compose.volume": logical}}
+            for logical in ("postgres-data", "clamav-signatures")
+        ]
+
         def run(*args):
             if args[:3] == ("docker", "ps", "-aq"):
                 return "pg-id\nclam-id"
@@ -536,12 +583,20 @@ class HostTests(unittest.TestCase):
             if args[:4] == ("docker", "image", "inspect", "-f"):
                 return "sha256:" + ("1" if "postgres@" in args[5] else "2") * 64
             if args[:4] == ("docker", "network", "ls", "-q"):
-                return "app-id\nscanner-id"
+                return "app-id\nscanner-id\nupdates-id"
             if args[:3] == ("docker", "network", "inspect"):
-                return h.json.dumps([networks[0 if args[3] == "app-id" else 1]])
+                return h.json.dumps([{
+                    "app-id": networks[0], "scanner-id": networks[1],
+                    "updates-id": networks[2],
+                }[args[3]]])
             if args[:4] == ("docker", "volume", "ls", "-q"):
-                return ""
+                return "postgres-volume\nclamav-volume"
+            if args[:3] == ("docker", "volume", "inspect"):
+                return h.json.dumps([{
+                    "postgres-volume": volumes[0], "clamav-volume": volumes[1],
+                }[args[3]]])
             raise AssertionError(args)
+
         version = Mock(project=project, config=config)
         h.validate_first_install_foundation(version, run)
 
