@@ -233,9 +233,10 @@ class HostTests(unittest.TestCase):
         self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-ai-network")
 
         version.ai_network = "supportflow-staging-ai-network"
-        version.compose("config")
+        version.compose("config", extra={"PGPASSWORD": "fixture-password"})
         extra = version.run.call_args.kwargs["extra"]
         self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-staging-ai-network")
+        self.assertEqual(extra["PGPASSWORD"], "fixture-password")
 
     def test_compose_config_failure_reports_all_missing_variable_names_sorted(self):
         command = h.Commands()
