@@ -574,7 +574,7 @@ class HostTests(unittest.TestCase):
 
         def run(*args):
             if args[:3] == ("docker", "ps", "-aq"):
-                return "pg-id\\nclam-id"
+                return "pg-id\nclam-id"
             if args[:2] == ("docker", "inspect"):
                 return h.json.dumps([next(c for c in containers
                                           if c["Name"].lstrip("/") == (
@@ -583,14 +583,14 @@ class HostTests(unittest.TestCase):
             if args[:4] == ("docker", "image", "inspect", "-f"):
                 return "sha256:" + ("1" if "postgres@" in args[5] else "2") * 64
             if args[:4] == ("docker", "network", "ls", "-q"):
-                return "app-id\\nscanner-id\\nupdates-id"
+                return "app-id\nscanner-id\nupdates-id"
             if args[:3] == ("docker", "network", "inspect"):
                 return h.json.dumps([{
                     "app-id": networks[0], "scanner-id": networks[1],
                     "updates-id": networks[2],
                 }[args[3]]])
             if args[:4] == ("docker", "volume", "ls", "-q"):
-                return "postgres-volume\\nclamav-volume"
+                return "postgres-volume\nclamav-volume"
             if args[:3] == ("docker", "volume", "inspect"):
                 return h.json.dumps([{
                     "postgres-volume": volumes[0], "clamav-volume": volumes[1],
