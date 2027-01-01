@@ -42,6 +42,32 @@ class HostTests(unittest.TestCase):
             )
             self.assertNotIn('\\n', supplied_sql)
 
+    def test_postgres_lockdown_preserves_extension_owned_functions(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[2]
+        lockdown = (root / 'scripts' / 'sql' / 'lockdown_post_migrate.sql').read_text(
+            encoding='utf-8'
+        )
+        verification = (root / 'scripts' / 'sql' / 'verify_postgres_roles.sql').read_text(
+            encoding='utf-8'
+        )
+
+        self.assertNotIn(
+            'REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC',
+            lockdown,
+        )
+        self.assertIn(
+            "p.proowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)",
+            lockdown,
+        )
+        self.assertIn("dep.deptype = 'e'", verification)
+        self.assertIn("acl.privilege_type = 'EXECUTE'", verification)
+        self.assertIn(
+            'GRANT EXECUTE ON FUNCTION %s TO servicedesk_app',
+            lockdown,
+        )
+
     def test_no_shell_overrides(self):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
