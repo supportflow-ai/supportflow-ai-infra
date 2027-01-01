@@ -42,6 +42,32 @@ AI = 'production-ai-runtime'
 STAGING_AI = 'staging-ai-runtime'
 BASE = Path('/opt/supportflow-ai-infra')
 
+# Exact migration history shipped by the approved Production Backend schema.
+# Keep synchronized with the Backend migration assembly for future releases.
+PRODUCTION_SCHEMA_MIGRATIONS = (
+    '20260918143000_AddTicketTable',
+    '20261009120000_AddTicketIdempotency',
+    '20261014230000_AddRequesterCreatedAtIdIndex',
+    '20261015153303_RestoreIdentitySchema',
+    '20261018000100_FixTicketNumberWidth',
+    '20261030055303_AddTicketAssignmentPriorityAndCollaboration',
+    '20261103090000_AddAttachmentUploadGrant',
+    '20261103090001_LinkAttachmentUploadGrant',
+    '20261104100000_AddKnowledgeArticles',
+    '20261106100000_AddIdentityManagementAndDepartments',
+    '20261107090000_AddOtpFailedAttempts',
+    '20261107160000_AddRefreshTokenFamily',
+    '20261108010000_DefaultRefreshTokenFamilyForLegacyWriters',
+    '20261108120000_AddSupportTeams',
+    '20261108130000_BackfillLegacyTicketsToManualTriage',
+    '20261116180130_AddTicketSlaSupport',
+    '20261128074418_AddDurableAiTriage',
+    '20261128075838_PreserveAiOutcomeAndDecisionRevision',
+    '20261128112618_AddDurablePasswordResetJobs',
+    '20261128152942_AddAttachmentConfirmationLease',
+    '20261218000549_ConversationReceipts',
+)
+
 
 def environment():
     return {k:os.environ[k] for k in ('PATH','HOME','DOCKER_CONFIG','SYSTEMROOT','USERPROFILE','APPDATA','PROGRAMFILES','PROGRAMDATA','LOCALAPPDATA','TEMP','TMP') if k in os.environ}
@@ -1037,22 +1063,38 @@ def recover_abandoned_first_install_pending(target, state, run,
     require(user == 'servicedesk' and database == 'servicedesk',
             'Unexpected Production PostgreSQL identity; manual reconciliation required')
     query = (
-        "SELECT CASE WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NULL "
+        "SELECT CASE "
+        "WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S')) "
-        "THEN 'empty' ELSE 'not-empty' END;"
+        "THEN 'empty' "
+        "WHEN to_regclass('public.\\"__EFMigrationsHistory\\"') IS NOT NULL "
+        "THEN COALESCE((SELECT string_agg(\\"MigrationId\\", E'\\\\n' ORDER BY \\"MigrationId\\") "
+        "FROM public.\\"__EFMigrationsHistory\\"), '') "
+        "ELSE 'unknown' END;"
     )
     db_state = run(
         'docker', 'exec', 'supportflow-production-postgres-1',
         'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
         '-U', user, '-d', database, '-c', query,
     ).strip()
-    require(db_state == 'empty', 'Production database contains application objects; manual reconciliation required')
+    expected_migrations = '\\n'.join(PRODUCTION_SCHEMA_MIGRATIONS)
+    empty_database = db_state == 'empty'
+    known_schema = db_state == expected_migrations
+    require(
+        empty_database or known_schema,
+        'Production database migration history does not match the approved schema; manual reconciliation required',
+    )
     require(not gateway_ready.exists(), 'Production Gateway is marked ready; manual reconciliation required')
     job = state/'runs'/b.sha(json.dumps(owner).encode())
     require(job.is_dir() and not (job/'result.json').exists(),
             'Pending release evidence directory is missing or already finalized')
-    result = dict(record, phase='restored', action='verified-no-backend-mutation')
+    result = dict(
+        record,
+        phase='restored' if empty_database else 'reconciled',
+        action='verified-no-backend-mutation' if empty_database
+        else 'verified-known-schema-no-backend-activation',
+    )
     atomic(job/'result.json', json.dumps(result).encode())
     pending.unlink()
     return True
