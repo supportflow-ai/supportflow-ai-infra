@@ -42,7 +42,9 @@ class BundleTests(unittest.TestCase):
             if target=='production-ai-runtime':
                 env = (
                     b'AI_PRODUCTION_S2S_TOKEN=' + b'b'*64 + b'\n'
+                    + b'AI_PRODUCTION_PROFILE_TOKEN=' + b'c'*64 + b'\n'
                     + b'AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n'
+                    + b'AI_PRODUCTION_PROFILE_CLASSIFIER_PROVIDER=ml\n'
                     + b'AI_CLASSIFIER_MAX_CONCURRENCY=2\n'
                     + b'AI_CLASSIFIER_MAX_QUEUE=16\n'
                     + b'AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n'

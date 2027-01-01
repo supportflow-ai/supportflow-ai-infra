@@ -33,14 +33,16 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("Legacy Shared AI Deployment (Disabled)", legacy)
         self.assertIn("exit 1", legacy)
 
-    def test_production_compose_has_only_production_token_and_private_resources(self):
+    def test_production_compose_has_isolated_rule_ml_profiles_and_private_resources(self):
         compose = (ROOT / "deploy/compose.ai-ec2.yml").read_text()
         self.assertIn("name: supportflow-production-ai-runtime", compose)
         self.assertIn("supportflow-production-ai-network", compose)
         self.assertIn("SUPPORTFLOW_AI_CLASSIFIER_PROVIDER: ${AI_PRODUCTION_CLASSIFIER_PROVIDER:-rule}", compose)
         self.assertIn("AI_PRODUCTION_S2S_TOKEN", compose)
-        self.assertNotIn("AI_STAGING_S2S_TOKEN", compose)
-        self.assertNotIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", compose)
+        self.assertIn("AI_PRODUCTION_PROFILE_TOKEN", compose)
+        self.assertIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", compose)
+        self.assertIn("SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER", compose)
+        self.assertIn("AI_PRODUCTION_PROFILE_CLASSIFIER_PROVIDER", compose)
         self.assertNotIn("ports:", compose)
         self.assertIn("read_only: true", compose)
         self.assertIn("supportflow-production-ai-embedding-cache-", compose)
@@ -67,6 +69,12 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
             content = destination.read_text(encoding="utf-8")
             self.assertIn(f"AI_PRODUCTION_S2S_TOKEN={token}", content)
             self.assertIn("AI_PRODUCTION_CLASSIFIER_PROVIDER=rule", content)
+            self.assertIn("AI_PRODUCTION_PROFILE_CLASSIFIER_PROVIDER=ml", content)
+            self.assertIn("AI_PRODUCTION_PROFILE_TOKEN=", content)
+            profile_token = next(line.split("=", 1)[1] for line in content.splitlines()
+                                 if line.startswith("AI_PRODUCTION_PROFILE_TOKEN="))
+            self.assertGreaterEqual(len(profile_token), 32)
+            self.assertNotEqual(profile_token, token)
             self.assertIn("AI_EMBEDDING_CACHE_REVISION=prd-12345-1", content)
             self.assertEqual(os.stat(destination).st_mode & 0o777, 0o600)
             self.assertNotIn(token, result.stdout + result.stderr)
@@ -125,18 +133,17 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("EXPECTED_INFRA_SHA", verifier)
 
 
-    def test_production_smoke_matches_isolated_rule_runtime_contract(self):
+    def test_production_smoke_matches_rule_ml_e5_runtime_contract(self):
         smoke = (ROOT / "scripts/smoke_production_ai_runtime.py").read_text()
         self.assertIn(
             'assert ready == {"status": "ready", "classifier": "rule"}, ready',
             smoke,
         )
-        self.assertIn(
-            'result = request_json("/v1/ticket-classifications", payload)',
-            smoke,
-        )
-        self.assertNotIn("X-SupportFlow-Classifier", smoke)
-        self.assertNotIn('profile="rule"', smoke)
+        self.assertIn('for profile in ("rule", "ml"):', smoke)
+        self.assertIn('token=PROFILE_TOKEN, profile=profile', smoke)
+        self.assertIn('PROFILE_TOKEN = os.environ["AI_PRODUCTION_PROFILE_TOKEN"]', smoke)
+        self.assertIn('embedding local-e5', smoke)
+        self.assertIn('expected_status=403', smoke)
 
     def test_production_ssm_generated_host_bootstrap_python_is_valid(self):
         import runpy

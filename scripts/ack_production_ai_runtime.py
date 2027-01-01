@@ -59,15 +59,17 @@ def main():
     if not network or not network.get("IPAddress"):
         raise SystemExit("Production AI container is not on the dedicated network")
     env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
-    token = env.get("SUPPORTFLOW_AI_SERVICE_TOKEN", "")
-    if len(token) < 32:
-        raise SystemExit("Production AI service token is not configured")
+    profile_token = env.get("SUPPORTFLOW_AI_SERVICE_TOKEN", "")
+    token = env.get("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", "")
+    if len(token) < 32 or len(profile_token) < 32 or token == profile_token:
+        raise SystemExit("Production AI caller/profile tokens are not configured independently")
 
     smoke = root / "scripts" / "smoke_production_ai_runtime.py"
     subprocess.run(
         [sys.executable, str(smoke)],
         env={**os.environ, "PRODUCTION_AI_BASE_URL": "http://" + network["IPAddress"] + ":8000",
-             "AI_PRODUCTION_S2S_TOKEN": token},
+             "AI_PRODUCTION_S2S_TOKEN": token,
+             "AI_PRODUCTION_PROFILE_TOKEN": profile_token},
         check=True, timeout=240,
     )
 

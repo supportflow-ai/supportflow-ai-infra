@@ -454,12 +454,14 @@ class Version:
                     env['SUPPORTFLOW_AI_AUTH_ENABLED']=='true' and
                     env['SUPPORTFLOW_AI_CLASSIFIER_PROVIDER']=='rule' and
                     env['SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER']=='rule' and
+                    env['SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER']=='ml' and
                     env['SUPPORTFLOW_AI_EMBEDDING_PROVIDER']=='local-e5' and
-                    'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env and
-                    'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env and
+                    len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32 and
+                    len(env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')) >= 32 and
+                    env['SUPPORTFLOW_AI_SERVICE_TOKEN'] != env['SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN'] and
                     not service.get('ports') and
                     not any('DATABASE' in key or 'POSTGRES' in key for key in env),
-                    'Sai cấu hình hoặc ranh giới AI Production độc lập')
+                    'Sai cấu hình hoặc ranh giới AI Production Rule/ML/E5 độc lập')
         if target == STAGING_AI:
             service = self.config['services']['ai-service']
             env = service['environment']
@@ -511,11 +513,14 @@ class Version:
         network = container['NetworkSettings']['Networks'].get('supportflow-production-ai-network')
         require(network and network.get('IPAddress'), 'Không tìm thấy IP AI Production trên network riêng')
         env = dict(item.split('=',1) for item in container['Config']['Env'] if '=' in item)
-        token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
-        require(len(token) >= 32, 'Thiếu Production S2S token')
+        profile_token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')
+        token = env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')
+        require(len(token) >= 32 and len(profile_token) >= 32 and token != profile_token,
+                'Thiếu hoặc trùng Production caller/profile token')
         self.run('python3',str(self.root/'scripts/smoke_production_ai_runtime.py'),
                  extra={'PRODUCTION_AI_BASE_URL':'http://'+network['IPAddress']+':8000',
-                        'AI_PRODUCTION_S2S_TOKEN':token})
+                        'AI_PRODUCTION_S2S_TOKEN':token,
+                        'AI_PRODUCTION_PROFILE_TOKEN':profile_token})
 
     def smoke_staging_ai(self):
         require(self.target == STAGING_AI, 'Smoke chỉ áp dụng cho AI Staging')
@@ -905,12 +910,13 @@ def production_ai(run, manifest=None, expected_token=None):
             and env.get('SUPPORTFLOW_AI_AUTH_ENABLED')=='true'
             and env.get('SUPPORTFLOW_AI_CLASSIFIER_PROVIDER')=='rule'
             and env.get('SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER')=='rule'
+            and env.get('SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER')=='ml'
             and env.get('SUPPORTFLOW_AI_EMBEDDING_PROVIDER')=='local-e5'
-            and 'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN' not in env
-            and 'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER' not in env
             and not any('DATABASE' in key or 'POSTGRES' in key for key in env)
             and len(env.get('SUPPORTFLOW_AI_SERVICE_TOKEN','')) >= 32
-            and (expected_token is None or env.get('SUPPORTFLOW_AI_SERVICE_TOKEN')==expected_token)
+            and len(env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN','')) >= 32
+            and env.get('SUPPORTFLOW_AI_SERVICE_TOKEN') != env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')
+            and (expected_token is None or env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN')==expected_token)
             and not c['HostConfig'].get('PortBindings')
             and c['Config']['Labels'].get('com.docker.compose.project')=='supportflow-production-ai-runtime'
             and set(c['NetworkSettings']['Networks'])=={'supportflow-production-ai-network'},
