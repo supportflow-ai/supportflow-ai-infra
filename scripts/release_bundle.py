@@ -83,9 +83,9 @@ def _legacy_full_images(manifest):
     lines = []
     for name, key in IMAGES.items():
         ref = manifest['images'][name]
-        require(re.fullmatch(r'ghcr\\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
+        require(re.fullmatch(r'ghcr\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
                 'Digest không hợp lệ')
-        lines.append(f'{key}={ref}\\n')
+        lines.append(f'{key}={ref}\n')
     return ''.join(lines).encode()
 
 
