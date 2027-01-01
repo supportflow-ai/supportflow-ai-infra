@@ -5,6 +5,43 @@ from scripts.release_gateway import addresses, resolve_staging_ingress_env
 
 
 class HostTests(unittest.TestCase):
+    def test_postgres_role_provisioning_uses_separate_psql_meta_command_lines(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            version = h.Version.__new__(h.Version)
+            version.root = Path(td)
+            sql_path = version.root / 'scripts' / 'sql' / 'provision_postgres_roles.sql'
+            sql_path.parent.mkdir(parents=True)
+            sql_path.write_text('SELECT 1;\n', encoding='utf-8')
+            version.config = {
+                'services': {
+                    'postgres': {
+                        'environment': {
+                            'POSTGRES_USER': 'servicedesk',
+                            'POSTGRES_DB': 'servicedesk',
+                        }
+                    }
+                }
+            }
+
+            with patch.object(
+                version, '_database_credentials',
+                return_value=('migrator-fixture', 'app-fixture'),
+            ), patch.object(version, '_psql') as psql:
+                version.provision_postgres_roles()
+
+            supplied_sql = psql.call_args.args[2]
+            self.assertEqual(
+                supplied_sql.splitlines()[:2],
+                [
+                    "\\set migrator_password 'migrator-fixture'",
+                    "\\set app_password 'app-fixture'",
+                ],
+            )
+            self.assertNotIn('\\n', supplied_sql)
+
     def test_no_shell_overrides(self):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
