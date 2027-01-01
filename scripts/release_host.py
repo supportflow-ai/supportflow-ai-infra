@@ -182,13 +182,13 @@ class Commands:
     def __init__(self):
         self.end = time.monotonic()+600
 
-    def __call__(self,*args,extra=None):
+    def __call__(self,*args,extra=None,input_data=None):
         left = self.end-time.monotonic()
         if left <= 0:
             raise TimeoutError()
         try:
             result = subprocess.run(args,env={**environment(),**(extra or {})},
-                                    capture_output=True,timeout=left,check=True)
+                                    input=input_data,capture_output=True,timeout=left,check=True)
         except subprocess.CalledProcessError as error:
             if args[:2] == ("docker", "compose") and "config" in args:
                 raise RuntimeError(_compose_config_failure(error, args, extra)) from None
@@ -344,15 +344,15 @@ class Version:
             for api in APIS:
                 validate_allowed_origin(self.config['services'][api]['environment'].get('AllowedOrigins__0', ''))
 
-    def compose(self,*args):
-        extra = {'DEPLOY_ENV': self.target}
+    def compose(self,*args,extra=None,input_data=None):
+        extra = {'DEPLOY_ENV': self.target, **(extra or {})}
         if self.ai_network:
             extra['AI_RUNTIME_NETWORK_NAME'] = self.ai_network
         extra.update(getattr(self, 'extra_env', {}))
         return self.run('docker','compose','--project-name',self.project,
                         '--project-directory',str(BASE/'deploy'),
                         '--env-file',str(self.env),'--env-file',str(self.root/'images.env'),
-                        '-f',str(self.file),*args,extra=extra)
+                        '-f',str(self.file),*args,extra=extra,input_data=input_data)
 
     def image(self,svc):
         return self.config['services'][svc]['image']
@@ -439,10 +439,124 @@ class Version:
                          '-v','ON_ERROR_STOP=1','-c',
                          f'CREATE EXTENSION IF NOT EXISTS {extension} WITH SCHEMA public;')
 
+    @staticmethod
+    def _connection_value(connection_string, key):
+        pattern = re.compile(
+            r"""(?:^|;)\s*""" + re.escape(key) +
+            r"""\s*=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;]*))""",
+            re.IGNORECASE,
+        )
+        match = pattern.search(connection_string or '')
+        require(match is not None, f'Missing {key} in database connection string')
+        value = next((part for part in match.groups() if part is not None), '').strip()
+        return value.replace('""', '"').replace("''", "'")
+
+    def _database_credentials(self):
+        env = self.config['services']['migration']['environment']
+        migrator = env.get('Database__ConnectionString', '')
+        app = self.config['services']['api-1']['environment'].get('Database__ConnectionString', '')
+        return (
+            self._connection_value(migrator, 'Password'),
+            self._connection_value(app, 'Password'),
+        )
+
+    def _psql(self, user, database, sql, password=None):
+        args = ['exec', '-T']
+        extra = None
+        if password is not None:
+            args += ['-e', 'PGPASSWORD', 'postgres']
+            extra = {'PGPASSWORD': password}
+        else:
+            args += ['postgres']
+        args += ['psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', database, '-f', '-']
+        return self.compose(*args, extra=extra, input_data=sql.encode())
+
+    def provision_postgres_roles(self):
+        postgres = self.config['services']['postgres']['environment']
+        admin = postgres.get('POSTGRES_USER')
+        database = postgres.get('POSTGRES_DB')
+        require(admin == 'servicedesk' and isinstance(database, str) and database,
+                'Unexpected PostgreSQL bootstrap identity')
+        migrator_password, app_password = self._database_credentials()
+        require(migrator_password and app_password and migrator_password != app_password,
+                'Migration/runtime database credentials are missing or not isolated')
+        sql_path = self.root/'scripts/sql/provision_postgres_roles.sql'
+        sql = sql_path.read_text(encoding='utf-8')
+        def psql_literal(value):
+            return "'" + value.replace("'", "''") + "'"
+        preamble = (
+            '\\set migrator_password ' + psql_literal(migrator_password) + '\\n' +
+            '\\set app_password ' + psql_literal(app_password) + '\\n'
+        )
+        self._psql(admin, database, preamble + sql)
+
+    def _verify_postgres_roles(self, user, password, database, script):
+        sql = (self.root/'scripts/sql'/script).read_text(encoding='utf-8')
+        self._psql(user, database, sql, password=password)
+
+    def _bootstrap_admin_if_missing(self, database):
+        query = """
+        SELECT COUNT(DISTINCT u."Id")
+        FROM public."AspNetUsers" u
+        JOIN public."AspNetUserRoles" ur ON ur."UserId" = u."Id"
+        JOIN public."AspNetRoles" r ON r."Id" = ur."RoleId"
+        WHERE r."NormalizedName" = 'ADMIN';
+        """
+        count = int(self._psql(
+            self.config['services']['postgres']['environment']['POSTGRES_USER'],
+            database, query,
+        ).strip())
+        require(count in (0, 1), f'Expected zero or one Production Admin account; found {count}')
+        if count == 1:
+            return
+        secret_arn = 'arn:aws:secretsmanager:ap-southeast-2:934526323495:secret:supportflow/production/bootstrap-admin-c0U3Hz'
+        raw = self.run(
+            'aws', 'secretsmanager', 'get-secret-value',
+            '--region', 'ap-southeast-2', '--secret-id', secret_arn,
+            '--query', 'SecretString', '--output', 'text',
+        )
+        secret = json.loads(raw)
+        email, password = secret.get('email'), secret.get('password')
+        require(isinstance(email, str) and email.strip() and
+                isinstance(password, str) and len(password) >= 16,
+                'Production Bootstrap Admin secret is incomplete')
+        self.compose(
+            'run', '--rm', '--no-deps',
+            '-e', 'BootstrapAdmin__Email',
+            '-e', 'BootstrapAdmin__Password',
+            'migration', 'bootstrap-admin',
+            extra={'BootstrapAdmin__Email': email, 'BootstrapAdmin__Password': password},
+        )
+        # Do not retain the secret in the release object or in host files.
+        del secret, raw, email, password
+
     def migrate(self):
+        postgres = self.config['services']['postgres']['environment']
+        database = postgres.get('POSTGRES_DB')
+        migrator_password, app_password = self._database_credentials()
+        if self.target == 'production':
+            self.provision_postgres_roles()
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'verify_postgres_roles.sql',
+            )
         self.compose('run','--rm','--no-deps','migration','migrate')
+        if self.target == 'production':
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'lockdown_post_migrate.sql',
+            )
+            self._verify_postgres_roles(
+                'servicedesk_migrator', migrator_password, database,
+                'verify_postgres_roles.sql',
+            )
         self.compose('run','--rm','--no-deps','seed-roles')
         if self.target == 'production':
+            self._bootstrap_admin_if_missing(database)
+            self._verify_postgres_roles(
+                'servicedesk_app', app_password, database,
+                'verify_app_runtime_boundaries.sql',
+            )
             self.compose('run','--rm','--no-deps','migration','check-production')
             self.run('bash',str(self.root/'scripts/check_admin_count.sh'),extra={
                 'DEPLOY_ENV':self.target,'COMPOSE_PROJECT_NAME':self.project,
@@ -757,11 +871,78 @@ def first_install_release_layout_is_safe(releases, candidate_directory, candidat
     )
 
 
+
+def recover_abandoned_first_install_pending(target, state, run,
+                                            gateway_ready=Path('/var/lib/supportflow/availability/production.ready')):
+    """Clear only a provably pre-mutation first-install journal; preserve its result evidence."""
+    pending = state/'pending.json'
+    current = state/'current.json'
+    if not pending.exists():
+        return False
+    require(target == 'production' and not current.exists(),
+            'Pending release requires explicit reconciliation; refusing automatic recovery')
+    record = read(pending)
+    owner = record.get('owner')
+    require(
+        isinstance(owner, list) and len(owner) == 5
+        and owner[0] == 'supportflow-ai/supportflow-ai-infra'
+        and owner[1] == 'production-backend-deploy.yml'
+        and owner[2] == 'production'
+        and type(owner[3]) is int and owner[3] > 0
+        and type(owner[4]) is int and owner[4] > 0
+        and record.get('phase') == 'preparing'
+        and record.get('baseline') is None
+        and record.get('before') is None
+        and record.get('after') is None,
+        'Pending release is not a recoverable pre-mutation Production first install',
+    )
+    names = set(run('docker', 'ps', '-a', '--format', '{{.Names}}').splitlines())
+    forbidden = {
+        'supportflow-production-api-1-1',
+        'supportflow-production-api-2-1',
+        'supportflow-production-worker-1',
+    }
+    require(not (names & forbidden), 'Production Backend containers exist; manual reconciliation required')
+    for name in ('supportflow-production-postgres-1', 'supportflow-production-clamav-1'):
+        container = json.loads(run('docker', 'inspect', name))
+        require(len(container) == 1 and
+                container[0].get('State', {}).get('Status') == 'running' and
+                container[0].get('State', {}).get('Health', {}).get('Status') == 'healthy',
+                'Production foundation is not healthy; manual reconciliation required')
+    postgres = json.loads(run('docker', 'inspect', 'supportflow-production-postgres-1'))[0]
+    env = dict(item.split('=', 1) for item in postgres.get('Config', {}).get('Env', []) if '=' in item)
+    user, database = env.get('POSTGRES_USER'), env.get('POSTGRES_DB')
+    require(user == 'servicedesk' and database == 'servicedesk',
+            'Unexpected Production PostgreSQL identity; manual reconciliation required')
+    query = (
+        "SELECT CASE WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S')) "
+        "THEN 'empty' ELSE 'not-empty' END;"
+    )
+    db_state = run(
+        'docker', 'exec', 'supportflow-production-postgres-1',
+        'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+        '-U', user, '-d', database, '-c', query,
+    ).strip()
+    require(db_state == 'empty', 'Production database contains application objects; manual reconciliation required')
+    require(not gateway_ready.exists(), 'Production Gateway is marked ready; manual reconciliation required')
+    job = state/'runs'/b.sha(json.dumps(owner).encode())
+    require(job.is_dir() and not (job/'result.json').exists(),
+            'Pending release evidence directory is missing or already finalized')
+    result = dict(record, phase='restored', action='verified-no-backend-mutation')
+    atomic(job/'result.json', json.dumps(result).encode())
+    pending.unlink()
+    return True
+
+
 def deploy(target, archive, approval):
     require(target in b.PROJECTS and approval['project']==target,'Sai project')
     run = Commands()
     state = BASE/'.deploy-state'/target
     current, pending = state/'current.json', state/'pending.json'
+    if pending.exists():
+        recover_abandoned_first_install_pending(target, state, run)
     require(not any((BASE/'.deploy-state'/p/'pending.json').exists() for p in b.PROJECTS if p!=target),
             'Cần đối soát project dùng chung')
     require(not pending.exists(),'Cần đối soát lượt trước')

@@ -233,9 +233,10 @@ class HostTests(unittest.TestCase):
         self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-ai-network")
 
         version.ai_network = "supportflow-staging-ai-network"
-        version.compose("config")
+        version.compose("config", extra={"PGPASSWORD": "fixture-password"})
         extra = version.run.call_args.kwargs["extra"]
         self.assertEqual(extra["AI_RUNTIME_NETWORK_NAME"], "supportflow-staging-ai-network")
+        self.assertEqual(extra["PGPASSWORD"], "fixture-password")
 
     def test_compose_config_failure_reports_all_missing_variable_names_sorted(self):
         command = h.Commands()
@@ -1045,3 +1046,160 @@ class HostTests(unittest.TestCase):
         run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
         with self.assertRaises(ValueError):
             h.production_ai(run, {'images': {'ai-service': ref}})
+
+
+    def test_connection_string_password_parser_handles_plain_and_quoted_values(self):
+        self.assertEqual(
+            h.Version._connection_value(
+                "Host=postgres;Username=servicedesk_app;Password=app-secret;Database=servicedesk",
+                "Password",
+            ),
+            "app-secret",
+        )
+        self.assertEqual(
+            h.Version._connection_value('Password="contains;separator";Host=postgres', "Password"),
+            "contains;separator",
+        )
+        self.assertEqual(
+            h.Version._connection_value("Password='quoted value';Host=postgres", "Password"),
+            "quoted value",
+        )
+
+    def test_connection_string_password_parser_fails_closed_when_missing(self):
+        with self.assertRaisesRegex(ValueError, "Missing Password"):
+            h.Version._connection_value("Host=postgres;Username=servicedesk_app", "Password")
+
+    def test_bootstrap_admin_is_skipped_when_exactly_one_admin_already_exists(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="1\n")
+        version.run = Mock(side_effect=AssertionError("Secrets Manager must not be called"))
+        version.compose = Mock(side_effect=AssertionError("Bootstrap must not run"))
+        version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_not_called()
+        version.compose.assert_not_called()
+
+    def test_bootstrap_admin_retrieves_secret_only_when_admin_is_missing(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="0\n")
+        version.run = Mock(return_value='{"email":"admin@example.invalid","password":"test-only-password-123456"}')
+        version.compose = Mock(return_value="")
+        version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_called_once()
+        args = version.compose.call_args
+        self.assertEqual(args.args[-2:], ("migration", "bootstrap-admin"))
+        self.assertEqual(
+            args.kwargs["extra"],
+            {
+                "BootstrapAdmin__Email": "admin@example.invalid",
+                "BootstrapAdmin__Password": "test-only-password-123456",
+            },
+        )
+        self.assertNotIn("test-only-password-123456", " ".join(args.args))
+
+    def test_bootstrap_admin_rejects_multiple_existing_admins_without_fetching_secret(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="2\n")
+        version.run = Mock(side_effect=AssertionError("Must fail before secret retrieval"))
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_not_called()
+
+    def test_psql_uses_stdin_for_sql_and_environment_for_password(self):
+        version = object.__new__(h.Version)
+        version.compose = Mock(return_value="ok")
+        version._psql("servicedesk_app", "servicedesk", "SELECT 1;", password="test-secret")
+        args = version.compose.call_args
+        self.assertIn("-e", args.args)
+        self.assertEqual(args.kwargs["extra"], {"PGPASSWORD": "test-secret"})
+        self.assertEqual(args.kwargs["input_data"], b"SELECT 1;")
+        self.assertNotIn("test-secret", " ".join(args.args))
+
+
+    def test_abandoned_preparing_first_install_is_reconciled_only_when_db_is_empty(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "production"
+            owner = [
+                "supportflow-ai/supportflow-ai-infra",
+                "production-backend-deploy.yml",
+                "production",
+                53154271597,
+                1,
+            ]
+            job = state / "runs" / h.b.sha(json.dumps(owner).encode())
+            job.mkdir(parents=True)
+            pending = state / "pending.json"
+            pending.write_text(json.dumps({
+                "owner": owner,
+                "id": "prd-first-install",
+                "phase": "preparing",
+                "baseline": None,
+                "before": None,
+                "after": None,
+            }), encoding="utf-8")
+            postgres = {
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "Config": {"Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]},
+            }
+            clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+            run = Mock(side_effect=[
+                "supportflow-production-postgres-1\nsupportflow-production-clamav-1\nsupportflow-production-ai-runtime-ai-service-1\n",
+                json.dumps([postgres]),
+                json.dumps([clamav]),
+                json.dumps([postgres]),
+                "empty\n",
+            ])
+            ready = root / "production.ready"
+            self.assertTrue(h.recover_abandoned_first_install_pending(
+                "production", state, run, gateway_ready=ready
+            ))
+            self.assertFalse(pending.exists())
+            result = json.loads((job / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["phase"], "restored")
+            self.assertEqual(result["action"], "verified-no-backend-mutation")
+
+    def test_abandoned_pending_is_preserved_when_database_is_not_empty(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "production"
+            owner = [
+                "supportflow-ai/supportflow-ai-infra",
+                "production-backend-deploy.yml",
+                "production",
+                53154271597,
+                1,
+            ]
+            job = state / "runs" / h.b.sha(json.dumps(owner).encode())
+            job.mkdir(parents=True)
+            pending = state / "pending.json"
+            pending.write_text(json.dumps({
+                "owner": owner, "phase": "preparing", "baseline": None,
+                "before": None, "after": None,
+            }), encoding="utf-8")
+            postgres = {
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "Config": {"Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]},
+            }
+            clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+            run = Mock(side_effect=[
+                "supportflow-production-postgres-1\nsupportflow-production-clamav-1\n",
+                json.dumps([postgres]), json.dumps([clamav]), json.dumps([postgres]),
+                "not-empty\n",
+            ])
+            with self.assertRaisesRegex(ValueError, "contains application objects"):
+                h.recover_abandoned_first_install_pending(
+                    "production", state, run, gateway_ready=root / "production.ready"
+                )
+            self.assertTrue(pending.exists())
+            self.assertFalse((job / "result.json").exists())
