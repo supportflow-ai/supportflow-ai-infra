@@ -92,7 +92,7 @@ class HostTests(unittest.TestCase):
             root.mkdir()
             payload = b'candidate-payload'
             digest = h.b.sha(payload)
-            env = b'DEPLOY_ENV=production\\n'
+            env = b'DEPLOY_ENV=production\n'
             file_name = 'deploy/compose.ai-ec2.yml'
             file_data = b'compose-content'
             meta = {'hashes': {file_name: h.b.sha(file_data)}}
@@ -486,6 +486,75 @@ class HostTests(unittest.TestCase):
         run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
         with self.assertRaises(ValueError):
             h.staging_ai(run, {'images': {'ai-service': ref}})
+
+    def test_first_install_adopts_only_exact_healthy_foundation(self):
+        project = "supportflow-production"
+        config = {
+            "services": {
+                "postgres": {"image": "postgres@sha256:" + "a" * 64, "networks": ["app"], "volumes": []},
+                "clamav": {"image": "clamav@sha256:" + "b" * 64, "networks": ["scanner"], "volumes": []},
+            },
+            "networks": {
+                "app": {"name": project + "-network"},
+                "scanner": {"name": project + "-scanner", "internal": True},
+            },
+            "volumes": {},
+        }
+        containers = []
+        for service in h.FOUNDATION:
+            image = config["services"][service]["image"]
+            network = config["networks"][config["services"][service]["networks"][0]]["name"]
+            containers.append({
+                "Name": "/" + project + "-" + service + "-1",
+                "Image": "sha256:" + ("1" if service == "postgres" else "2") * 64,
+                "Config": {
+                    "Image": image,
+                    "Labels": {
+                        "com.docker.compose.project": project,
+                        "com.docker.compose.service": service,
+                    },
+                },
+                "State": {"Status": "running", "Health": {"Status": "healthy"}},
+                "NetworkSettings": {"Networks": {network: {}}},
+                "Mounts": [],
+            })
+        networks = [
+            {"Name": spec["name"], "Driver": "bridge",
+             "Internal": bool(spec.get("internal", False)),
+             "Labels": {"com.docker.compose.project": project,
+                        "com.docker.compose.network": logical}}
+            for logical, spec in config["networks"].items()
+        ]
+        def run(*args):
+            if args[:3] == ("docker", "ps", "-aq"):
+                return "pg-id\nclam-id"
+            if args[:2] == ("docker", "inspect"):
+                return h.json.dumps([next(c for c in containers
+                                          if c["Name"].lstrip("/") == (
+                                              project + "-postgres-1" if args[2] == "pg-id"
+                                              else project + "-clamav-1"))])
+            if args[:4] == ("docker", "image", "inspect", "-f"):
+                return "sha256:" + ("1" if "postgres@" in args[5] else "2") * 64
+            if args[:4] == ("docker", "network", "ls", "-q"):
+                return "app-id\nscanner-id"
+            if args[:3] == ("docker", "network", "inspect"):
+                return h.json.dumps([networks[0 if args[3] == "app-id" else 1]])
+            if args[:4] == ("docker", "volume", "ls", "-q"):
+                return ""
+            raise AssertionError(args)
+        version = Mock(project=project, config=config)
+        h.validate_first_install_foundation(version, run)
+
+    def test_first_install_rejects_unexpected_project_container(self):
+        version = Mock(project="supportflow-production", config={})
+        def run(*args):
+            if args[:3] == ("docker", "ps", "-aq"):
+                return "unexpected-id"
+            if args[:2] == ("docker", "inspect"):
+                return h.json.dumps([{"Name": "/supportflow-production-api-1-1"}])
+            raise AssertionError(args)
+        with self.assertRaisesRegex(ValueError, "Unexpected containers"):
+            h.validate_first_install_foundation(version, run)
 
     def test_backend_staging_rollout_allows_only_ai_network_cutover(self):
         old = Mock()
