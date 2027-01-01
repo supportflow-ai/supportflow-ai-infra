@@ -44,15 +44,30 @@ def inspect_container(name):
     return value[0]
 
 
-def ensure_state_directory(path):
-    """Create a Gateway state directory with traversal permissions for NGINX."""
+def ensure_state_directory(path, state_root=ROOT):
+    """Create and chmod every Gateway state directory from its root downward."""
     path = Path(path)
-    path.mkdir(mode=0o755, parents=True, exist_ok=True)
-    if path.is_symlink() or not path.is_dir():
-        raise RuntimeError("Unsafe Gateway state directory: " + str(path))
-    # mkdir(mode=...) is filtered by the process umask, and exist_ok=True
-    # leaves an existing directory's mode unchanged. Enforce the final mode.
-    path.chmod(0o755)
+    state_root = Path(state_root)
+    try:
+        relative = path.relative_to(state_root)
+    except ValueError as error:
+        raise RuntimeError("Gateway state directory is outside its root") from error
+
+    directories = [state_root]
+    current = state_root
+    for part in relative.parts:
+        current = current / part
+        directories.append(current)
+
+    # Create and repair each level individually. mkdir(parents=True) would
+    # create intermediate parents under umask 077 and leave them at 0700.
+    for directory in directories:
+        if directory.is_symlink():
+            raise RuntimeError("Unsafe Gateway state directory: " + str(directory))
+        directory.mkdir(mode=0o755, exist_ok=True)
+        if directory.is_symlink() or not directory.is_dir():
+            raise RuntimeError("Unsafe Gateway state directory: " + str(directory))
+        directory.chmod(0o755)
 
 
 def verify_networks():
