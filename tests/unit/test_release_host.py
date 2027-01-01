@@ -1150,11 +1150,11 @@ class HostTests(unittest.TestCase):
             }
             clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
             run = Mock(side_effect=[
-                "supportflow-production-postgres-1\\nsupportflow-production-clamav-1\\nsupportflow-production-ai-runtime-ai-service-1\\n",
+                "supportflow-production-postgres-1\nsupportflow-production-clamav-1\nsupportflow-production-ai-runtime-ai-service-1\n",
                 json.dumps([postgres]),
                 json.dumps([clamav]),
                 json.dumps([postgres]),
-                "empty\\n",
+                "empty\n",
             ])
             ready = root / "production.ready"
             self.assertTrue(h.recover_abandoned_first_install_pending(
@@ -1193,9 +1193,9 @@ class HostTests(unittest.TestCase):
             }
             clamav = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
             run = Mock(side_effect=[
-                "supportflow-production-postgres-1\\nsupportflow-production-clamav-1\\n",
+                "supportflow-production-postgres-1\nsupportflow-production-clamav-1\n",
                 json.dumps([postgres]), json.dumps([clamav]), json.dumps([postgres]),
-                "not-empty\\n",
+                "not-empty\n",
             ])
             with self.assertRaisesRegex(ValueError, "contains application objects"):
                 h.recover_abandoned_first_install_pending(
