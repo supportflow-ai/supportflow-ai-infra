@@ -92,7 +92,7 @@ class HostTests(unittest.TestCase):
             root.mkdir()
             payload = b'candidate-payload'
             digest = h.b.sha(payload)
-            env = b'DEPLOY_ENV=production\\n'
+            env = b'DEPLOY_ENV=production\n'
             file_name = 'deploy/compose.ai-ec2.yml'
             file_data = b'compose-content'
             meta = {'hashes': {file_name: h.b.sha(file_data)}}
@@ -526,14 +526,14 @@ class HostTests(unittest.TestCase):
         ]
         def run(*args):
             if args[:3] == ("docker", "ps", "-aq"):
-                return "pg-id\\nclam-id"
+                return "pg-id\nclam-id"
             if args[:2] == ("docker", "inspect"):
                 return h.json.dumps([next(c for c in containers
                                           if c["Name"].lstrip("/") == (
                                               project + "-postgres-1" if args[2] == "pg-id"
                                               else project + "-clamav-1"))])
             if args[:4] == ("docker", "network", "ls", "-q"):
-                return "app-id\\nscanner-id"
+                return "app-id\nscanner-id"
             if args[:3] == ("docker", "network", "inspect"):
                 return h.json.dumps([networks[0 if args[3] == "app-id" else 1]])
             if args[:4] == ("docker", "volume", "ls", "-q"):
