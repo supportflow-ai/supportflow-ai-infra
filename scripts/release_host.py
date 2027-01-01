@@ -232,6 +232,81 @@ def verify_storage(config, svc, container):
                  else m['Source']==source), 'Sai mount dịch vụ nền')
 
 
+
+def validate_first_install_foundation(version, run):
+    """Adopt only the exact, healthy Compose foundation declared by this release."""
+    project = version.project
+    config = version.config
+    expected_containers = {f'{project}-{svc}-1' for svc in FOUNDATION}
+    container_ids = run('docker', 'ps', '-aq', '--filter',
+                        'label=com.docker.compose.project=' + project).split()
+    containers = []
+    for container_id in container_ids:
+        inspected = json.loads(run('docker', 'inspect', container_id))
+        require(len(inspected) == 1, 'Cannot uniquely inspect foundation container')
+        containers.append(inspected[0])
+    actual_names = {item.get('Name', '').lstrip('/') for item in containers}
+    require(actual_names == expected_containers,
+            'Unexpected containers exist in the first-install Compose project')
+    by_name = {item.get('Name', '').lstrip('/'): item for item in containers}
+    for svc in FOUNDATION:
+        container = by_name[f'{project}-{svc}-1']
+        labels = container.get('Config', {}).get('Labels') or {}
+        require(labels.get('com.docker.compose.project') == project
+                and labels.get('com.docker.compose.service') == svc
+                and container.get('Config', {}).get('Image') == config['services'][svc]['image']
+                and container.get('State', {}).get('Status') == 'running'
+                and container.get('State', {}).get('Health', {}).get('Status') == 'healthy',
+                'Existing foundation container identity or health does not match the release')
+        verify_storage(config, svc, container)
+
+    expected_networks = {
+        spec['name']: logical for logical, spec in config.get('networks', {}).items()
+        if not spec.get('external', False)
+    }
+    network_ids = run('docker', 'network', 'ls', '-q', '--filter',
+                      'label=com.docker.compose.project=' + project).split()
+    actual_networks = set()
+    for network_id in network_ids:
+        inspected = json.loads(run('docker', 'network', 'inspect', network_id))
+        require(len(inspected) == 1, 'Cannot uniquely inspect foundation network')
+        network = inspected[0]
+        name = network.get('Name')
+        labels = network.get('Labels') or {}
+        logical = expected_networks.get(name)
+        require(logical is not None
+                and labels.get('com.docker.compose.project') == project
+                and labels.get('com.docker.compose.network') == logical
+                and network.get('Driver') == 'bridge'
+                and network.get('Internal', False) == bool(config['networks'][logical].get('internal', False)),
+                'Existing foundation network identity does not match the release')
+        actual_networks.add(name)
+    require(actual_networks == set(expected_networks),
+            'Foundation network inventory is incomplete or contains unexpected resources')
+
+    expected_volumes = {
+        spec['name']: logical for logical, spec in config.get('volumes', {}).items()
+        if not spec.get('external', False)
+    }
+    volume_names = run('docker', 'volume', 'ls', '-q', '--filter',
+                       'label=com.docker.compose.project=' + project).split()
+    actual_volumes = set()
+    for name in volume_names:
+        inspected = json.loads(run('docker', 'volume', 'inspect', name))
+        require(len(inspected) == 1, 'Cannot uniquely inspect foundation volume')
+        volume = inspected[0]
+        labels = volume.get('Labels') or {}
+        logical = expected_volumes.get(volume.get('Name'))
+        require(logical is not None
+                and labels.get('com.docker.compose.project') == project
+                and labels.get('com.docker.compose.volume') == logical
+                and volume.get('Driver') == 'local',
+                'Existing foundation volume identity does not match the release')
+        actual_volumes.add(volume['Name'])
+    require(actual_volumes == set(expected_volumes),
+            'Foundation volume inventory is incomplete or contains unexpected resources')
+
+
 def validate_allowed_origin(origin):
     """Validate an absolute HTTP/HTTPS origin with no path, query, fragment, wildcard, userinfo, or whitespace."""
     if not isinstance(origin, str) or not origin:
@@ -991,9 +1066,6 @@ def deploy(target, archive, approval):
         require(prior is None and not current.exists() and approval['first_install'] is True and
                 not (state/'current-images.env').exists() and layout_safe,
                 'Thiếu bản A')
-        for kind in ('container','volume','network'):
-            require(not run('docker',kind,'ls','-aq' if kind=='container' else '-q',
-                            '--filter','label=com.docker.compose.project='+project).strip(),'Đích chưa trống')
     candidate_manifest = _manifest_from_archive(data)
     require_new_backend_source(target, previous.manifest if previous else None, candidate_manifest)
     expected_workflows = {
@@ -1038,6 +1110,8 @@ def deploy(target, archive, approval):
                   'supportflow-production-ai-network' if target == 'production' else None,
                   extra_env=new_extra)
     require(new.manifest['releaseId']==rid,'Sai release ID')
+    if not previous and not ai:
+        validate_first_install_foundation(new, run)
     if target == 'staging':
         require(new.config['networks']['ai-runtime']['name']=='supportflow-staging-ai-network',
                 'Backend Staging chưa chuyển sang AI network riêng')
