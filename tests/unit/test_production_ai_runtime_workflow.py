@@ -46,6 +46,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("ports:", compose)
         self.assertIn("read_only: true", compose)
         self.assertIn("supportflow-production-ai-embedding-cache-", compose)
+        self.assertEqual(compose.count("Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:?Set private Production classifier-profile token}"), 2)
 
     def test_backend_compose_selects_environment_specific_ai_network(self):
         compose = (ROOT / "deploy/compose.release.yml").read_text()
@@ -77,6 +78,8 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
             self.assertNotEqual(profile_token, token)
             self.assertIn("AI_EMBEDDING_CACHE_REVISION=prd-12345-1", content)
             self.assertEqual(os.stat(destination).st_mode & 0o777, 0o600)
+            self.assertIn(f"AI_PRODUCTION_PROFILE_TOKEN={profile_token}", source.read_text(encoding="utf-8"))
+            self.assertEqual(os.stat(source).st_mode & 0o777, 0o600)
             self.assertNotIn(token, result.stdout + result.stderr)
 
     def test_production_bootstrap_rejects_invalid_token(self):
