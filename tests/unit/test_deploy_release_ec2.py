@@ -2,6 +2,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,14 +34,29 @@ class DeployReleaseEc2Tests(unittest.TestCase):
 
     def test_deploy_script_runs_production_gates(self):
         from scripts.release_host import Version
-        from unittest.mock import Mock
         version = Mock(target="production", root=ROOT)
+        version.config = {
+            "services": {
+                "postgres": {
+                    "environment": {
+                        "POSTGRES_USER": "servicedesk",
+                        "POSTGRES_DB": "servicedesk",
+                    }
+                }
+            }
+        }
+        version._database_credentials.return_value = ("migrator-password", "app-password")
         Version.migrate(version)
+
+        version.provision_postgres_roles.assert_called_once_with()
+        self.assertEqual(version._verify_postgres_roles.call_count, 4)
+        version._bootstrap_admin_if_missing.assert_called_once_with("servicedesk")
         self.assertEqual([c.args for c in version.compose.call_args_list], [
-            ("run","--rm","--no-deps","migration","migrate"),
-            ("run","--rm","--no-deps","seed-roles"),
-            ("run","--rm","--no-deps","migration","check-production")])
-        self.assertEqual(version.run.call_args.args[1],str(ROOT/"scripts/check_admin_count.sh"))
+            ("run", "--rm", "--no-deps", "migration", "migrate"),
+            ("run", "--rm", "--no-deps", "seed-roles"),
+            ("run", "--rm", "--no-deps", "migration", "check-production"),
+        ])
+        self.assertEqual(version.run.call_args.args[1], str(ROOT / "scripts/check_admin_count.sh"))
 
     def test_workflows_enforce_least_privilege_and_production_approval(self):
         self.assertIn("permissions: {}", self.staging_wf)
