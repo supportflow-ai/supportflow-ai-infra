@@ -14,7 +14,7 @@ class HostTests(unittest.TestCase):
             version.root = Path(td)
             sql_path = version.root / 'scripts' / 'sql' / 'provision_postgres_roles.sql'
             sql_path.parent.mkdir(parents=True)
-            sql_path.write_text('SELECT 1;\\n', encoding='utf-8')
+            sql_path.write_text('SELECT 1;\n', encoding='utf-8')
             version.config = {
                 'services': {
                     'postgres': {
@@ -40,7 +40,7 @@ class HostTests(unittest.TestCase):
                     "\\set app_password 'app-fixture'",
                 ],
             )
-            self.assertNotIn('\\\\n', supplied_sql)
+            self.assertNotIn('\\n', supplied_sql)
 
     def test_no_shell_overrides(self):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
