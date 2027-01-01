@@ -68,6 +68,10 @@ def main():
         )
     except (TimeoutError, ValueError) as error:
         raise SystemExit(str(error)) from None
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output:
+            output.write(f"run_id={selected['id']}\n")
     print(
         f"Latest Staging CI passed for {repo}@{source_sha}: "
         f"run {selected['id']} attempt {selected['run_attempt']}"

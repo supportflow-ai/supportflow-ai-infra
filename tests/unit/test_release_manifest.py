@@ -365,6 +365,74 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertTrue(config["Ai__BearerToken"])
             self.assertEqual(config["KnowledgeIndex__BearerToken"], config["Ai__BearerToken"])
 
+    def test_production_capable_stacks_wire_cors_smtp_and_dataprotection(self):
+        for filename, env_file in (
+            ("deploy/compose.system.yml", "deploy/example.env"),
+            ("deploy/compose.release.yml", "deploy/example.env"),
+        ):
+            with self.subTest(compose=filename):
+                cfg = self.config(
+                    "staging",
+                    filename,
+                    env_file=env_file,
+                    ALLOWED_ORIGIN="https://app.test.invalid",
+                    SMTP_HOST="smtp.test.invalid",
+                    SMTP_FROM_ADDRESS="no-reply@test.invalid",
+                    DATA_PROTECTION_KEYS_PATH="/var/lib/servicedesk/dataprotection-keys",
+                    DATA_PROTECTION_APPLICATION_NAME="supportflow-test",
+                )
+                self.assertIn("dataprotection-keys", cfg["volumes"])
+                for api in ("api-1", "api-2"):
+                    env = cfg["services"][api]["environment"]
+                    self.assertEqual(env["AllowedOrigins__0"], "https://app.test.invalid")
+                for svc in ("api-1", "api-2", "worker"):
+                    env = cfg["services"][svc]["environment"]
+                    self.assertEqual(env["Email__Smtp__Host"], "smtp.test.invalid")
+                    self.assertEqual(env["Email__Smtp__FromAddress"], "no-reply@test.invalid")
+                    self.assertEqual(env["DataProtection__KeysPath"], "/var/lib/servicedesk/dataprotection-keys")
+                    self.assertEqual(env["DataProtection__ApplicationName"], "supportflow-test")
+                    mounts = {m["target"]: m for m in cfg["services"][svc]["volumes"]}
+                    self.assertEqual(mounts["/var/lib/servicedesk/dataprotection-keys"]["source"], "dataprotection-keys")
+
+        root_cfg = self.config(
+            "production",
+            "compose.yaml",
+            env_file=TEST_ENV_FILE,
+            ALLOWED_ORIGIN="https://app.test.invalid",
+            SMTP_HOST="smtp.test.invalid",
+            SMTP_FROM_ADDRESS="no-reply@test.invalid",
+            DATA_PROTECTION_KEYS_PATH="/var/lib/servicedesk/dataprotection-keys",
+            DATA_PROTECTION_APPLICATION_NAME="supportflow-test",
+        )
+        self.assertIn("dataprotection-keys", root_cfg["volumes"])
+        for api in ("api-1", "api-2"):
+            self.assertEqual(root_cfg["services"][api]["environment"]["AllowedOrigins__0"], "https://app.test.invalid")
+        for svc in ("api-1", "api-2", "worker"):
+            env = root_cfg["services"][svc]["environment"]
+            self.assertEqual(env["Email__Smtp__Host"], "smtp.test.invalid")
+            self.assertEqual(env["Email__Smtp__FromAddress"], "no-reply@test.invalid")
+            self.assertEqual(env["DataProtection__KeysPath"], "/var/lib/servicedesk/dataprotection-keys")
+            self.assertEqual(env["DataProtection__ApplicationName"], "supportflow-test")
+            mounts = {m["target"]: m for m in root_cfg["services"][svc]["volumes"]}
+            self.assertEqual(mounts["/var/lib/servicedesk/dataprotection-keys"]["source"], "dataprotection-keys")
+        for env_rel in ("example.env", "deploy/example.env"):
+            env_text = (ROOT / env_rel).read_text(encoding="utf-8")
+            self.assertIn("DATA_PROTECTION_KEYS_PATH=\n", env_text)
+            self.assertIn("DATA_PROTECTION_APPLICATION_NAME=", env_text)
+            self.assertIn("ensure_dataprotection_volume_owner", env_text)
+            self.assertIn("does NOT call ensure_dataprotection_volume_owner()", env_text)
+        compose_json = json.loads((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+        self.assertIn("ensure_dataprotection_volume_owner()", compose_json.get("x-dataprotection-warning", ""))
+        for svc in ("api-1", "api-2", "worker"):
+            self.assertIn(
+                "ensure_dataprotection_volume_owner()",
+                compose_json["services"][svc].get("x-dataprotection-warning", ""),
+            )
+        self.assertIn(
+            "ensure_dataprotection_volume_owner()",
+            compose_json["volumes"]["dataprotection-keys"].get("x-dataprotection-warning", ""),
+        )
+
 
 class WorkflowContractTests(unittest.TestCase):
     def test_disposable_demo_password_avoids_compose_interpolation(self):

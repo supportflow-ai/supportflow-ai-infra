@@ -155,10 +155,16 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False):
             module = runpy.run_path(str(script_path), run_name="production_ai_ssm_test")
             command = module["host_start_command"]()
+            ack_command = module["host_ack_command"]()
         self.assertIn("DEPLOY_TARGET=production-ai-runtime", command)
         self.assertIn('str(base / "deploy" / ".env.production")', command)
         payload = command.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(payload, "<generated-production-ssm-bootstrap>", "exec")
+        diag_payload = command.split("<<'DIAG_PY'\n", 1)[1].split("\nDIAG_PY\n", 1)[0]
+        compile(diag_payload, "<generated-production-redactor>", "exec")
+        self.assertIn("reason=unsupported_arch", command)
+        self.assertIn('sed -n \'1,45p\' "$WORK/failed" >&2', command)
+        self.assertIn('sed -n \'1,45p\' "$FAILED" >&2', ack_command)
 
 
 if __name__ == "__main__":
