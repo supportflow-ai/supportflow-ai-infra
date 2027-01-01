@@ -9,22 +9,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class AiVmComposeTests(unittest.TestCase):
-    def test_production_ec2_runtime_uses_only_production_token(self):
+    def test_production_ec2_runtime_keeps_backend_token_and_private_profile_token_separate(self):
         token = "p" * 64
         command = ["docker","compose","--env-file","deploy/ai-runtime.env.example",
                    "-f","deploy/compose.ai-ec2.yml","config","--format","json"]
         env = dict(os.environ, AI_IMAGE="ghcr.io/supportflow-ai/ai-service@sha256:"+"e"*64,
-                   AI_PRODUCTION_S2S_TOKEN=token, AI_EMBEDDING_CACHE_REVISION="prd-ci-v1")
+                   AI_PRODUCTION_S2S_TOKEN=token, AI_PRODUCTION_PROFILE_TOKEN="q" * 64,
+                   AI_EMBEDDING_CACHE_REVISION="prd-ci-v1")
         result = subprocess.run(command,env=env,cwd=ROOT,capture_output=True,check=True)
         config = json.loads(result.stdout)
         service = config["services"]["ai-service"]
         self.assertEqual(config["name"], "supportflow-production-ai-runtime")
-        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], token)
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_SERVICE_TOKEN"], "q" * 64)
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN"], token)
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_ENVIRONMENT"], "production")
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_CLASSIFIER_PROVIDER"], "rule")
         self.assertEqual(service["environment"]["SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER"], "rule")
-        self.assertNotIn("SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN", service["environment"])
-        self.assertNotIn("SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER", service["environment"])
+        self.assertEqual(service["environment"]["SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER"], "ml")
         self.assertNotIn("ports", service)
         self.assertEqual(config["networks"]["production-ai"]["name"], "supportflow-production-ai-network")
         self.assertEqual(config["volumes"]["embedding-model-cache"]["name"],

@@ -30,9 +30,14 @@ def bootstrap(source: Path, destination: Path, release_id: str, staging_source: 
         raise ValueError("Backend Staging AI S2S token is missing or invalid")
     if secrets.compare_digest(token, staging_token):
         raise ValueError("Production and Staging AI S2S tokens must be different")
+    profile_token = secrets.token_urlsafe(48)
+    if secrets.compare_digest(profile_token, token) or secrets.compare_digest(profile_token, staging_token):
+        raise ValueError("Generated Production profile token collided with an existing environment token")
     content = (
         f"AI_PRODUCTION_S2S_TOKEN={token}\n"
+        f"AI_PRODUCTION_PROFILE_TOKEN={profile_token}\n"
         "AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n"
+        "AI_PRODUCTION_PROFILE_CLASSIFIER_PROVIDER=ml\n"
         "AI_CLASSIFIER_MAX_CONCURRENCY=2\n"
         "AI_CLASSIFIER_MAX_QUEUE=16\n"
         "AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n"

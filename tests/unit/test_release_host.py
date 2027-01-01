@@ -1183,7 +1183,7 @@ class HostTests(unittest.TestCase):
                         h.wait(probe,420)
                     self.assertEqual(now[0],420)
 
-    def test_production_ai_runtime_requires_production_only_token_and_network(self):
+    def test_production_ai_runtime_requires_separate_caller_and_profile_tokens_and_network(self):
         ref = 'ghcr.io/supportflow-ai/ai-service@sha256:' + 'a' * 64
         container = {
             'Config': {
@@ -1193,8 +1193,10 @@ class HostTests(unittest.TestCase):
                     'SUPPORTFLOW_AI_AUTH_ENABLED=true',
                     'SUPPORTFLOW_AI_CLASSIFIER_PROVIDER=rule',
                     'SUPPORTFLOW_AI_PRODUCTION_CLASSIFIER_PROVIDER=rule',
+                    'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=ml',
                     'SUPPORTFLOW_AI_EMBEDDING_PROVIDER=local-e5',
                     'SUPPORTFLOW_AI_SERVICE_TOKEN=' + 'p' * 48,
+                    'SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN=' + 'q' * 48,
                 ],
                 'Labels': {
                     'com.docker.compose.project': 'supportflow-production-ai-runtime',
@@ -1228,7 +1230,7 @@ class HostTests(unittest.TestCase):
 
         bad = dict(container)
         bad['Config'] = dict(container['Config'], Env=container['Config']['Env'] + [
-            'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=ml'
+            'SUPPORTFLOW_AI_STAGING_CLASSIFIER_PROVIDER=rule'
         ])
         run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
         with self.assertRaises(ValueError):

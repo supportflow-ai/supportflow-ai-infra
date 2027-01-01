@@ -139,8 +139,12 @@ for raw in env_file.read_text().splitlines():
     name, value = line.split("=", 1)
     values[name.strip()] = value.strip().strip('"').strip("'")
 token = values.get("AI_PRODUCTION_S2S_TOKEN", "")
-if len(token) < 32 or values.get("AI_PRODUCTION_CLASSIFIER_PROVIDER", "rule") != "rule" or not values.get("AI_EMBEDDING_CACHE_REVISION"):
-    raise SystemExit("Production AI runtime env preflight failed")
+profile_token = values.get("AI_PRODUCTION_PROFILE_TOKEN", "")
+if (len(token) < 32 or len(profile_token) < 32 or token == profile_token
+        or values.get("AI_PRODUCTION_CLASSIFIER_PROVIDER", "rule") != "rule"
+        or values.get("AI_PRODUCTION_PROFILE_CLASSIFIER_PROVIDER", "ml") != "ml"
+        or not values.get("AI_EMBEDDING_CACHE_REVISION")):
+    raise SystemExit("Production AI runtime Rule/ML/E5 env preflight failed")
 baseline = json.loads(current.read_bytes()) if current.is_file() else None
 approval = {{
     "project": "production-ai-runtime",

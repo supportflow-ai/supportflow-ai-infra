@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runtime smoke for the isolated Production AI service (Rule and real Embedding)."""
+"""Runtime smoke for Production Rule/ML classifier profiles and real E5 embeddings."""
 from __future__ import annotations
 
 import hashlib
@@ -13,10 +13,14 @@ import urllib.request
 
 BASE_URL = os.environ.get("PRODUCTION_AI_BASE_URL", "http://ai-service:8000").rstrip("/")
 TOKEN = os.environ["AI_PRODUCTION_S2S_TOKEN"]
+PROFILE_TOKEN = os.environ["AI_PRODUCTION_PROFILE_TOKEN"]
 
 
-def request_json(path: str, payload: dict | None = None) -> dict:
-    headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+def request_json(path: str, payload: dict | None = None, *, token: str = TOKEN,
+                 profile: str | None = None) -> dict:
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if profile is not None:
+        headers["X-SupportFlow-Classifier"] = profile
     request = urllib.request.Request(
         BASE_URL + path,
         data=None if payload is None else json.dumps(payload).encode("utf-8"),
@@ -29,23 +33,25 @@ def request_json(path: str, payload: dict | None = None) -> dict:
         return json.loads(response.read())
 
 
-def expect_unauthorized(path: str, payload: dict) -> None:
-    for token in (None, "invalid-production-token"):
-        headers = {"Content-Type": "application/json"}
-        if token is not None:
-            headers["Authorization"] = "Bearer " + token
-        request = urllib.request.Request(
-            BASE_URL + path,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                raise RuntimeError(f"{path} accepted {'missing' if token is None else 'invalid'} token: HTTP {response.status}")
-        except urllib.error.HTTPError as error:
-            if error.code != 401:
-                raise RuntimeError(f"{path} returned HTTP {error.code} for unauthorized request") from None
+def expect_rejected(path: str, payload: dict, *, token: str | None,
+                    profile: str | None = None, expected_status: int = 401) -> None:
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["Authorization"] = "Bearer " + token
+    if profile is not None:
+        headers["X-SupportFlow-Classifier"] = profile
+    request = urllib.request.Request(
+        BASE_URL + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raise RuntimeError(f"{path} accepted rejected request: HTTP {response.status}")
+    except urllib.error.HTTPError as error:
+        if error.code != expected_status:
+            raise RuntimeError(f"{path} returned HTTP {error.code}; expected {expected_status}") from None
 
 
 def wait_ready() -> None:
@@ -60,8 +66,8 @@ def wait_ready() -> None:
     raise RuntimeError("Production AI liveness timeout")
 
 
-def smoke_classifiers() -> None:
-    payload = {
+def classification_payload() -> dict:
+    return {
         "requestId": "00000000-0000-0000-0000-000000000001",
         "ticketId": "00000000-0000-0000-0000-000000000002",
         "ticketRevision": 1,
@@ -69,15 +75,38 @@ def smoke_classifiers() -> None:
         "title": "Lỗi VPN",
         "description": "Cisco AnyConnect không kết nối",
     }
-    expect_unauthorized("/v1/ticket-classifications", payload)
-    result = request_json("/v1/ticket-classifications", payload)
-    assert result["requestId"] == payload["requestId"], result
-    assert result["ticketId"] == payload["ticketId"], result
+
+
+def assert_vpn_result(result: dict, payload: dict, profile: str) -> None:
+    assert result["requestId"] == payload["requestId"], (profile, result)
+    assert result["ticketId"] == payload["ticketId"], (profile, result)
     assert any(
         item.get("field") == "category" and item.get("value") == "VPN"
         for item in result["suggestions"]
-    ), result
-    print("classifier rule: PASS")
+    ), (profile, result)
+
+
+def smoke_classifiers() -> None:
+    payload = classification_payload()
+    expect_rejected("/v1/ticket-classifications", payload, token=None)
+    expect_rejected("/v1/ticket-classifications", payload, token="invalid-production-token")
+    expect_rejected(
+        "/v1/ticket-classifications", payload, token=TOKEN, profile="ml",
+        expected_status=403,
+    )
+
+    # The Backend's existing Production S2S token remains pinned to the Rule default.
+    default_result = request_json("/v1/ticket-classifications", payload)
+    assert_vpn_result(default_result, payload, "production-default-rule")
+    print("classifier production-default rule: PASS")
+
+    # The private profile token follows the same explicit Rule/ML routing contract as Staging.
+    for profile in ("rule", "ml"):
+        result = request_json(
+            "/v1/ticket-classifications", payload, token=PROFILE_TOKEN, profile=profile
+        )
+        assert_vpn_result(result, payload, profile)
+        print(f"classifier profile {profile}: PASS")
 
 
 def smoke_embedding() -> None:
@@ -94,7 +123,7 @@ def smoke_embedding() -> None:
         "title": title,
         "content": content,
     }
-    expect_unauthorized("/v1/knowledge-indexes:prepare", payload)
+    expect_rejected("/v1/knowledge-indexes:prepare", payload, token=None)
     first = request_json("/v1/knowledge-indexes:prepare", payload)
     second = request_json("/v1/knowledge-indexes:prepare", payload)
     assert first["sourceHash"] == payload["sourceHash"]
@@ -118,7 +147,7 @@ def main() -> None:
     assert embedding == {"status": "ready"}, embedding
     smoke_classifiers()
     smoke_embedding()
-    print("Production AI Runtime smoke: PASS")
+    print("Production AI Runtime Rule/ML/E5 smoke: PASS")
 
 
 if __name__ == "__main__":
