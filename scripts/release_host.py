@@ -573,8 +573,8 @@ class Version:
         def psql_literal(value):
             return "'" + value.replace("'", "''") + "'"
         preamble = (
-            '\\set migrator_password ' + psql_literal(migrator_password) + '\\n' +
-            '\\set app_password ' + psql_literal(app_password) + '\\n'
+            '\\set migrator_password ' + psql_literal(migrator_password) + '\n' +
+            '\\set app_password ' + psql_literal(app_password) + '\n'
         )
         self._psql(admin, database, preamble + sql)
 
