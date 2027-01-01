@@ -76,6 +76,19 @@ def images(manifest, project):
     return ''.join(lines).encode()
 
 
+def _legacy_full_images(manifest):
+    """Render the pre-AI-isolation five-image format for historical releases only."""
+    require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}', manifest['releaseId']), 'Sai release')
+    require(set(manifest['images']) == set(IMAGES), 'Cần đủ năm image')
+    lines = []
+    for name, key in IMAGES.items():
+        ref = manifest['images'][name]
+        require(re.fullmatch(r'ghcr\\.io/supportflow-ai/' + name + r'@sha256:[a-f0-9]{64}', ref),
+                'Digest không hợp lệ')
+        lines.append(f'{key}={ref}\\n')
+    return ''.join(lines).encode()
+
+
 def archive(files):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w') as out:
@@ -95,7 +108,7 @@ def package(manifest, project, commit):
     return archive(files)
 
 
-def verify(data, digest, project, dest=None):
+def verify(data, digest, project, dest=None, allow_legacy_images=False):
     require(sha(data) == digest, 'Sai hash gói')
     expected = set(paths(project)) | {'release.json', 'images.env', 'bundle.json'}
     files = {}
@@ -108,7 +121,11 @@ def verify(data, digest, project, dest=None):
     meta = json.loads(files['bundle.json'])
     require(meta['project'] == project and re.fullmatch('[a-f0-9]{40}', meta['infra_sha']), 'Sai nguồn')
     require(meta['hashes'] == {k:sha(v) for k,v in files.items() if k!='bundle.json'}, 'Sai checksum')
-    require(files['images.env'] == images(json.loads(files['release.json']), project), 'Sai image')
+    manifest = json.loads(files['release.json'])
+    image_match = files['images.env'] == images(manifest, project)
+    if not image_match and allow_legacy_images and project in ('production-ai-runtime', 'staging-ai-runtime'):
+        image_match = files['images.env'] == _legacy_full_images(manifest)
+    require(image_match, 'Sai image')
     if dest:
         dest.mkdir(mode=0o700)
         for name, payload in files.items():
