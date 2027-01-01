@@ -91,22 +91,26 @@ def smoke_classifiers() -> None:
     expect_rejected("/v1/ticket-classifications", payload, token=None)
     expect_rejected("/v1/ticket-classifications", payload, token="invalid-production-token")
     expect_rejected(
-        "/v1/ticket-classifications", payload, token=TOKEN, profile="ml",
+        "/v1/ticket-classifications", payload, token=PROFILE_TOKEN, profile="ml",
         expected_status=403,
     )
 
-    # The Backend's existing Production S2S token remains pinned to the Rule default.
-    default_result = request_json("/v1/ticket-classifications", payload)
-    assert_vpn_result(default_result, payload, "production-default-rule")
-    print("classifier production-default rule: PASS")
+    # Backend Production token follows the same default-ML and explicit Rule/ML routing as Staging.
+    default_result = request_json("/v1/ticket-classifications", payload, token=TOKEN)
+    assert_vpn_result(default_result, payload, "backend-default-ml")
+    print("classifier Backend default ML: PASS")
 
-    # The private profile token follows the same explicit Rule/ML routing contract as Staging.
     for profile in ("rule", "ml"):
         result = request_json(
-            "/v1/ticket-classifications", payload, token=PROFILE_TOKEN, profile=profile
+            "/v1/ticket-classifications", payload, token=TOKEN, profile=profile
         )
         assert_vpn_result(result, payload, profile)
-        print(f"classifier profile {profile}: PASS")
+        print(f"classifier Backend profile {profile}: PASS")
+
+    # Private secondary Production caller remains pinned to Rule.
+    production_result = request_json("/v1/ticket-classifications", payload, token=PROFILE_TOKEN)
+    assert_vpn_result(production_result, payload, "production-default-rule")
+    print("classifier secondary Production default Rule: PASS")
 
 
 def smoke_embedding() -> None:
