@@ -126,6 +126,8 @@ services:
       Attachments__OrphanRetentionHours: ${ATTACHMENT_ORPHAN_RETENTION_HOURS:-}
       Ai__Endpoint: http://ai-service:8000
       Ai__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
+      Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:?Set private Production classifier-profile token}
+      Ai__ProfileBearerToken: ${AI_PRODUCTION_PROFILE_TOKEN:?Set private Production classifier-profile token}
       KnowledgeIndex__Enabled: ${KNOWLEDGE_INDEX_ENABLED:-false}
       KnowledgeIndex__Endpoint: http://ai-service:8000
       KnowledgeIndex__BearerToken: ${AI_S2S_BEARER_TOKEN:?Set AI_S2S_BEARER_TOKEN}
