@@ -49,7 +49,11 @@ def paths(project):
                          'scripts/ack_production_ai_runtime.py',
                          'scripts/bootstrap_production_ai_runtime_env.py']
     backend = common + ['scripts/deploy_release_ec2.sh', 'scripts/ack_backend_release.py',
-                        'scripts/check_admin_count.sh', 'deploy/compose.gateway.yml', *STATIC]
+                        'scripts/check_admin_count.sh', 'deploy/compose.gateway.yml', *STATIC,
+                        'scripts/sql/provision_postgres_roles.sql',
+                        'scripts/sql/lockdown_post_migrate.sql',
+                        'scripts/sql/verify_postgres_roles.sql',
+                        'scripts/sql/verify_app_runtime_boundaries.sql']
     if project == 'staging':
         backend.append('scripts/adopt_backend_baseline.py')
     return backend
