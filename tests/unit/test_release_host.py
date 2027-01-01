@@ -1045,3 +1045,73 @@ class HostTests(unittest.TestCase):
         run = Mock(side_effect=[h.json.dumps([bad]), 'sha256:container'])
         with self.assertRaises(ValueError):
             h.production_ai(run, {'images': {'ai-service': ref}})
+
+
+    def test_connection_string_password_parser_handles_plain_and_quoted_values(self):
+        self.assertEqual(
+            h.Version._connection_value(
+                "Host=postgres;Username=servicedesk_app;Password=app-secret;Database=servicedesk",
+                "Password",
+            ),
+            "app-secret",
+        )
+        self.assertEqual(
+            h.Version._connection_value('Password="contains;separator";Host=postgres', "Password"),
+            "contains;separator",
+        )
+        self.assertEqual(
+            h.Version._connection_value("Password='quoted value';Host=postgres", "Password"),
+            "quoted value",
+        )
+
+    def test_connection_string_password_parser_fails_closed_when_missing(self):
+        with self.assertRaisesRegex(ValueError, "Missing Password"):
+            h.Version._connection_value("Host=postgres;Username=servicedesk_app", "Password")
+
+    def test_bootstrap_admin_is_skipped_when_exactly_one_admin_already_exists(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="1\\n")
+        version.run = Mock(side_effect=AssertionError("Secrets Manager must not be called"))
+        version.compose = Mock(side_effect=AssertionError("Bootstrap must not run"))
+        version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_not_called()
+        version.compose.assert_not_called()
+
+    def test_bootstrap_admin_retrieves_secret_only_when_admin_is_missing(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="0\\n")
+        version.run = Mock(return_value='{"email":"admin@example.invalid","password":"test-only-password-123456"}')
+        version.compose = Mock(return_value="")
+        version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_called_once()
+        args = version.compose.call_args
+        self.assertEqual(args.args[-2:], ("migration", "bootstrap-admin"))
+        self.assertEqual(
+            args.kwargs["extra"],
+            {
+                "BootstrapAdmin__Email": "admin@example.invalid",
+                "BootstrapAdmin__Password": "test-only-password-123456",
+            },
+        )
+        self.assertNotIn("test-only-password-123456", " ".join(args.args))
+
+    def test_bootstrap_admin_rejects_multiple_existing_admins_without_fetching_secret(self):
+        version = object.__new__(h.Version)
+        version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
+        version._psql = Mock(return_value="2\\n")
+        version.run = Mock(side_effect=AssertionError("Must fail before secret retrieval"))
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            version._bootstrap_admin_if_missing("servicedesk")
+        version.run.assert_not_called()
+
+    def test_psql_uses_stdin_for_sql_and_environment_for_password(self):
+        version = object.__new__(h.Version)
+        version.compose = Mock(return_value="ok")
+        version._psql("servicedesk_app", "servicedesk", "SELECT 1;", password="test-secret")
+        args = version.compose.call_args
+        self.assertIn("-e", args.args)
+        self.assertEqual(args.kwargs["extra"], {"PGPASSWORD": "test-secret"})
+        self.assertEqual(args.kwargs["input_data"], b"SELECT 1;")
+        self.assertNotIn("test-secret", " ".join(args.args))
