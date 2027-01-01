@@ -1391,11 +1391,15 @@ def reconcile_abandoned_production_ai_pending(run_id, attempt):
                    env={**os.environ, **smoke_env}, check=True, timeout=300)
 
     job = state/'runs'/b.sha(json.dumps(owner).encode())
-    require(job.is_dir() and not (job/'result.json').exists(),
-            'Run evidence directory missing or already finalized')
+    result_path = job/'result.json'
+    require(job.is_dir(), 'Run evidence directory missing')
     result = dict(pending, phase='reconciled',
                   action='verified-baseline-container-and-current-rule_ml_e5-smoke')
-    atomic(job/'result.json', json.dumps(result).encode())
+    if result_path.exists():
+        require(read(result_path) == result,
+                'Existing recovery evidence does not match this exact journal')
+    else:
+        atomic(result_path, json.dumps(result).encode())
     pending_path.unlink()
     print('Production AI journal reconciled; baseline unchanged; Rule/ML/E5 smoke PASS')
 
