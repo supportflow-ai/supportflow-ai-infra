@@ -66,7 +66,7 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
             )
             content = destination.read_text(encoding="utf-8")
             self.assertIn(f"AI_PRODUCTION_S2S_TOKEN={token}", content)
-            self.assertIn("AI_PRODUCTION_CLASSIFIER_PROVIDER=rule", content)
+            self.assertIn("AI_PRODUCTION_CLASSIFIER_PROVIDER=ml", content)
             self.assertIn("AI_EMBEDDING_CACHE_REVISION=prd-12345-1", content)
             self.assertEqual(os.stat(destination).st_mode & 0o777, 0o600)
             self.assertNotIn(token, result.stdout + result.stderr)
