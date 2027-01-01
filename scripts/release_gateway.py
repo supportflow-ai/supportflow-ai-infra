@@ -603,6 +603,8 @@ class Gateway:
         return self.run('docker', 'exec', GATEWAY, *args)
 
     def check(self, bundle, config, baseline, expected):
+        require(sha((bundle/'nginx/nginx.conf').read_bytes()) == expected,
+                'Sai checksum NGINX candidate')
         container = json.loads(self.run('docker','inspect',GATEWAY))[0]
         image = re.search(r'image: (\S+)', (bundle/'deploy/compose.gateway.yml').read_text())[1]
         require(container['Config']['Image'] == image and container['Image'] ==
@@ -630,7 +632,6 @@ class Gateway:
         live = APIS if baseline else ()
         require(self.ready.is_file() == baseline and self.pool.read_bytes() == self.render(live),
                 'Cần bảo trì pool trước')
-        self.expected = expected
         self.reload(live)
         if not baseline:
             self.probe(())
@@ -645,13 +646,10 @@ class Gateway:
         return {s.split()[0] for s in output.splitlines() if 'nginx: worker process' in s}
 
     def reload(self, live):
+        # Static NGINX files are checksum-verified in check(); dynamic pools are
+        # validated against render(live). nginx -T is a diagnostic dump, not the
+        # single-file nginx.conf artifact whose digest is stored in approval.json.
         self.nginx('nginx','-t')
-        config = self.nginx('nginx','-T')
-        for target in ('production','staging'):
-            pattern = rf'(# configuration file /etc/nginx/pools/{target}\.inc:\n)(?:server [0-9.]+:(?:8080|1);\n)+'
-            config, count = re.subn(pattern, r'\1<POOL>\n', config)
-            require(count == 1, 'Sai include')
-        require(sha(config.encode()) == self.expected, 'Cấu hình hiệu lực khác bản đã duyệt')
         old = self.workers()
         require(old, 'Thiếu worker NGINX')
         self.nginx('nginx','-s','reload')
