@@ -442,8 +442,8 @@ class Version:
     @staticmethod
     def _connection_value(connection_string, key):
         pattern = re.compile(
-            r'(?:^|;)\\s*' + re.escape(key) +
-            r'\\s*=\\s*(?:"((?:[^"]|"")*)"|\\'((?:[^\\']|\\'\\')*)\\'|([^;]*))',
+            r"""(?:^|;)\s*""" + re.escape(key) +
+            r"""\s*=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^;]*))""",
             re.IGNORECASE,
         )
         match = pattern.search(connection_string or '')
@@ -485,8 +485,8 @@ class Version:
         def psql_literal(value):
             return "'" + value.replace("'", "''") + "'"
         preamble = (
-            '\\\\set migrator_password ' + psql_literal(migrator_password) + '\\n' +
-            '\\\\set app_password ' + psql_literal(app_password) + '\\n'
+            '\\set migrator_password ' + psql_literal(migrator_password) + '\\n' +
+            '\\set app_password ' + psql_literal(app_password) + '\\n'
         )
         self._psql(admin, database, preamble + sql)
 
