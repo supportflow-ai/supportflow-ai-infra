@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runtime smoke for the isolated Production AI service (Rule and real Embedding)."""
+"""Runtime smoke for the isolated Production AI service (ML classifier and real Embedding)."""
 from __future__ import annotations
 
 import hashlib
