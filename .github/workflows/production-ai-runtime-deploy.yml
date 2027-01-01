@@ -7,6 +7,15 @@ on:
         description: 'AI-only candidate JSON from production-ai-candidate.yml (optional; auto-discovered if blank)'
         type: string
         required: false
+      classifier_provider:
+        description: 'Production classifier mode: noop (disabled), rule, or ml'
+        type: choice
+        options:
+          - noop
+          - rule
+          - ml
+        required: true
+        default: rule
       confirm_production_ai:
         description: 'Nhập DEPLOY-PRODUCTION-AI để triển khai riêng AI Runtime Production'
         type: string
@@ -227,6 +236,7 @@ jobs:
           BUNDLE_SHA: ${{ steps.candidate.outputs.bundle_sha256 }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          AI_CLASSIFIER_PROVIDER: ${{ inputs.classifier_provider }}
         run: |
           set -euo pipefail
           python3 scripts/deploy_production_ai_runtime_ssm.py
@@ -241,8 +251,9 @@ jobs:
         run: |
           {
             echo "## Production AI Runtime deployment"
-            echo "- Result: committed after independent Rule/Embedding and auth smoke."
+            echo "- Result: committed after selected classifier mode, Embedding and auth smoke."
             echo "- Release: $RELEASE_ID"
+            echo "- Classifier mode: ${{ inputs.classifier_provider }}"
             echo "- AI source: $AI_SHA"
             echo "- Immutable image: $AI_IMAGE"
             echo "- Bundle SHA-256: $BUNDLE_SHA"
