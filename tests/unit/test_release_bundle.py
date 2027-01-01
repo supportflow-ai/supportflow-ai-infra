@@ -84,7 +84,7 @@ class BundleTests(unittest.TestCase):
         # carried all five image references in images.env.
         lines = []
         for name, key in b.IMAGES.items():
-            lines.append(f"{key}={self.manifest['images'][name]}\\n")
+            lines.append(f"{key}={self.manifest['images'][name]}\n")
         files['images.env'] = ''.join(lines).encode()
         meta = json.loads(files['bundle.json'])
         meta['hashes'] = {
