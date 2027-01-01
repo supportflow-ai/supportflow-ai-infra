@@ -32,7 +32,7 @@ def bootstrap(source: Path, destination: Path, release_id: str, staging_source: 
         raise ValueError("Production and Staging AI S2S tokens must be different")
     content = (
         f"AI_PRODUCTION_S2S_TOKEN={token}\n"
-        "AI_PRODUCTION_CLASSIFIER_PROVIDER=rule\n"
+        "AI_PRODUCTION_CLASSIFIER_PROVIDER=ml\n"
         "AI_CLASSIFIER_MAX_CONCURRENCY=2\n"
         "AI_CLASSIFIER_MAX_QUEUE=16\n"
         "AI_CLASSIFIER_QUEUE_TIMEOUT_S=3\n"
