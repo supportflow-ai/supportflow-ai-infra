@@ -92,6 +92,8 @@ def main():
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("A Backend release currently holds a shared deployment lock")
+        if (BASE / ".deploy-state/production/current.json").exists():
+            raise RuntimeError("Production Backend baseline exists; refusing to overwrite its Gateway route")
         verify_networks()
         for path in (ROOT / "pools", ROOT / "availability"):
             path.mkdir(mode=0o755, parents=True, exist_ok=True)
