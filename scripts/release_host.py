@@ -1336,9 +1336,90 @@ def deploy(target, archive, approval):
     pending.unlink()
 
 
+
+def reconcile_abandoned_production_ai_pending(run_id, attempt):
+    """Finalize only this explicitly owned rolling AI journal after exact baseline + current smoke proof."""
+    state = BASE/'.deploy-state'/AI
+    pending_path, current_path = state/'pending.json', state/'current.json'
+    require(pending_path.is_file() and current_path.is_file(),
+            'Pending/current release journal is missing')
+    pending, current = read(pending_path), read(current_path)
+    owner = ['supportflow-ai/supportflow-ai-infra',
+             'production-ai-runtime-deploy.yml', 'production-ai-runtime',
+             run_id, attempt]
+    require(pending.get('owner') == owner, 'Pending journal owner mismatch')
+    require(pending.get('phase') == 'rolling', 'Pending journal phase mismatch')
+    require(pending.get('baseline') == current, 'Pending baseline differs from current release')
+    require(pending.get('before') is None and pending.get('after') is None,
+            'Pending journal contains mutation evidence; manual investigation required')
+    require(pending.get('ai') == current.get('ai'), 'Pending image differs from current baseline')
+
+    release_root = state/'releases'/current['id']/current['sha256']
+    commands = Commands()
+    baseline = Version(release_root, AI, current['sha256'], commands,
+                       current.get('ai_network'), validate_ai_contract=False)
+    require(baseline.manifest.get('releaseId') == current['id'],
+            'Baseline manifest identity mismatch')
+    require(baseline.image('ai-service') == current['ai'],
+            'Baseline manifest image mismatch')
+    require(baseline.healthy('ai-service'),
+            'Running AI container does not match the healthy baseline')
+
+    container = json.loads(commands(
+        'docker', 'inspect', 'supportflow-production-ai-runtime-ai-service-1'
+    ))[0]
+    env = dict(item.split('=', 1) for item in container.get('Config', {}).get('Env', [])
+               if '=' in item)
+    backend_token = env.get('SUPPORTFLOW_AI_SERVICE_TOKEN', '')
+    profile_token = env.get('SUPPORTFLOW_AI_ADDITIONAL_SERVICE_TOKEN', '')
+    require(len(backend_token) >= 32 and len(profile_token) >= 32 and
+            backend_token != profile_token, 'Production AI credentials invalid')
+    network = container.get('NetworkSettings', {}).get('Networks', {}).get(
+        'supportflow-production-ai-network', {}
+    )
+    ip = network.get('IPAddress', '')
+    require(ip, 'Production AI runtime is not attached to its private network')
+
+    smoke = BASE/'scripts'/'smoke_production_ai_runtime.py'
+    require(smoke.is_file(), 'Current Production AI smoke script is missing')
+    smoke_env = {
+        'PRODUCTION_AI_BASE_URL': 'http://' + ip + ':8000',
+        'AI_PRODUCTION_S2S_TOKEN': backend_token,
+        'AI_PRODUCTION_PROFILE_TOKEN': profile_token,
+    }
+    subprocess.run([sys.executable, str(smoke)], cwd=BASE,
+                   env={**os.environ, **smoke_env}, check=True, timeout=300)
+
+    job = state/'runs'/b.sha(json.dumps(owner).encode())
+    require(job.is_dir() and not (job/'result.json').exists(),
+            'Run evidence directory missing or already finalized')
+    result = dict(pending, phase='reconciled',
+                  action='verified-baseline-container-and-current-rule_ml_e5-smoke')
+    atomic(job/'result.json', json.dumps(result).encode())
+    pending_path.unlink()
+    print('Production AI journal reconciled; baseline unchanged; Rule/ML/E5 smoke PASS')
+
+
+
 def main():
     import fcntl
     os.umask(0o077)
+    if len(sys.argv) == 4 and sys.argv[1] == '--reconcile-production-ai-pending':
+        require(sys.argv[2].isdigit() and sys.argv[3].isdigit(), 'Sai workflow run/attempt')
+        with ExitStack() as locks:
+            for name in ('supportflow-release', 'supportflow-production-ai-runtime'):
+                handle = locks.enter_context(open('/var/lock/'+name+'.lock', 'a'))
+                deadline = time.monotonic() + 900
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError('Deployment lock wait exceeded 15 minutes')
+                        time.sleep(1)
+        reconcile_abandoned_production_ai_pending(int(sys.argv[2]), int(sys.argv[3]))
+        return
     target, archive, approval = sys.argv[1:]
     require(target in b.PROJECTS,'Sai project')
     with ExitStack() as locks:
