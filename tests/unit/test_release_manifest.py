@@ -252,6 +252,7 @@ class ReleaseComposeTests(unittest.TestCase):
     def test_ai_runtime_compose_is_internal_and_has_no_database_or_published_ports(self):
         env = dict(os.environ)
         env["AI_IMAGE"] = "ghcr.io/supportflow-ai/ai-service@sha256:" + "b" * 64
+        env["AI_PRODUCTION_PROFILE_TOKEN"] = "q" * 64
         result = subprocess.run(
             ["docker", "compose", "--env-file", "deploy/ai-runtime.env.example",
              "-f", "deploy/compose.ai-ec2.yml", "config", "--format", "json"],
