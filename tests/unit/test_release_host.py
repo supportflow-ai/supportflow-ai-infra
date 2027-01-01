@@ -1071,7 +1071,7 @@ class HostTests(unittest.TestCase):
     def test_bootstrap_admin_is_skipped_when_exactly_one_admin_already_exists(self):
         version = object.__new__(h.Version)
         version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
-        version._psql = Mock(return_value="1\\n")
+        version._psql = Mock(return_value="1\n")
         version.run = Mock(side_effect=AssertionError("Secrets Manager must not be called"))
         version.compose = Mock(side_effect=AssertionError("Bootstrap must not run"))
         version._bootstrap_admin_if_missing("servicedesk")
@@ -1081,7 +1081,7 @@ class HostTests(unittest.TestCase):
     def test_bootstrap_admin_retrieves_secret_only_when_admin_is_missing(self):
         version = object.__new__(h.Version)
         version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
-        version._psql = Mock(return_value="0\\n")
+        version._psql = Mock(return_value="0\n")
         version.run = Mock(return_value='{"email":"admin@example.invalid","password":"test-only-password-123456"}')
         version.compose = Mock(return_value="")
         version._bootstrap_admin_if_missing("servicedesk")
@@ -1100,7 +1100,7 @@ class HostTests(unittest.TestCase):
     def test_bootstrap_admin_rejects_multiple_existing_admins_without_fetching_secret(self):
         version = object.__new__(h.Version)
         version.config = {"services": {"postgres": {"environment": {"POSTGRES_USER": "servicedesk"}}}}
-        version._psql = Mock(return_value="2\\n")
+        version._psql = Mock(return_value="2\n")
         version.run = Mock(side_effect=AssertionError("Must fail before secret retrieval"))
         with self.assertRaisesRegex(ValueError, "found 2"):
             version._bootstrap_admin_if_missing("servicedesk")
