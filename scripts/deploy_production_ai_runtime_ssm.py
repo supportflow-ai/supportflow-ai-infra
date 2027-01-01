@@ -125,8 +125,7 @@ current = state / "current.json"
 env_file = base / "deploy" / ".env.production-ai-runtime"
 subprocess.run([
     sys.executable, str(verified / "scripts" / "bootstrap_production_ai_runtime_env.py"),
-    str(base / "deploy" / ".env.production"), str(env_file), {py(env['RELEASE_ID'])},
-    str(base / "deploy" / ".env.staging")
+    str(base / "deploy" / ".env.production"), str(env_file), {py(env['RELEASE_ID'])}
 ], check=True)
 mode = stat.S_IMODE(env_file.stat().st_mode)
 if mode != 0o600:
@@ -138,9 +137,14 @@ for raw in env_file.read_text().splitlines():
         continue
     name, value = line.split("=", 1)
     values[name.strip()] = value.strip().strip('"').strip("'")
-token = values.get("AI_PRODUCTION_S2S_TOKEN", "")
-if len(token) < 32 or values.get("AI_PRODUCTION_CLASSIFIER_PROVIDER", "rule") != "rule" or not values.get("AI_EMBEDDING_CACHE_REVISION"):
-    raise SystemExit("Production AI runtime env preflight failed")
+production_token = values.get("AI_PRODUCTION_S2S_TOKEN", "")
+evaluation_token = values.get("AI_ML_EVALUATION_TOKEN", "")
+if (len(production_token) < 32 or len(evaluation_token) < 32
+        or production_token == evaluation_token
+        or values.get("AI_PRODUCTION_CLASSIFIER_PROVIDER", "rule") != "rule"
+        or values.get("AI_STAGING_CLASSIFIER_PROVIDER") != "ml"
+        or not values.get("AI_EMBEDDING_CACHE_REVISION")):
+    raise SystemExit("Production AI runtime Rule/ML/Embedding env preflight failed")
 baseline = json.loads(current.read_bytes()) if current.is_file() else None
 approval = {{
     "project": "production-ai-runtime",
