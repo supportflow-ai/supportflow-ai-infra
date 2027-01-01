@@ -49,7 +49,7 @@ class DeployReleaseEc2Tests(unittest.TestCase):
         Version.migrate(version)
 
         version.provision_postgres_roles.assert_called_once_with()
-        self.assertEqual(version._verify_postgres_roles.call_count, 3)
+        self.assertEqual(version._verify_postgres_roles.call_count, 4)
         version._bootstrap_admin_if_missing.assert_called_once_with("servicedesk")
         self.assertEqual([c.args for c in version.compose.call_args_list], [
             ("run", "--rm", "--no-deps", "migration", "migrate"),
