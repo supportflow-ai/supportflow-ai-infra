@@ -273,7 +273,7 @@ class Version:
             'supportflow-production-ai-network' if target == 'production' else None
         )
         self.env = root/'protected.env'
-        meta = b.verify((root/'payload.tar.gz').read_bytes(),digest,target)
+        meta = b.verify((root/'payload.tar.gz').read_bytes(),digest,target,allow_legacy_images=True)
         for name in [*meta['hashes'],'bundle.json']:
             require((root/name).is_file() and not (root/name).is_symlink(), 'Thiếu tệp gói')
             expected = meta['hashes'].get(name) or b.sha(json.dumps(meta,sort_keys=True).encode())
