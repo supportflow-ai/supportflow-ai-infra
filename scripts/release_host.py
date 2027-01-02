@@ -534,7 +534,7 @@ class Version:
                  extra={'STAGING_AI_BASE_URL':'http://'+network['IPAddress']+':8000',
                         'AI_STAGING_S2S_TOKEN':token})
 
-    def healthy(self,svc):
+    def healthy(self,svc,*,allow_registration_drift=False):
         name = f'{self.project}-{svc}-1'
         c = json.loads(self.run('docker','inspect',name))[0]
         image = self.image(svc)
@@ -545,6 +545,13 @@ class Version:
                 labels['com.docker.compose.service']==svc,'Sai định danh container')
         actual = dict(s.split('=',1) for s in c['Config']['Env'] if '=' in s)
         expected = self.config['services'][svc].get('environment',{})
+        if allow_registration_drift:
+            registration_key = 'Auth__Registration__Enabled'
+            require(self.target == 'production' and svc in APIS and
+                    expected.get(registration_key) in ('true', 'false') and
+                    actual.get(registration_key) in ('true', 'false'),
+                    'Registration config drift is allowed only for Production API baseline reconciliation')
+            expected = {key: value for key, value in expected.items() if key != registration_key}
         require(all(actual.get(k)==v for k,v in expected.items()), 'Sai cấu hình container')
         if svc in FOUNDATION:
             verify_storage(self.config,svc,c)
@@ -1151,7 +1158,9 @@ def deploy(target, archive, approval):
                            extra_env=previous_extra, validate_ai_contract=False)
         require(prior['config_sha256']==b.sha(previous.env.read_bytes()) and
                 previous.manifest['releaseId']==prior['id'] and
-                all(previous.healthy(s) for s in services),'Stack chưa đồng nhất')
+                all(previous.healthy(
+                    s, allow_registration_drift=(target == 'production' and s in APIS)
+                ) for s in services),'Stack chưa đồng nhất')
     else:
         candidate_directory = releases/rid
         candidate_root = candidate_directory/digest
