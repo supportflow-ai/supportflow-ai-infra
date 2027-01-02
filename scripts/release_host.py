@@ -1210,7 +1210,7 @@ def deploy(target, archive, approval):
     state = BASE/'.deploy-state'/target
     current, pending = state/'current.json', state/'pending.json'
     if pending.exists():
-        if current.exists():
+        if target == 'production' and current.exists():
             recover_abandoned_backend_upgrade_pending(target, state, run)
         else:
             recover_abandoned_first_install_pending(target, state, run)
