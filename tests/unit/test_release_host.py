@@ -77,6 +77,9 @@ class HostTests(unittest.TestCase):
             version.project = 'supportflow-production'
             image = 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'a' * 64
             version.config = {
+                'networks': {
+                    'ai-runtime': {'name': 'supportflow-production-ai-network'},
+                },
                 'services': {
                     'api-1': {
                         'image': image,
@@ -103,6 +106,7 @@ class HostTests(unittest.TestCase):
                 'NetworkSettings': {
                     'Networks': {
                         'supportflow-production-ingress': {'IPAddress': '172.29.240.3'},
+                        'supportflow-production-ai-network': {'IPAddress': '172.31.240.3'},
                     },
                 },
                 'State': {
