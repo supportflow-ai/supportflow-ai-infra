@@ -1113,13 +1113,107 @@ def recover_abandoned_first_install_pending(target, state, run,
     return True
 
 
+
+def recover_abandoned_backend_upgrade_pending(target, state, run):
+    """Reconcile only a failed pre-activation Production Backend upgrade.
+
+    The candidate migration may have run, so recovery is allowed only when
+    PostgreSQL still has the exact approved baseline migration history and
+    every Backend service is still the exact healthy baseline release.
+    """
+    pending = state/'pending.json'
+    current = state/'current.json'
+    if not pending.exists():
+        return False
+
+    require(target == 'production' and current.is_file(),
+            'Pending release requires explicit reconciliation; refusing automatic recovery')
+    record = read(pending)
+    owner = record.get('owner')
+    require(
+        isinstance(owner, list) and len(owner) == 5
+        and owner[0] == 'supportflow-ai/supportflow-ai-infra'
+        and owner[1] == 'production-backend-deploy.yml'
+        and owner[2] == 'production'
+        and type(owner[3]) is int and owner[3] > 0
+        and type(owner[4]) is int and owner[4] > 0
+        and record.get('phase') == 'preparing'
+        and record.get('before') is None
+        and record.get('after') is None,
+        'Pending release is not a recoverable pre-activation Production Backend upgrade',
+    )
+
+    baseline = record.get('baseline')
+    pointer = read(current)
+    require(isinstance(baseline, dict) and pointer == baseline,
+            'Production Backend pointer changed during pending release')
+
+    baseline_root = state/'releases'/baseline['id']/baseline['sha256']
+    previous = Version(
+        baseline_root, target, baseline['sha256'], run,
+        baseline.get('ai_network') or 'supportflow-production-ai-network',
+        validate_ai_contract=False,
+    )
+    require(
+        baseline.get('config_sha256') == b.sha(previous.env.read_bytes())
+        and previous.manifest.get('releaseId') == baseline['id']
+        and all(previous.healthy(
+            service, allow_registration_drift=(service in APIS)
+        ) for service in SERVICES),
+        'Production Backend baseline runtime is not fully healthy; manual reconciliation required',
+    )
+
+    postgres = json.loads(run('docker', 'inspect', 'supportflow-production-postgres-1'))[0]
+    env = dict(
+        item.split('=', 1)
+        for item in postgres.get('Config', {}).get('Env', [])
+        if '=' in item
+    )
+    user, database = env.get('POSTGRES_USER'), env.get('POSTGRES_DB')
+    require(user == 'servicedesk' and database == 'servicedesk',
+            'Unexpected Production PostgreSQL identity; manual reconciliation required')
+    query = (
+        "SELECT CASE "
+        "WHEN to_regclass('public.\"__EFMigrationsHistory\"') IS NOT NULL "
+        "THEN COALESCE((SELECT string_agg(\"MigrationId\", E'\\n' ORDER BY \"MigrationId\") "
+        "FROM public.\"__EFMigrationsHistory\"), '') "
+        "ELSE 'unknown' END;"
+    )
+    db_state = run(
+        'docker', 'exec', 'supportflow-production-postgres-1',
+        'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+        '-U', user, '-d', database, '-c', query,
+    ).strip()
+    require(
+        db_state == '\n'.join(PRODUCTION_SCHEMA_MIGRATIONS),
+        'Production database migration history differs from the approved baseline; manual reconciliation required',
+    )
+
+    job = state/'runs'/b.sha(json.dumps(owner).encode())
+    require(job.is_dir() and not (job/'result.json').exists(),
+            'Pending release evidence directory is missing or already finalized')
+    result = dict(
+        record,
+        phase='restored',
+        action='verified-baseline-runtime-and-schema-no-backend-activation',
+    )
+    atomic(job/'result.json', json.dumps(result).encode())
+    require(pending.exists() and read(pending) == record,
+            'Pending state changed during Production Backend reconciliation')
+    pending.unlink()
+    return True
+
+
 def deploy(target, archive, approval):
     require(target in b.PROJECTS and approval['project']==target,'Sai project')
     run = Commands()
     state = BASE/'.deploy-state'/target
     current, pending = state/'current.json', state/'pending.json'
     if pending.exists():
-        recover_abandoned_first_install_pending(target, state, run)
+        if target == 'production' and current.exists():
+            recover_abandoned_backend_upgrade_pending(target, state, run)
+        else:
+            recover_abandoned_first_install_pending(target, state, run)
     require(not any((BASE/'.deploy-state'/p/'pending.json').exists() for p in b.PROJECTS if p!=target),
             'Cần đối soát project dùng chung')
     require(not pending.exists(),'Cần đối soát lượt trước')
