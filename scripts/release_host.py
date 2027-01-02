@@ -66,6 +66,8 @@ PRODUCTION_SCHEMA_MIGRATIONS = (
     '20261128112618_AddDurablePasswordResetJobs',
     '20261128152942_AddAttachmentConfirmationLease',
     '20261218000549_ConversationReceipts',
+    '20261219080424_AddKnowledgeRagVectorIndex',
+    '20261221203459_AddIdentityUserProfiles',
 )
 
 

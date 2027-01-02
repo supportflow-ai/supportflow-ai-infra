@@ -71,6 +71,32 @@ class ProductionBackendRecoveryTests(unittest.TestCase):
                 "production", self.state, self.run
             )
 
+    def test_approved_production_schema_contains_all_23_migrations(self):
+        self.assertEqual(len(host.PRODUCTION_SCHEMA_MIGRATIONS), 23)
+        self.assertEqual(
+            host.PRODUCTION_SCHEMA_MIGRATIONS[-2:],
+            (
+                "20261219080424_AddKnowledgeRagVectorIndex",
+                "20261221203459_AddIdentityUserProfiles",
+            ),
+        )
+
+    def test_missing_latest_migration_preserves_pending_evidence(self):
+        postgres = [{
+            "Config": {
+                "Env": ["POSTGRES_USER=servicedesk", "POSTGRES_DB=servicedesk"]
+            }
+        }]
+        self.run.side_effect = lambda *args: (
+            json.dumps(postgres)
+            if args[:3] == ("docker", "inspect", "supportflow-production-postgres-1")
+            else "\n".join(host.PRODUCTION_SCHEMA_MIGRATIONS[:-1])
+        )
+        with self.assertRaisesRegex(ValueError, "migration history differs"):
+            self.execute()
+        self.assertTrue((self.state / "pending.json").exists())
+        self.assertFalse((self.job / "result.json").exists())
+
     def test_reconciles_only_when_baseline_runtime_and_schema_match(self):
         self.assertTrue(self.execute())
         self.assertFalse((self.state / "pending.json").exists())
