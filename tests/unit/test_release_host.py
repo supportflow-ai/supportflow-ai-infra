@@ -68,6 +68,74 @@ class HostTests(unittest.TestCase):
             lockdown,
         )
 
+    def test_production_baseline_allows_only_registration_flag_drift_on_api(self):
+        import json
+
+        def make_version(actual_env):
+            version = h.Version.__new__(h.Version)
+            version.target = 'production'
+            version.project = 'supportflow-production'
+            image = 'ghcr.io/supportflow-ai/servicedesk-api@sha256:' + 'a' * 64
+            version.config = {
+                'services': {
+                    'api-1': {
+                        'image': image,
+                        'environment': {
+                            'Auth__Registration__Enabled': 'false',
+                            'ASPNETCORE_ENVIRONMENT': 'Production',
+                        },
+                        'networks': {
+                            'proxy-ingress': {'ipv4_address': '172.29.240.3'},
+                        },
+                    },
+                },
+            }
+            container = {
+                'Config': {
+                    'Image': image,
+                    'Labels': {
+                        'com.docker.compose.project': 'supportflow-production',
+                        'com.docker.compose.service': 'api-1',
+                    },
+                    'Env': [f'{key}={value}' for key, value in actual_env.items()],
+                },
+                'Image': 'sha256:' + 'b' * 64,
+                'NetworkSettings': {
+                    'Networks': {
+                        'supportflow-production-ingress': {'IPAddress': '172.29.240.3'},
+                    },
+                },
+                'State': {
+                    'Status': 'running',
+                    'Health': {'Status': 'healthy'},
+                },
+            }
+
+            def run(*args, **kwargs):
+                if args[:2] == ('docker', 'inspect'):
+                    return json.dumps([container])
+                if args[:3] == ('docker', 'image', 'inspect'):
+                    return 'sha256:' + 'b' * 64
+                raise AssertionError(args)
+
+            version.run = Mock(side_effect=run)
+            return version
+
+        runtime_env = {
+            'Auth__Registration__Enabled': 'true',
+            'ASPNETCORE_ENVIRONMENT': 'Production',
+        }
+        version = make_version(runtime_env)
+
+        with self.assertRaisesRegex(ValueError, 'Sai cấu hình container'):
+            version.healthy('api-1')
+        self.assertTrue(version.healthy('api-1', allow_registration_drift=True))
+
+        runtime_env['ASPNETCORE_ENVIRONMENT'] = 'Development'
+        version = make_version(runtime_env)
+        with self.assertRaisesRegex(ValueError, 'Sai cấu hình container'):
+            version.healthy('api-1', allow_registration_drift=True)
+
     def test_no_shell_overrides(self):
         with patch.dict(h.os.environ, {'API_IMAGE':'B','AI_IMAGE':'B','POSTGRES_PASSWORD':'B'}):
             self.assertFalse(set(h.environment()) & {'API_IMAGE','AI_IMAGE','POSTGRES_PASSWORD'})
