@@ -90,7 +90,7 @@ class ProductionBackendRecoveryTests(unittest.TestCase):
         self.run.side_effect = lambda *args: (
             json.dumps(postgres)
             if args[:3] == ("docker", "inspect", "supportflow-production-postgres-1")
-            else "\\n".join(host.PRODUCTION_SCHEMA_MIGRATIONS[:-1])
+            else "\n".join(host.PRODUCTION_SCHEMA_MIGRATIONS[:-1])
         )
         with self.assertRaisesRegex(ValueError, "migration history differs"):
             self.execute()
