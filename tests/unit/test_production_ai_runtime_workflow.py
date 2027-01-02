@@ -187,6 +187,25 @@ class ProductionAiRuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("validate_ai_contract=False", deploy.split("new = Version(root,target,digest,run,", 1)[1].split("\n", 5)[0])
 
 
+    def test_production_ai_rollback_does_not_apply_new_two_token_smoke_to_legacy_baseline(self):
+        host = (ROOT / "scripts/release_host.py").read_text()
+        recover = host.split("def recover():", 1)[1].split("def change_with_phase", 1)[0]
+        self.assertIn("all(previous.healthy(s) for s in services)", recover)
+        self.assertNotIn("previous.smoke_production_ai()", recover)
+        self.assertIn("previous.smoke_staging_ai()", recover)
+
+    def test_abandoned_production_ai_reconciliation_is_exact_and_health_gated(self):
+        host = (ROOT / "scripts/release_host.py").read_text()
+        self.assertIn("def reconcile_abandoned_production_ai_pending(run_id, attempt):", host)
+        self.assertIn("pending.get('owner') == owner", host)
+        self.assertIn("pending.get('baseline') == current", host)
+        self.assertIn("pending.get('phase') == 'rolling'", host)
+        self.assertIn("pending.get('before') is None and pending.get('after') is None", host)
+        self.assertIn("baseline.healthy('ai-service')", host)
+        self.assertIn("--reconcile-production-ai-pending", host)
+        self.assertIn("pending_path.unlink()", host)
+
+
 
 if __name__ == "__main__":
     unittest.main()
