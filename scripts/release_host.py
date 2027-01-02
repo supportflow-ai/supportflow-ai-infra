@@ -1307,8 +1307,10 @@ def deploy(target, archive, approval):
             if not replaced:
                 run.end = time.monotonic()+120
             require(all(previous.healthy(s) for s in services),'Không phục hồi được A')
-            if target == AI:
-                previous.smoke_production_ai()
+            # A historical Production AI baseline may predate the two-token
+            # Rule/ML contract. Its Compose healthcheck already verifies its
+            # own /health/ready and /health/embedding endpoints; do not run the
+            # candidate-only two-token smoke against that legacy baseline.
             if target == STAGING_AI:
                 previous.smoke_staging_ai()
             if gateway:
@@ -1336,9 +1338,69 @@ def deploy(target, archive, approval):
     pending.unlink()
 
 
+
+def reconcile_abandoned_production_ai_pending(run_id, attempt):
+    """Clear only the exact known rolling journal after proving unchanged baseline health."""
+    state = BASE/'.deploy-state'/AI
+    pending_path, current_path = state/'pending.json', state/'current.json'
+    require(pending_path.is_file() and current_path.is_file(),
+            'Pending/current release journal is missing')
+    pending, current = read(pending_path), read(current_path)
+    owner = ['supportflow-ai/supportflow-ai-infra',
+             'production-ai-runtime-deploy.yml', 'production-ai-runtime',
+             run_id, attempt]
+    require(pending.get('owner') == owner, 'Pending journal owner mismatch')
+    require(pending.get('phase') == 'rolling', 'Pending journal phase mismatch')
+    require(pending.get('baseline') == current, 'Pending baseline differs from current release')
+    require(pending.get('before') is None and pending.get('after') is None,
+            'Pending journal contains mutation evidence; manual investigation required')
+    require(pending.get('ai') == current.get('ai'), 'Pending image differs from current baseline')
+
+    release_root = state/'releases'/current['id']/current['sha256']
+    commands = Commands()
+    baseline = Version(release_root, AI, current['sha256'], commands,
+                       current.get('ai_network'), validate_ai_contract=False)
+    require(baseline.manifest.get('releaseId') == current['id'],
+            'Baseline manifest identity mismatch')
+    require(baseline.image('ai-service') == current['ai'],
+            'Baseline manifest image mismatch')
+    require(baseline.healthy('ai-service'),
+            'Running AI container does not match the healthy baseline')
+
+    job = state/'runs'/b.sha(json.dumps(owner).encode())
+    require(job.is_dir(), 'Run evidence directory missing')
+    result_path = job/'result.json'
+    result = dict(pending, phase='reconciled',
+                  action='verified-unchanged-legacy-baseline-health')
+    if result_path.exists():
+        require(read(result_path) == result,
+                'Existing reconciliation evidence does not match this exact journal')
+    else:
+        atomic(result_path, json.dumps(result).encode())
+    pending_path.unlink()
+    print('Production AI journal reconciled; legacy baseline unchanged and healthy')
+
+
+
 def main():
     import fcntl
     os.umask(0o077)
+    if len(sys.argv) == 4 and sys.argv[1] == '--reconcile-production-ai-pending':
+        require(sys.argv[2].isdigit() and sys.argv[3].isdigit(), 'Sai workflow run/attempt')
+        with ExitStack() as locks:
+            for name in ('supportflow-release','supportflow-production-ai-runtime'):
+                handle = locks.enter_context(open('/var/lock/'+name+'.lock','a'))
+                deadline = time.monotonic() + 900
+                while True:
+                    try:
+                        fcntl.flock(handle,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError('Deployment lock wait exceeded 15 minutes')
+                        time.sleep(1)
+        reconcile_abandoned_production_ai_pending(int(sys.argv[2]), int(sys.argv[3]))
+        return
     target, archive, approval = sys.argv[1:]
     require(target in b.PROJECTS,'Sai project')
     with ExitStack() as locks:
